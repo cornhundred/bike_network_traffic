@@ -45740,6 +45740,20 @@ function routeForOd(routeGeom, from, to) {
   if (!routeGeom || !from || !to) return null;
   return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
 }
+function filterTopkToRoutes(transitionTopk, routeGeom) {
+  if (!transitionTopk || typeof transitionTopk !== "object" || !routeGeom) {
+    return transitionTopk && typeof transitionTopk === "object" ? transitionTopk : {};
+  }
+  const out = {};
+  for (const [origin, entries] of Object.entries(transitionTopk)) {
+    if (!Array.isArray(entries)) continue;
+    const kept = entries.filter(
+      (e2) => routeGeom.byOd.has(`${origin}${OD_KEY_SEP}${e2?.[0] || ""}`)
+    );
+    if (kept.length) out[origin] = kept;
+  }
+  return out;
+}
 function positionAlongPath(path, t2) {
   const { coords, cum, total } = path;
   const target = Math.max(0, Math.min(1, t2)) * total;
@@ -47160,6 +47174,7 @@ function render({ model, el }) {
     const showRides = !!store.show_rides.get();
     const transitionTopk = store.transition_topk.get() || {};
     const stationOutflow = store.station_outflow.get() || {};
+    const ridesTopk = useRoutes && routeGeom ? filterTopkToRoutes(transitionTopk, routeGeom) : transitionTopk;
     if (showRides && Object.keys(transitionTopk).length > 0) {
       const palRgb2 = resolvePaletteRgb(store);
       const stationCluster = /* @__PURE__ */ new Map();
@@ -47170,7 +47185,7 @@ function render({ model, el }) {
         focus,
         highlights: highlightArr,
         edges,
-        transitionTopk,
+        transitionTopk: ridesTopk,
         stationOutflow,
         posLookup
       }) : null;
@@ -47179,7 +47194,7 @@ function render({ model, el }) {
       resizeRidesPool(
         targetRidesPoolSize(nRidesSlider, selectionKind2, focusCtx, stations.length)
       );
-      ensureSampler(transitionTopk, stationOutflow);
+      ensureSampler(ridesTopk, stationOutflow);
       flushRidesForSelectionChange(selectionKind2, focus, focusCtx);
       ridesCtx = {
         posLookup,
