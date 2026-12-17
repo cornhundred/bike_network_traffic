@@ -672,6 +672,29 @@ function routeForOd(routeGeom, from, to) {
   return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
 }
 
+/**
+ * Restrict a top-K transition kernel to the OD pairs that actually have an
+ * estimated street polyline. The full kernel reaches far beyond the busiest
+ * `max_routes` ODs shipped in routes_payload, so without this filter most
+ * sampled hops would miss `routeForOd` and fall back to straight lines —
+ * the swarm would visibly ignore the streets. Origins whose destinations
+ * are all uncovered are dropped (they have no street-routable traffic).
+ */
+function filterTopkToRoutes(transitionTopk, routeGeom) {
+  if (!transitionTopk || typeof transitionTopk !== 'object' || !routeGeom) {
+    return transitionTopk && typeof transitionTopk === 'object' ? transitionTopk : {};
+  }
+  const out = {};
+  for (const [origin, entries] of Object.entries(transitionTopk)) {
+    if (!Array.isArray(entries)) continue;
+    const kept = entries.filter(
+      (e) => routeGeom.byOd.has(`${origin}${OD_KEY_SEP}${e?.[0] || ''}`),
+    );
+    if (kept.length) out[origin] = kept;
+  }
+  return out;
+}
+
 /** Position at normalized progress t ∈ [0, 1] along an arc-length path. */
 function positionAlongPath(path, t) {
   const { coords, cum, total } = path;
@@ -2469,6 +2492,13 @@ function render({ model, el }) {
     const showRides = !!store.show_rides.get();
     const transitionTopk = store.transition_topk.get() || {};
     const stationOutflow = store.station_outflow.get() || {};
+    // When street routes are active, restrict the ride kernel to OD pairs
+    // that have an estimated street path, so every ambient hop follows the
+    // streets (turns included) instead of falling back to straight lines
+    // for the uncovered long tail. Focused-mode CDFs use the same kernel.
+    const ridesTopk = useRoutes && routeGeom
+      ? filterTopkToRoutes(transitionTopk, routeGeom)
+      : transitionTopk;
     if (showRides && Object.keys(transitionTopk).length > 0) {
       const palRgb = resolvePaletteRgb(store);
       const stationCluster = new Map();
@@ -2484,7 +2514,7 @@ function render({ model, el }) {
           focus,
           highlights: highlightArr,
           edges,
-          transitionTopk,
+          transitionTopk: ridesTopk,
           stationOutflow,
           posLookup,
         })
@@ -2499,7 +2529,7 @@ function render({ model, el }) {
       resizeRidesPool(
         targetRidesPoolSize(nRidesSlider, selectionKind, focusCtx, stations.length),
       );
-      ensureSampler(transitionTopk, stationOutflow);
+      ensureSampler(ridesTopk, stationOutflow);
       // Flush the pool whenever the selection kind/identity changes so
       // the swarm switches cleanly between modes (no stale rides from
       // a prior focus continuing under the new one).
