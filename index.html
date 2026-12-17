@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>bike_network_traffic — bike-share network analysis with Celldega</title>
-<meta name="description" content="Linked deck.gl + Celldega clustergram visualizations of bike-share station-to-station traffic for NYC, Boston, DC, and Chicago.">
+<meta name="description" content="Linked deck.gl + Celldega clustergram visualizations of bike-share station-to-station traffic for NYC, Boston, DC, and Chicago, with artificial traffic routes estimated over each city's OSM bike network.">
 
 <style>
   :root {
@@ -185,13 +185,14 @@
   <p class="tagline">
     Linked <a href="https://deck.gl/">deck.gl</a> +
     <a href="https://github.com/broadinstitute/celldega">Celldega</a> visualizations of bike-share
-    station-to-station traffic.
+    station-to-station traffic — with simulated rides routed over each city's real streets.
   </p>
   <div class="pill-row">
     <span class="pill">Python · Jupyter · anywidget</span>
     <span class="pill">deck.gl · WebGL</span>
     <span class="pill">Celldega clustergram</span>
     <span class="pill">UMAP</span>
+    <span class="pill">OSM street routes · Dijkstra</span>
     <a class="pill" href="engineering.html" style="color: var(--accent); border-color: var(--accent);">Engineering notes &rarr;</a>
   </div>
 </header>
@@ -211,6 +212,16 @@
     neighborhoods light up while the rest dim. A slider morphs the map between geographic
     coordinates and a UMAP embedding of the transition matrix, so behavioral neighborhoods
     (commute corridors, leisure routes) emerge from the geographic backdrop.
+  </p>
+  <p>
+    On top of the flow view, each map estimates <strong>street-level bike traffic</strong>:
+    observed station-to-station trips are routed over the city's real
+    <a href="https://www.openstreetmap.org/">OpenStreetMap</a> bike network (one
+    single-source Dijkstra per origin), and the result paints volume-scaled polylines and
+    intersection hotspots onto the streets. The animated ride dots — the
+    <em>artificial traffic</em> — follow those computed street paths instead of straight
+    lines; the <strong>Routes</strong> button in the widget toggles the overlays, and the
+    <strong>Map</strong> slider fades the basemap so the traffic stands out.
   </p>
   <p>
     For a tour of how the two widgets actually talk to each other — the observable store
@@ -249,8 +260,9 @@
   </div>
   <p style="font-size: 0.88rem; color: var(--fg-muted); margin-top: 10px;">
     The dropdown swaps between the four cities. Each option loads a self-contained
-    HTML built by <code>build_widget_htmls.ipynb</code> via
-    <code>save_minimal_html(HBox([flow, cgm]), …)</code>.
+    HTML built by <code>build_widget_htmls.ipynb</code> — nbconvert embeds the anywidget
+    state and the deck.gl bundle, so no kernel is required. Use the
+    <strong>Routes</strong> toggle to switch the street-level traffic overlays on and off.
   </p>
 </section>
 
@@ -303,12 +315,15 @@
   </p>
 <pre>from bike_network_traffic import (
     get_bike_data, make_station_clustergram, make_flow_widget, link_flow_to_clustergram,
+    estimate_routes,
 )
 from ipywidgets import HBox
 
-stations, transition_prob = get_bike_data("nyc", year=2026, month=3)
-mat, cgm, cluster_map = make_station_clustergram(transition_prob, n_clusters=150)
-flow = make_flow_widget(stations, transition_prob, cluster_map)
+ds = get_bike_data("nyc", year=2026, month=3, return_trips=True)
+mat, cgm, cluster_map = make_station_clustergram(ds.transition_prob, n_clusters=150)
+rd = estimate_routes(ds.trips, ds.stations, city="nyc")  # OSM bike network, cached
+flow = make_flow_widget(ds.stations, ds.transition_prob, cluster_map,
+                        trips=ds.trips, routes=rd)
 link_flow_to_clustergram(flow, cgm)
 HBox([flow, cgm])</pre>
   <p>
@@ -324,12 +339,11 @@ get_bike_data("chicago", year=2025)                  # whole year</pre>
 
 <section>
   <h2>Get it running locally</h2>
-<pre>git clone https://github.com/broadinstitute/celldega.git
-cd celldega/...
+<pre>git clone https://github.com/cornhundred/bike_network_traffic.git
+cd bike_network_traffic
 
-uv venv --python 3.11
+uv sync --extra routes   # routes extra pulls in osmnx + networkx
 source .venv/bin/activate
-uv pip install -e ".[notebooks]"
 
 jupyter lab</pre>
   <p>Open <code>NYC.ipynb</code> (or any of the four city notebooks) and run all cells.</p>
