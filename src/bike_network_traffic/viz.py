@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = [
     "compute_station_outflow",
     "compute_transition_topk",
+    "filter_top_destinations",
     "flat_clusters_from_matrix",
     "make_station_clustergram",
     "make_flow_widget",
@@ -101,6 +102,59 @@ def compute_transition_topk(
         if entries:
             out[str(origin)] = entries
     return out
+
+
+def filter_top_destinations(
+    transition_prob: pd.DataFrame,
+    k: int,
+    *,
+    min_weight: float = 0.0,
+) -> pd.DataFrame:
+    """Sparse copy of ``transition_prob`` keeping the top-K destinations per origin.
+
+    ``transition_prob`` is column-normalized (rows = destinations, cols =
+    origins, each column sums to 1.0), so every column is one origin
+    station's full destination distribution. Most of that distribution is
+    noise: the long tail of rarely-traveled station pairs. Keeping only the
+    ``k`` strongest destinations per origin — and zeroing the rest — is the
+    main dimensionality/noise knob for the pipeline. Apply the result *before*
+    ``make_station_clustergram`` and ``make_flow_widget`` so clustering, flow
+    arcs, and the ride simulator all see the same sparsified matrix:
+
+        tp = filter_top_destinations(ds.transition_prob, k=10, min_weight=1e-4)
+        _, cgm, cluster_map = make_station_clustergram(tp, n_clusters=100)
+        flow = make_flow_widget(ds.stations, tp, cluster_map, trips=ds.trips)
+
+    Surviving entries keep their true origin-conditional probability (no
+    renormalization), so a column's remaining mass is the share of that
+    origin's trips the filter retains. ``min_weight`` additionally zeros
+    survivors below an absolute probability cutoff (same semantics as
+    :func:`compute_transition_topk`, whose non-zero selection this function
+    matches exactly for equal ``k``/``min_weight``).
+
+    Returns a new DataFrame with identical index/columns; the input is not
+    modified. ``k >= n_destinations`` is a no-op apart from ``min_weight``.
+    """
+    import numpy as np
+    import pandas as pd
+
+    if transition_prob is None or len(transition_prob) == 0:
+        return transition_prob
+    arr = transition_prob.to_numpy(dtype=float)
+    n_rows = arr.shape[0]
+    keep = min(max(1, int(k)), n_rows)
+    out = arr.copy()
+    if keep < n_rows:
+        # Per-column top-`keep` selection: argpartition on the negated column
+        # puts the k largest values in the first k slots (unordered), same
+        # tie behavior as compute_transition_topk.
+        part = np.argpartition(-arr, kth=keep - 1, axis=0)[:keep]
+        mask = np.zeros_like(arr, dtype=bool)
+        mask[part, np.arange(arr.shape[1])[None, :]] = True
+        out[~mask] = 0.0
+    if min_weight > 0:
+        out[out < float(min_weight)] = 0.0
+    return pd.DataFrame(out, index=transition_prob.index, columns=transition_prob.columns)
 
 
 def flat_clusters_from_matrix(mat: Any, n_clusters: int = 20) -> dict[str, int]:

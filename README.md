@@ -34,6 +34,29 @@ paths instead of straight lines. The **Routes** button toggles the overlays;
 the **Map** slider controls basemap visibility. Tabular summaries:
 `rd.top_streets(20)` and `rd.top_intersections(20)`.
 
+**Sparsifying the transition matrix** — `transition_prob` has rows =
+destinations and columns = origins; most of each origin's destination
+distribution is a noisy long tail. `filter_top_destinations` keeps only the
+top-K destinations per origin station (optionally cutting a minimum
+probability), which is the main dimensionality knob for clustering and the
+flow map:
+
+```python
+from bike_network_traffic import filter_top_destinations
+
+tp = filter_top_destinations(ds.transition_prob, k=10, min_weight=1e-4)
+_, cgm, cluster_map = make_station_clustergram(tp, n_clusters=100)
+flow = make_flow_widget(ds.stations, tp, cluster_map, trips=ds.trips)
+```
+
+Surviving entries keep their true probabilities (no renormalization), so a
+column's remaining mass is the share of that origin's trips retained. Apply
+the filtered matrix to *both* the clustergram and the widget so everything
+stays consistent.
+
+**Coding agents:** see [AGENTS.md](AGENTS.md) for architecture, commands,
+invariants, and gotchas.
+
 **Static HTML** — run `build_widget_htmls.ipynb` to regenerate the
 `*_widget.html` files (widget state + JS embedded, no kernel needed). Raster
 map tiles need a normal HTTP origin, so serve the folder instead of
