@@ -37,6 +37,13 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     show_neighborhoods = traitlets.Bool(True).tag(sync=True)
     show_stations = traitlets.Bool(True).tag(sync=True)
     show_rides = traitlets.Bool(True).tag(sync=True)
+    # Street-network route overlays: aggregated street traffic polylines,
+    # intersection hotspots, and the OD->polyline lookup used by the ride
+    # simulator. Populated via ``routes_payload`` /
+    # ``bike_network_traffic.routes.RouteData.to_widget_payload``; empty
+    # dict keeps the map in straight-line (as-the-crow-flies) mode.
+    routes_payload = traitlets.Dict(default_value={}).tag(sync=True)
+    show_routes = traitlets.Bool(True).tag(sync=True)
     # Number of simultaneously animated bike rides in the ambient
     # (no selection) state. Driven by the topbar "Rides" slider; 1..20000.
     # When the user makes a *narrow* selection (single station or matrix

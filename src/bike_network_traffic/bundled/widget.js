@@ -45296,7 +45296,15 @@ var createStore = () => ({
   // Slider-driven count of simultaneously animated rides. Drives the
   // ambient pool size directly via `targetRidesPoolSize`. Range [1, 20000].
   n_rides: Observable(1e4),
-  current_time: Observable(0)
+  current_time: Observable(0),
+  // Street-network route overlays (from routes.RouteData.to_widget_payload):
+  //   route_paths    — unique [[lng, lat], ...] polylines, one per OD route
+  //   route_by_od    — {"origin||dest": pathIndex} lookup for the ride sim
+  //   route_edges    — [{path, volume}] aggregated street-traffic segments
+  //   route_hotspots — [{lng, lat, volume}] busy intersections
+  // Empty payload = no routes shipped; map stays in straight-line mode.
+  routes_payload: Observable({}),
+  show_routes: Observable(true)
 });
 var log3 = (store, ...args) => {
   if (store.debug.get()) console.log("[bike-map]", ...args);
@@ -45690,6 +45698,120 @@ function buildWeightedCdf(weighted, posLookup) {
   if (total <= 0) return null;
   return { names, cum, total };
 }
+var OD_KEY_SEP = "||";
+var routeGeomCache = /* @__PURE__ */ new WeakMap();
+function routeGeomFor(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const pathsRaw = payload.route_paths;
+  const byOdRaw = payload.route_by_od;
+  if (!Array.isArray(pathsRaw) || !pathsRaw.length || !byOdRaw || !Object.keys(byOdRaw).length) {
+    return null;
+  }
+  if (routeGeomCache.has(payload)) return routeGeomCache.get(payload);
+  const paths = pathsRaw.map((coords) => {
+    const cum = [0];
+    let total = 0;
+    for (let i2 = 1; i2 < coords.length; i2 += 1) {
+      const dx = coords[i2][0] - coords[i2 - 1][0];
+      const dy = coords[i2][1] - coords[i2 - 1][1];
+      total += Math.sqrt(dx * dx + dy * dy);
+      cum.push(total);
+    }
+    return { coords, cum, total: total || 1e-9 };
+  });
+  const byOd = /* @__PURE__ */ new Map();
+  for (const [key, idx] of Object.entries(byOdRaw)) {
+    const p2 = paths[idx];
+    if (p2) byOd.set(key, p2);
+  }
+  const geom = byOd.size ? { paths, byOd } : null;
+  routeGeomCache.set(payload, geom);
+  return geom;
+}
+function routeForOd(routeGeom, from, to) {
+  if (!routeGeom || !from || !to) return null;
+  return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
+}
+function positionAlongPath(path, t2) {
+  const { coords, cum, total } = path;
+  const target = Math.max(0, Math.min(1, t2)) * total;
+  let lo = 0;
+  let hi = cum.length - 1;
+  while (lo < hi - 1) {
+    const mid = lo + hi >> 1;
+    if (cum[mid] <= target) lo = mid;
+    else hi = mid;
+  }
+  const segLen = cum[hi] - cum[lo] || 1e-9;
+  const f2 = (target - cum[lo]) / segLen;
+  const a2 = coords[lo];
+  const b2 = coords[hi];
+  return [a2[0] + (b2[0] - a2[0]) * f2, a2[1] + (b2[1] - a2[1]) * f2];
+}
+function rideRouteDuration(path) {
+  const jitter = 1 + (Math.random() - 0.5) * 2 * RIDE_SEG_VEL_JITTER;
+  return Math.max(RIDE_SEG_MIN_MS, path.total * RIDE_MS_PER_DEG * jitter);
+}
+function routeVolumeRgb(v2) {
+  const t2 = Math.max(0, Math.min(1, Number(v2) || 0));
+  const lo = [64, 118, 200];
+  const mid = [245, 196, 66];
+  const hi = [224, 62, 48];
+  const [a2, b2, f2] = t2 < 0.5 ? [lo, mid, t2 / 0.5] : [mid, hi, (t2 - 0.5) / 0.5];
+  return [
+    Math.round(a2[0] + (b2[0] - a2[0]) * f2),
+    Math.round(a2[1] + (b2[1] - a2[1]) * f2),
+    Math.round(a2[2] + (b2[2] - a2[2]) * f2)
+  ];
+}
+function makeRouteTrafficLayer(payload, geoAlpha) {
+  const edges = payload && payload.route_edges;
+  if (!Array.isArray(edges) || !edges.length) return null;
+  const alpha = Math.round(150 * Math.max(0, Math.min(1, geoAlpha)));
+  if (alpha <= 0) return null;
+  let vmax = 0;
+  for (const e2 of edges) vmax = Math.max(vmax, Number(e2.volume) || 0);
+  if (vmax <= 0) return null;
+  const invVmax = 1 / vmax;
+  return new path_layer_default({
+    id: "bike-route-streets",
+    data: edges,
+    pickable: false,
+    widthUnits: "pixels",
+    widthMinPixels: 1,
+    widthMaxPixels: 14,
+    getPath: (d2) => d2.path,
+    getWidth: (d2) => 1.5 + 11 * Math.sqrt((Number(d2.volume) || 0) * invVmax),
+    getColor: (d2) => {
+      const c2 = routeVolumeRgb(Math.sqrt((Number(d2.volume) || 0) * invVmax));
+      return [c2[0], c2[1], c2[2], alpha];
+    }
+  });
+}
+function makeRouteHotspotLayer(payload, geoAlpha) {
+  const spots = payload && payload.route_hotspots;
+  if (!Array.isArray(spots) || !spots.length) return null;
+  const alpha = Math.round(130 * Math.max(0, Math.min(1, geoAlpha)));
+  if (alpha <= 0) return null;
+  let vmax = 0;
+  for (const s2 of spots) vmax = Math.max(vmax, Number(s2.volume) || 0);
+  if (vmax <= 0) return null;
+  const invVmax = 1 / vmax;
+  return new scatterplot_layer_default({
+    id: "bike-route-hotspots",
+    data: spots,
+    pickable: false,
+    radiusUnits: "pixels",
+    radiusMinPixels: 1.5,
+    radiusMaxPixels: 16,
+    getPosition: (d2) => [Number(d2.lng), Number(d2.lat)],
+    getRadius: (d2) => 2 + 11 * Math.sqrt((Number(d2.volume) || 0) * invVmax),
+    getFillColor: (d2) => {
+      const c2 = routeVolumeRgb(Math.sqrt((Number(d2.volume) || 0) * invVmax));
+      return [c2[0], c2[1], c2[2], alpha];
+    }
+  });
+}
 function buildFocusedRideContext({
   kind,
   focus,
@@ -45829,7 +45951,7 @@ function buildFocusedRideContext({
   }
   return null;
 }
-function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster) {
+function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) {
   let from = null;
   let to = null;
   if (focusCtx.mode === "station") {
@@ -45906,37 +46028,48 @@ function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster) {
   }
   if (!from || !to || !posLookup[from] || !posLookup[to]) return null;
   const cid = stationCluster?.get(from);
+  const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
+  const path = useRoutes ? routeForOd(routeGeom, from, to) : null;
   return {
     from_name: from,
     to_name: to,
-    t: RIDE_INITIAL_T_SCATTER ? Math.random() : 0,
-    duration: rideSegmentDuration(posLookup[from], posLookup[to]),
+    t: t0,
+    // Street polyline for this OD pair when one shipped and the map is in
+    // geographic mode; null falls back to the straight-line endpoint lerp.
+    path,
+    duration: path ? rideRouteDuration(path) : rideSegmentDuration(posLookup[from], posLookup[to]),
     color: clusterRgbFromId(cid != null ? cid : 0, paletteRgb),
-    position: [posLookup[from][0], posLookup[from][1]],
+    position: path ? positionAlongPath(path, t0) : [posLookup[from][0], posLookup[from][1]],
     focused: true
   };
 }
-function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster) {
+function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) {
   const start = seedName && posLookup[seedName] ? seedName : sampler.pickInitial();
   if (!start) return null;
   const next = sampler.sampleNext(start);
   if (!next || !posLookup[start] || !posLookup[next]) return null;
   const cid = stationCluster?.get(start);
+  const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
+  const path = useRoutes ? routeForOd(routeGeom, start, next) : null;
   return {
     from_name: start,
     to_name: next,
     // `t` is the progress along the current segment in [0, 1]. We
     // scatter the initial value so 1000 rides appear as a steady stream
     // rather than all departing in lockstep.
-    t: RIDE_INITIAL_T_SCATTER ? Math.random() : 0,
-    duration: rideSegmentDuration(posLookup[start], posLookup[next]),
+    t: t0,
+    // Street polyline for this OD pair when one shipped and the map is in
+    // geographic mode; null falls back to the straight-line endpoint lerp.
+    path,
+    duration: path ? rideRouteDuration(path) : rideSegmentDuration(posLookup[start], posLookup[next]),
     color: clusterRgbFromId(cid != null ? cid : 0, paletteRgb),
-    // Live position; recomputed each frame from posLookup so rides morph
-    // alongside stations when the Spatial↔UMAP slider moves.
-    position: [posLookup[start][0], posLookup[start][1]]
+    // Live position; recomputed each frame from posLookup (or the street
+    // polyline) so rides morph alongside stations when the Spatial↔UMAP
+    // slider moves.
+    position: path ? positionAlongPath(path, t0) : [posLookup[start][0], posLookup[start][1]]
   };
 }
-function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster, focusCtx) {
+function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster, focusCtx, routeGeom, useRoutes) {
   for (let i2 = 0; i2 < pool.length; i2 += 1) {
     const r2 = pool[i2];
     if (!r2) continue;
@@ -45963,7 +46096,8 @@ function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster
         r2.to_name = nextName;
         const newFrom = posLookup[r2.from_name];
         const newTo = posLookup[r2.to_name];
-        r2.duration = rideSegmentDuration(newFrom, newTo);
+        r2.path = useRoutes ? routeForOd(routeGeom, r2.from_name, r2.to_name) : null;
+        r2.duration = r2.path ? rideRouteDuration(r2.path) : rideSegmentDuration(newFrom, newTo);
         const cid = stationCluster?.get(r2.from_name);
         r2.color = clusterRgbFromId(cid != null ? cid : 0, paletteRgb);
         r2.t = overshoot;
@@ -45975,14 +46109,20 @@ function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster
     const tp = posLookup[cur.to_name];
     if (!fp || !tp) continue;
     const tt2 = Math.max(0, Math.min(1, cur.t));
-    cur.position[0] = fp[0] * (1 - tt2) + tp[0] * tt2;
-    cur.position[1] = fp[1] * (1 - tt2) + tp[1] * tt2;
+    if (cur.path && useRoutes) {
+      const p2 = positionAlongPath(cur.path, tt2);
+      cur.position[0] = p2[0];
+      cur.position[1] = p2[1];
+    } else {
+      cur.position[0] = fp[0] * (1 - tt2) + tp[0] * tt2;
+      cur.position[1] = fp[1] * (1 - tt2) + tp[1] * tt2;
+    }
   }
 }
-function refillRides(pool, sampler, seedName, posLookup, paletteRgb, stationCluster, focusCtx) {
+function refillRides(pool, sampler, seedName, posLookup, paletteRgb, stationCluster, focusCtx, routeGeom, useRoutes) {
   for (let i2 = 0; i2 < pool.length; i2 += 1) {
     if (pool[i2]) continue;
-    const fresh = focusCtx ? spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster) : spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster);
+    const fresh = focusCtx ? spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) : spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes);
     if (fresh) pool[i2] = fresh;
   }
 }
@@ -46014,7 +46154,7 @@ function render({ model, el }) {
   el.appendChild(root);
   const TOPBAR_ROW_HEIGHT = 20;
   const TOGGLE_BUTTON_HEIGHT = 18;
-  const TOPBAR_HEIGHT = 78;
+  const TOPBAR_HEIGHT = 92;
   const topbar = document.createElement("div");
   topbar.style.cssText = "flex:0 0 auto;height:" + TOPBAR_HEIGHT + "px;box-sizing:border-box;display:flex;flex-direction:row;align-items:stretch;gap:12px;padding:4px 10px;background:#f5f6f8;border-bottom:1px solid #d0d3d8;font:12px system-ui,sans-serif;color:#333;user-select:none;";
   root.appendChild(topbar);
@@ -46072,6 +46212,7 @@ function render({ model, el }) {
   colToggles.appendChild(makeToggle("NBHD", store.show_neighborhoods, "show_neighborhoods"));
   colToggles.appendChild(makeToggle("Stations", store.show_stations, "show_stations"));
   colToggles.appendChild(makeToggle("Rides", store.show_rides, "show_rides"));
+  colToggles.appendChild(makeToggle("Routes", store.show_routes, "show_routes"));
   const SLIDER_LABEL_W = 88;
   const SLIDER_INPUT_W = 96;
   const makeSliderRow = (label) => {
@@ -46540,6 +46681,8 @@ function render({ model, el }) {
     spatialMix: 0,
     focus: null,
     focusCtx: null,
+    routeGeom: null,
+    useRoutes: false,
     available: false
   };
   const ensureSampler = (transitionTopk, stationOutflow) => {
@@ -46574,12 +46717,12 @@ function render({ model, el }) {
   };
   const makeRidesLayer = () => {
     if (!ridesCtx.available) return null;
-    const { posLookup, palRgb, stationCluster, spatialMix, focus, focusCtx } = ridesCtx;
+    const { posLookup, palRgb, stationCluster, spatialMix, focus, focusCtx, routeGeom, useRoutes } = ridesCtx;
     const now = performance.now();
     const dtMs = lastRidesFrameTs > 0 ? Math.max(0, Math.min(120, now - lastRidesFrameTs)) : 16;
     lastRidesFrameTs = now;
-    advanceRides(ridesPool, dtMs, ridesSampler, posLookup, palRgb, stationCluster, focusCtx);
-    refillRides(ridesPool, ridesSampler, focus || null, posLookup, palRgb, stationCluster, focusCtx);
+    advanceRides(ridesPool, dtMs, ridesSampler, posLookup, palRgb, stationCluster, focusCtx, routeGeom, useRoutes);
+    refillRides(ridesPool, ridesSampler, focus || null, posLookup, palRgb, stationCluster, focusCtx, routeGeom, useRoutes);
     ridesFrame += 1;
     const ridesAlpha = Math.round(220 * Math.max(0, 1 - spatialMix));
     const RIDES_STROKE_MODES = /* @__PURE__ */ new Set(["col_dendro", "row_dendro", "nbhd_cluster"]);
@@ -46700,6 +46843,10 @@ function render({ model, el }) {
     };
     const focusHubRadius = () => 138 + 38 * Math.sqrt(Math.min(1, peakLinkWeight));
     const palRgb = resolvePaletteRgb(store);
+    const routesPayload = store.routes_payload.get() || {};
+    const routesActive = Boolean(store.show_routes.get()) && spatialMix < 0.02 && Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0;
+    const routeGeom = routesActive ? routeGeomFor(routesPayload) : null;
+    const useRoutes = Boolean(routeGeom);
     const cp = store.cluster_polygons.get() || {};
     const showNbhd = store.show_neighborhoods.get();
     const alphaIdx = Math.max(0, Math.min(
@@ -47020,6 +47167,8 @@ function render({ model, el }) {
         spatialMix,
         focus: focus || null,
         focusCtx,
+        routeGeom,
+        useRoutes,
         available: true
       };
     } else {
@@ -47031,7 +47180,16 @@ function render({ model, el }) {
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
     );
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
-    const nonRides = [basemapLayer(basemapAlpha), polygons, lines, points];
+    const routeStreetLayer = routesActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
+    const routeHotspotLayer = routesActive ? makeRouteHotspotLayer(routesPayload, 1 - spatialMix) : null;
+    const nonRides = [
+      basemapLayer(basemapAlpha),
+      polygons,
+      ...routeStreetLayer ? [routeStreetLayer] : [],
+      ...routeHotspotLayer ? [routeHotspotLayer] : [],
+      lines,
+      points
+    ];
     cachedNonRidesLayers = nonRides;
     if (ridesCtx.available) {
       const ridesLayer = makeRidesLayer();
@@ -47147,6 +47305,8 @@ function render({ model, el }) {
     store.nbhd_opacity_mult,
     store.transition_topk,
     store.station_outflow,
+    store.routes_payload,
+    store.show_routes,
     store.show_rides,
     store.n_rides,
     store.selection_kind
@@ -47213,6 +47373,9 @@ function render({ model, el }) {
     store.transition_topk.set(tk && typeof tk === "object" ? tk : {});
     const so = model.get("station_outflow") || {};
     store.station_outflow.set(so && typeof so === "object" ? so : {});
+    const rp = model.get("routes_payload") || {};
+    store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
+    store.show_routes.set(Boolean(model.get("show_routes") ?? true));
     log3(store, "syncFromModel done", {
       linkSeq: linkInteractionSeq,
       rows: (store.selected_rows.get() || []).length,
@@ -47243,7 +47406,9 @@ function render({ model, el }) {
     "show_rides",
     "n_rides",
     "transition_topk",
-    "station_outflow"
+    "station_outflow",
+    "routes_payload",
+    "show_routes"
   ].forEach((name2) => model.on(`change:${name2}`, syncFromModel));
   model.on("change:cg_row_names", () => scheduleRender());
   model.on("change:cg_col_names", () => scheduleRender());
