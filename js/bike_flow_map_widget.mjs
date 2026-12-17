@@ -98,6 +98,14 @@ const createStore = () => ({
   // Empty payload = no routes shipped; map stays in straight-line mode.
   routes_payload: Observable({}),
   show_routes: Observable(true),
+  // Basemap raster tiles: XYZ URL template + tile size + attribution, synced
+  // from the Python `basemap_*` traitlets so the map can use a street map the
+  // user has access to (Mapbox, MapTiler, Stadia, self-hosted tileserver,
+  // ...). Defaults = the public OSM Standard tiles.
+  basemap_url: Observable('https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
+  basemap_tile_size: Observable(256),
+  basemap_attribution: Observable('© OpenStreetMap contributors'),
+  basemap_attribution_url: Observable('https://www.openstreetmap.org/copyright'),
 });
 
 const log = (store, ...args) => {
@@ -200,13 +208,13 @@ const setDerivedState = (store, { focus, highlights, edges, kind }) => {
   return changed;
 };
 
-function basemapLayer(opacity = 255) {
+function basemapLayer(opacity = 255, url = '', tileSize = 256) {
   return new TileLayer({
     id: 'bike-basemap',
-    data: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    data: url || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     minZoom: 0,
     maxZoom: 19,
-    tileSize: 256,
+    tileSize: tileSize || 256,
     opacity: opacity / 255,
     renderSubLayers: (props) => {
       if (!props.data || !props.tile) return null;
@@ -1272,6 +1280,23 @@ function render({ model, el }) {
     'border-radius:2px;background:rgba(255,255,255,0.82);color:#333;' +
     'font:10px/14px system-ui,sans-serif;text-decoration:none;';
   mapHolder.appendChild(attribution);
+
+  // Attribution text/href follow the `basemap_attribution*` traitlets so a
+  // custom tile provider's required credits are displayed (and an empty
+  // attribution hides the badge entirely).
+  const applyAttribution = () => {
+    const txt = String(store.basemap_attribution.get() || '');
+    const href = String(store.basemap_attribution_url.get() || '');
+    attribution.textContent = txt;
+    attribution.style.display = txt ? '' : 'none';
+    if (href) {
+      attribution.href = href;
+    } else {
+      attribution.removeAttribute('href');
+    }
+  };
+  store.basemap_attribution.subscribe(applyAttribution, { immediate: true });
+  store.basemap_attribution_url.subscribe(applyAttribution, { immediate: false });
 
   const styleToggleButton = (btn, on) => {
     btn.style.background = on ? '#1f77b4' : '#fff';
@@ -2515,7 +2540,11 @@ function render({ model, el }) {
     // Non-rides layers in render order. We cache this so the rides rAF
     // can append a fresh rides layer without redoing the work above.
     const nonRides = [
-      basemapLayer(basemapAlpha),
+      basemapLayer(
+        basemapAlpha,
+        String(store.basemap_url.get() || ''),
+        Number(store.basemap_tile_size.get()) || 256,
+      ),
       polygons,
       ...(routeStreetLayer ? [routeStreetLayer] : []),
       ...(routeHotspotLayer ? [routeHotspotLayer] : []),
@@ -2745,6 +2774,17 @@ function render({ model, el }) {
     const rp = model.get('routes_payload') || {};
     store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
     store.show_routes.set(Boolean(model.get('show_routes') ?? true));
+    store.basemap_url.set(
+      String(model.get('basemap_url') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
+    );
+    const bts = Number(model.get('basemap_tile_size'));
+    store.basemap_tile_size.set(Number.isFinite(bts) && bts > 0 ? bts | 0 : 256);
+    store.basemap_attribution.set(
+      String(model.get('basemap_attribution') || '© OpenStreetMap contributors'),
+    );
+    store.basemap_attribution_url.set(
+      String(model.get('basemap_attribution_url') || 'https://www.openstreetmap.org/copyright'),
+    );
     log(store, 'syncFromModel done', {
       linkSeq: linkInteractionSeq,
       rows: (store.selected_rows.get() || []).length,
@@ -2780,6 +2820,10 @@ function render({ model, el }) {
     'station_outflow',
     'routes_payload',
     'show_routes',
+    'basemap_url',
+    'basemap_tile_size',
+    'basemap_attribution',
+    'basemap_attribution_url',
   ].forEach((name) => model.on(`change:${name}`, syncFromModel));
 
   model.on('change:cg_row_names', () => scheduleRender());
