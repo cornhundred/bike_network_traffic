@@ -44,6 +44,24 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # dict keeps the map in straight-line (as-the-crow-flies) mode.
     routes_payload = traitlets.Dict(default_value={}).tag(sync=True)
     show_routes = traitlets.Bool(True).tag(sync=True)
+    # Basemap raster tiles (deck.gl TileLayer XYZ template). The default is the
+    # public OSM Standard tile service — fine for light, personal use per OSM's
+    # Tile Usage Policy, but not for heavy or commercial traffic. Point this at
+    # a provider you have access to (Mapbox, MapTiler, Stadia, Thunderforest,
+    # a self-hosted tileserver, ...) and set the matching attribution strings
+    # to satisfy the provider's terms:
+    #
+    #     flow.basemap_url = "https://tiles.stadiamaps.com/tiles/alidade_smooth/{z}/{x}/{y}.png?api_key=KEY"
+    #     flow.basemap_attribution = "© Stadia Maps, © OpenStreetMap contributors"
+    #     flow.basemap_attribution_url = "https://stamen.com/legal/#attributions"
+    basemap_url = traitlets.Unicode("https://tile.openstreetmap.org/{z}/{x}/{y}.png").tag(sync=True)
+    # Pixel size the URL template serves (256 for the OSM/MapTiler/Stadia/
+    # Mapbox raster endpoints; some providers serve 512px tiles).
+    basemap_tile_size = traitlets.Int(256).tag(sync=True)
+    basemap_attribution = traitlets.Unicode("© OpenStreetMap contributors").tag(sync=True)
+    basemap_attribution_url = traitlets.Unicode("https://www.openstreetmap.org/copyright").tag(
+        sync=True
+    )
     # Number of simultaneously animated bike rides in the ambient
     # (no selection) state. Driven by the topbar "Rides" slider; 1..20000.
     # When the user makes a *narrow* selection (single station or matrix

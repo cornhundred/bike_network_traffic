@@ -234,6 +234,10 @@ def make_flow_widget(
     nbhd_levels_miles: tuple[float, ...] | None = None,
     nbhd_default_index: int = 4,
     routes: Any = None,
+    basemap_url: str | None = None,
+    basemap_tile_size: int | None = None,
+    basemap_attribution: str | None = None,
+    basemap_attribution_url: str | None = None,
 ) -> BikeFlowMapWidget:
     """Build a :class:`BikeFlowMapWidget` populated from a stations + matrix pair.
 
@@ -245,6 +249,13 @@ def make_flow_widget(
     (see :func:`bike_network_traffic.routes.estimate_routes`); when provided,
     the map gains street-level route overlays and the ride dots animate along
     estimated street polylines instead of straight lines.
+
+    The ``basemap_*`` kwargs optionally point the map at an XYZ tile template
+    you have access to (Mapbox, MapTiler, Stadia, a self-hosted tileserver,
+    ...) instead of the default public OSM tiles; pair a custom
+    ``basemap_url`` with the provider's required ``basemap_attribution`` /
+    ``basemap_attribution_url`` strings and ``basemap_tile_size`` if the
+    tiles aren't 256px.
     """
     import numpy as np
     import pandas as pd
@@ -284,6 +295,16 @@ def make_flow_widget(
         umap_lookup = {}
 
     flow = BikeFlowMapWidget(width=width, height=height, debug=debug)
+    # Optional basemap override (XYZ template from a provider you have access
+    # to; defaults to the public OSM tiles when left as None).
+    if basemap_url:
+        flow.basemap_url = str(basemap_url)
+    if basemap_tile_size:
+        flow.basemap_tile_size = int(basemap_tile_size)
+    if basemap_attribution:
+        flow.basemap_attribution = str(basemap_attribution)
+    if basemap_attribution_url:
+        flow.basemap_attribution_url = str(basemap_attribution_url)
     flow.palette_rgb = hex_palette_to_rgb(palette or list(DEFAULT_STATION_PALETTE_HEX))
     flow.stations = [
         {
