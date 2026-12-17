@@ -41,6 +41,12 @@ notebooks = [
   "scipy>=1.11",
   "numpy>=1.26",
 ]
+routes = [
+  # Street-network route estimation (routes.py): OSM graph download +
+  # Dijkstra routing between observed station-to-station OD pairs.
+  "osmnx>=2.0",
+  "networkx>=3.0",
+]
 dev = [
   "scanpy>=1.10",
   "anndata>=0.10",

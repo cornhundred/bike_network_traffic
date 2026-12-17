@@ -2,6 +2,7 @@ import {
   BitmapLayer,
   Deck,
   LineLayer,
+  PathLayer,
   PolygonLayer,
   ScatterplotLayer,
   TileLayer,
@@ -89,6 +90,14 @@ const createStore = () => ({
   // ambient pool size directly via `targetRidesPoolSize`. Range [1, 20000].
   n_rides: Observable(10000),
   current_time: Observable(0),
+  // Street-network route overlays (from routes.RouteData.to_widget_payload):
+  //   route_paths    — unique [[lng, lat], ...] polylines, one per OD route
+  //   route_by_od    — {"origin||dest": pathIndex} lookup for the ride sim
+  //   route_edges    — [{path, volume}] aggregated street-traffic segments
+  //   route_hotspots — [{lng, lat, volume}] busy intersections
+  // Empty payload = no routes shipped; map stays in straight-line mode.
+  routes_payload: Observable({}),
+  show_routes: Observable(true),
 });
 
 const log = (store, ...args) => {
@@ -604,6 +613,158 @@ function buildWeightedCdf(weighted, posLookup) {
   return { names, cum, total };
 }
 
+// ---------------------------------------------------------------------------
+// Street-network route geometry (routes_payload from Python's RouteData).
+//
+// Each unique OD polyline is arc-length parameterized once (cumulative
+// distance table) so a ride at progress t can be placed with a binary
+// search + one lerp. When no route exists for an OD pair (or the map is
+// morphed toward the UMAP layout, where street geometry is meaningless),
+// callers fall back to the original straight-line endpoint lerp.
+// ---------------------------------------------------------------------------
+
+// Must match OD_KEY_SEP in bike_network_traffic/routes.py.
+const OD_KEY_SEP = '||';
+
+const routeGeomCache = new WeakMap();
+
+/** Build (and memoize per payload object) arc-length tables for all paths. */
+function routeGeomFor(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const pathsRaw = payload.route_paths;
+  const byOdRaw = payload.route_by_od;
+  if (!Array.isArray(pathsRaw) || !pathsRaw.length || !byOdRaw || !Object.keys(byOdRaw).length) {
+    return null;
+  }
+  if (routeGeomCache.has(payload)) return routeGeomCache.get(payload);
+  const paths = pathsRaw.map((coords) => {
+    const cum = [0];
+    let total = 0;
+    for (let i = 1; i < coords.length; i += 1) {
+      const dx = coords[i][0] - coords[i - 1][0];
+      const dy = coords[i][1] - coords[i - 1][1];
+      total += Math.sqrt(dx * dx + dy * dy);
+      cum.push(total);
+    }
+    return { coords, cum, total: total || 1e-9 };
+  });
+  const byOd = new Map();
+  for (const [key, idx] of Object.entries(byOdRaw)) {
+    const p = paths[idx];
+    if (p) byOd.set(key, p);
+  }
+  const geom = byOd.size ? { paths, byOd } : null;
+  routeGeomCache.set(payload, geom);
+  return geom;
+}
+
+/** Look up the street polyline for an OD pair; null when none shipped. */
+function routeForOd(routeGeom, from, to) {
+  if (!routeGeom || !from || !to) return null;
+  return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
+}
+
+/** Position at normalized progress t ∈ [0, 1] along an arc-length path. */
+function positionAlongPath(path, t) {
+  const { coords, cum, total } = path;
+  const target = Math.max(0, Math.min(1, t)) * total;
+  let lo = 0;
+  let hi = cum.length - 1;
+  while (lo < hi - 1) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= target) lo = mid;
+    else hi = mid;
+  }
+  const segLen = cum[hi] - cum[lo] || 1e-9;
+  const f = (target - cum[lo]) / segLen;
+  const a = coords[lo];
+  const b = coords[hi];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+/**
+ * Duration for a route-following segment: polyline length (degrees) scaled
+ * with the same RIDE_MS_PER_DEG constant as straight hops, so a street
+ * route that detours 2× the crow-flight distance visibly takes ~2× longer.
+ */
+function rideRouteDuration(path) {
+  const jitter = 1 + (Math.random() - 0.5) * 2 * RIDE_SEG_VEL_JITTER;
+  return Math.max(RIDE_SEG_MIN_MS, path.total * RIDE_MS_PER_DEG * jitter);
+}
+
+// ---------------------------------------------------------------------------
+// Street-traffic overlays (route_edges / route_hotspots from the Python
+// RouteData payload). Volume is mapped through a sqrt scale (so drawn area
+// tracks trip volume) onto a blue -> amber -> red ramp; widths/radii are in
+// pixels so corridors stay legible at any zoom.
+// ---------------------------------------------------------------------------
+
+/** Blue -> amber -> red volume ramp; `v` in [0, 1]. */
+function routeVolumeRgb(v) {
+  const t = Math.max(0, Math.min(1, Number(v) || 0));
+  const lo = [64, 118, 200];   // steel blue — low volume
+  const mid = [245, 196, 66];  // amber — mid volume
+  const hi = [224, 62, 48];    // red — high volume
+  const [a, b, f] = t < 0.5 ? [lo, mid, t / 0.5] : [mid, hi, (t - 0.5) / 0.5];
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * f),
+    Math.round(a[1] + (b[1] - a[1]) * f),
+    Math.round(a[2] + (b[2] - a[2]) * f),
+  ];
+}
+
+/** Aggregated per-street bike volume as width/colored polylines. */
+function makeRouteTrafficLayer(payload, geoAlpha) {
+  const edges = payload && payload.route_edges;
+  if (!Array.isArray(edges) || !edges.length) return null;
+  const alpha = Math.round(150 * Math.max(0, Math.min(1, geoAlpha)));
+  if (alpha <= 0) return null;
+  let vmax = 0;
+  for (const e of edges) vmax = Math.max(vmax, Number(e.volume) || 0);
+  if (vmax <= 0) return null;
+  const invVmax = 1 / vmax;
+  return new PathLayer({
+    id: 'bike-route-streets',
+    data: edges,
+    pickable: false,
+    widthUnits: 'pixels',
+    widthMinPixels: 1,
+    widthMaxPixels: 14,
+    getPath: (d) => d.path,
+    getWidth: (d) => 1.5 + 11 * Math.sqrt((Number(d.volume) || 0) * invVmax),
+    getColor: (d) => {
+      const c = routeVolumeRgb(Math.sqrt((Number(d.volume) || 0) * invVmax));
+      return [c[0], c[1], c[2], alpha];
+    },
+  });
+}
+
+/** Busiest-intersection hotspots as volume-scaled dots. */
+function makeRouteHotspotLayer(payload, geoAlpha) {
+  const spots = payload && payload.route_hotspots;
+  if (!Array.isArray(spots) || !spots.length) return null;
+  const alpha = Math.round(130 * Math.max(0, Math.min(1, geoAlpha)));
+  if (alpha <= 0) return null;
+  let vmax = 0;
+  for (const s of spots) vmax = Math.max(vmax, Number(s.volume) || 0);
+  if (vmax <= 0) return null;
+  const invVmax = 1 / vmax;
+  return new ScatterplotLayer({
+    id: 'bike-route-hotspots',
+    data: spots,
+    pickable: false,
+    radiusUnits: 'pixels',
+    radiusMinPixels: 1.5,
+    radiusMaxPixels: 16,
+    getPosition: (d) => [Number(d.lng), Number(d.lat)],
+    getRadius: (d) => 2 + 11 * Math.sqrt((Number(d.volume) || 0) * invVmax),
+    getFillColor: (d) => {
+      const c = routeVolumeRgb(Math.sqrt((Number(d.volume) || 0) * invVmax));
+      return [c[0], c[1], c[2], alpha];
+    },
+  });
+}
+
 /**
  * Build a "focused mode" sampling context that the rides simulator uses
  * in place of the ambient Markov walk. Five shapes, all returning the
@@ -799,7 +960,7 @@ function buildFocusedRideContext({
  * `focused: true` so `advanceRides` retires it on segment completion
  * instead of taking another Markov step.
  */
-function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster) {
+function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) {
   let from = null; let to = null;
 
   if (focusCtx.mode === 'station') {
@@ -877,36 +1038,55 @@ function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster) {
 
   if (!from || !to || !posLookup[from] || !posLookup[to]) return null;
   const cid = stationCluster?.get(from);
+  const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
+  const path = useRoutes ? routeForOd(routeGeom, from, to) : null;
   return {
     from_name: from,
     to_name: to,
-    t: RIDE_INITIAL_T_SCATTER ? Math.random() : 0,
-    duration: rideSegmentDuration(posLookup[from], posLookup[to]),
+    t: t0,
+    // Street polyline for this OD pair when one shipped and the map is in
+    // geographic mode; null falls back to the straight-line endpoint lerp.
+    path,
+    duration: path
+      ? rideRouteDuration(path)
+      : rideSegmentDuration(posLookup[from], posLookup[to]),
     color: clusterRgbFromId(cid != null ? cid : 0, paletteRgb),
-    position: [posLookup[from][0], posLookup[from][1]],
+    position: path
+      ? positionAlongPath(path, t0)
+      : [posLookup[from][0], posLookup[from][1]],
     focused: true,
   };
 }
 
 /** Build a fresh ride from scratch, optionally rooted at `seedName`. */
-function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster) {
+function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) {
   const start = (seedName && posLookup[seedName]) ? seedName : sampler.pickInitial();
   if (!start) return null;
   const next = sampler.sampleNext(start);
   if (!next || !posLookup[start] || !posLookup[next]) return null;
   const cid = stationCluster?.get(start);
+  const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
+  const path = useRoutes ? routeForOd(routeGeom, start, next) : null;
   return {
     from_name: start,
     to_name: next,
     // `t` is the progress along the current segment in [0, 1]. We
     // scatter the initial value so 1000 rides appear as a steady stream
     // rather than all departing in lockstep.
-    t: RIDE_INITIAL_T_SCATTER ? Math.random() : 0,
-    duration: rideSegmentDuration(posLookup[start], posLookup[next]),
+    t: t0,
+    // Street polyline for this OD pair when one shipped and the map is in
+    // geographic mode; null falls back to the straight-line endpoint lerp.
+    path,
+    duration: path
+      ? rideRouteDuration(path)
+      : rideSegmentDuration(posLookup[start], posLookup[next]),
     color: clusterRgbFromId(cid != null ? cid : 0, paletteRgb),
-    // Live position; recomputed each frame from posLookup so rides morph
-    // alongside stations when the Spatial↔UMAP slider moves.
-    position: [posLookup[start][0], posLookup[start][1]],
+    // Live position; recomputed each frame from posLookup (or the street
+    // polyline) so rides morph alongside stations when the Spatial↔UMAP
+    // slider moves.
+    position: path
+      ? positionAlongPath(path, t0)
+      : [posLookup[start][0], posLookup[start][1]],
   };
 }
 
@@ -915,11 +1095,12 @@ function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster) {
  * (t >= 1), it takes a markov step: the destination becomes its new
  * "from" station and a fresh next station is sampled from there.
  *
- * Mutates rides in place; positions are recomputed by linear
- * interpolation in the *current* posLookup so rides ride along with
- * the spatial morph.
+ * Mutates rides in place; positions are recomputed each frame in the
+ * *current* posLookup so rides ride along with the spatial morph — via
+ * the street polyline (`r.path`) when routes are active, else by linear
+ * interpolation between the station endpoints.
  */
-function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster, focusCtx) {
+function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster, focusCtx, routeGeom, useRoutes) {
   for (let i = 0; i < pool.length; i += 1) {
     const r = pool[i];
     if (!r) continue;
@@ -953,7 +1134,12 @@ function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster
         r.to_name = nextName;
         const newFrom = posLookup[r.from_name];
         const newTo = posLookup[r.to_name];
-        r.duration = rideSegmentDuration(newFrom, newTo);
+        // Refresh the street polyline for the new segment (null falls back
+        // to the straight-line hop) and scale the duration accordingly.
+        r.path = useRoutes ? routeForOd(routeGeom, r.from_name, r.to_name) : null;
+        r.duration = r.path
+          ? rideRouteDuration(r.path)
+          : rideSegmentDuration(newFrom, newTo);
         const cid = stationCluster?.get(r.from_name);
         r.color = clusterRgbFromId(cid != null ? cid : 0, paletteRgb);
         r.t = overshoot;
@@ -965,8 +1151,14 @@ function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster
     const tp = posLookup[cur.to_name];
     if (!fp || !tp) continue;
     const tt = Math.max(0, Math.min(1, cur.t));
-    cur.position[0] = fp[0] * (1 - tt) + tp[0] * tt;
-    cur.position[1] = fp[1] * (1 - tt) + tp[1] * tt;
+    if (cur.path && useRoutes) {
+      const p = positionAlongPath(cur.path, tt);
+      cur.position[0] = p[0];
+      cur.position[1] = p[1];
+    } else {
+      cur.position[0] = fp[0] * (1 - tt) + tp[0] * tt;
+      cur.position[1] = fp[1] * (1 - tt) + tp[1] * tt;
+    }
   }
 }
 
@@ -974,12 +1166,12 @@ function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster
  * Top up empty slots in the pool. Used after a flush (e.g. focus
  * change) and during the initial seed.
  */
-function refillRides(pool, sampler, seedName, posLookup, paletteRgb, stationCluster, focusCtx) {
+function refillRides(pool, sampler, seedName, posLookup, paletteRgb, stationCluster, focusCtx, routeGeom, useRoutes) {
   for (let i = 0; i < pool.length; i += 1) {
     if (pool[i]) continue;
     const fresh = focusCtx
-      ? spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster)
-      : spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster);
+      ? spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes)
+      : spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes);
     if (fresh) pool[i] = fresh;
   }
 }
@@ -1017,19 +1209,20 @@ function render({ model, el }) {
   //   NBHD on top     Spatial ↔ UMAP on top         Radius on top
   //   Stations below  Size below                    Map below
   //   Rides below     Rides below                   Opacity below
+  //   Routes below
   // Grouping by domain (toggles vs station-related sliders vs nbhd-related
   // sliders) keeps related controls visually adjacent and lets each row
   // share a consistent label width within its column.
   const TOPBAR_ROW_HEIGHT = 20;
   // Buttons are smaller than slider rows — a slider needs vertical room
-  // for its thumb, a button doesn't. Toggle column has 3 stacked
-  // buttons; slider columns now hold up to 3 rows (Spatial↔UMAP / Size /
+  // for its thumb, a button doesn't. Toggle column has 4 stacked
+  // buttons; slider columns hold up to 3 rows (Spatial↔UMAP / Size /
   // Rides in the station column; Radius / Map / Opacity in the right column).
-  // The topbar is sized to fit 3 slider rows + gap + padding; the toggle
-  // column distributes its 3 buttons via justify-content: space-between
+  // The topbar is sized to fit 4 toggle rows + gap + padding; the toggle
+  // column distributes its buttons via justify-content: space-between
   // so they spread evenly across the same height.
   const TOGGLE_BUTTON_HEIGHT = 18;
-  const TOPBAR_HEIGHT = 78;
+  const TOPBAR_HEIGHT = 92;
   const topbar = document.createElement('div');
   topbar.style.cssText =
     'flex:0 0 auto;height:' + TOPBAR_HEIGHT + 'px;box-sizing:border-box;' +
@@ -1116,6 +1309,7 @@ function render({ model, el }) {
   colToggles.appendChild(makeToggle('NBHD', store.show_neighborhoods, 'show_neighborhoods'));
   colToggles.appendChild(makeToggle('Stations', store.show_stations, 'show_stations'));
   colToggles.appendChild(makeToggle('Rides', store.show_rides, 'show_rides'));
+  colToggles.appendChild(makeToggle('Routes', store.show_routes, 'show_routes'));
 
   // Every slider row uses the same label width and the same fixed
   // input-track width so the bars line up perfectly across columns and
@@ -1675,6 +1869,8 @@ function render({ model, el }) {
     spatialMix: 0,
     focus: null,
     focusCtx: null,
+    routeGeom: null,
+    useRoutes: false,
     available: false,
   };
 
@@ -1716,14 +1912,14 @@ function render({ model, el }) {
   /** Build the bike-rides ScatterplotLayer using the cached `ridesCtx`. */
   const makeRidesLayer = () => {
     if (!ridesCtx.available) return null;
-    const { posLookup, palRgb, stationCluster, spatialMix, focus, focusCtx } = ridesCtx;
+    const { posLookup, palRgb, stationCluster, spatialMix, focus, focusCtx, routeGeom, useRoutes } = ridesCtx;
     const now = performance.now();
     const dtMs = lastRidesFrameTs > 0
       ? Math.max(0, Math.min(120, now - lastRidesFrameTs))
       : 16;
     lastRidesFrameTs = now;
-    advanceRides(ridesPool, dtMs, ridesSampler, posLookup, palRgb, stationCluster, focusCtx);
-    refillRides(ridesPool, ridesSampler, focus || null, posLookup, palRgb, stationCluster, focusCtx);
+    advanceRides(ridesPool, dtMs, ridesSampler, posLookup, palRgb, stationCluster, focusCtx, routeGeom, useRoutes);
+    refillRides(ridesPool, ridesSampler, focus || null, posLookup, palRgb, stationCluster, focusCtx, routeGeom, useRoutes);
     ridesFrame += 1;
     const ridesAlpha = Math.round(220 * Math.max(0, 1 - spatialMix));
     // Dendrogram & manual-category selections paint rides in the
@@ -1873,6 +2069,19 @@ function render({ model, el }) {
       138 + 38 * Math.sqrt(Math.min(1, peakLinkWeight));
 
     const palRgb = resolvePaletteRgb(store);
+
+    // ---- Street-network route overlays (routes_payload from Python) -----
+    // Street geometry is meaningless once the layout morphs toward UMAP,
+    // so overlays hide and rides drop back to straight lines when the
+    // spatial_mix slider moves off 0.
+    const routesPayload = store.routes_payload.get() || {};
+    const routesActive =
+      Boolean(store.show_routes.get()) &&
+      spatialMix < 0.02 &&
+      Array.isArray(routesPayload.route_paths) &&
+      routesPayload.route_paths.length > 0;
+    const routeGeom = routesActive ? routeGeomFor(routesPayload) : null;
+    const useRoutes = Boolean(routeGeom);
 
     // ---- Alpha-shape neighborhood polygons (rendered below stations) ----
     // We only morph vertices when spatial_mix > 0 to keep the common case fast.
@@ -2277,6 +2486,8 @@ function render({ model, el }) {
         spatialMix,
         focus: focus || null,
         focusCtx,
+        routeGeom,
+        useRoutes,
         available: true,
       };
     } else {
@@ -2291,9 +2502,26 @@ function render({ model, el }) {
     // The Map slider controls geographic context at spatial_mix=0; as the
     // layout morphs into UMAP, the basemap still fades out completely.
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
+    // Street-traffic polylines + intersection hotspots, drawn between the
+    // neighborhood polygons and the station-flow lines. Both are null when
+    // routes are off or the layout is morphed toward UMAP.
+    const routeStreetLayer = routesActive
+      ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
+      : null;
+    const routeHotspotLayer = routesActive
+      ? makeRouteHotspotLayer(routesPayload, 1 - spatialMix)
+      : null;
+
     // Non-rides layers in render order. We cache this so the rides rAF
     // can append a fresh rides layer without redoing the work above.
-    const nonRides = [basemapLayer(basemapAlpha), polygons, lines, points];
+    const nonRides = [
+      basemapLayer(basemapAlpha),
+      polygons,
+      ...(routeStreetLayer ? [routeStreetLayer] : []),
+      ...(routeHotspotLayer ? [routeHotspotLayer] : []),
+      lines,
+      points,
+    ];
     cachedNonRidesLayers = nonRides;
     if (ridesCtx.available) {
       const ridesLayer = makeRidesLayer();
@@ -2434,6 +2662,8 @@ function render({ model, el }) {
     store.nbhd_opacity_mult,
     store.transition_topk,
     store.station_outflow,
+    store.routes_payload,
+    store.show_routes,
     store.show_rides,
     store.n_rides,
     store.selection_kind,
@@ -2512,6 +2742,9 @@ function render({ model, el }) {
     store.transition_topk.set(tk && typeof tk === 'object' ? tk : {});
     const so = model.get('station_outflow') || {};
     store.station_outflow.set(so && typeof so === 'object' ? so : {});
+    const rp = model.get('routes_payload') || {};
+    store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
+    store.show_routes.set(Boolean(model.get('show_routes') ?? true));
     log(store, 'syncFromModel done', {
       linkSeq: linkInteractionSeq,
       rows: (store.selected_rows.get() || []).length,
@@ -2545,6 +2778,8 @@ function render({ model, el }) {
     'n_rides',
     'transition_topk',
     'station_outflow',
+    'routes_payload',
+    'show_routes',
   ].forEach((name) => model.on(`change:${name}`, syncFromModel));
 
   model.on('change:cg_row_names', () => scheduleRender());

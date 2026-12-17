@@ -1,0 +1,836 @@
+"""Estimate street-level routes for bike-share trips and aggregate the flow.
+
+The pipeline is deliberately a quick-and-dirty OD-flows estimator:
+
+1. Build (or load from cache) a bike-friendly OpenStreetMap street network
+   for the city via OSMnx (:func:`build_city_graph`).
+2. Snap every station to its nearest network node.
+3. For each *observed* origin->destination pair in the trip table (at or
+   above ``min_trips``), run one single-source Dijkstra from the origin
+   node with the destination nodes as ``targets``, so each origin costs a
+   single search no matter how many destinations it has.
+4. "Paint" each pair's trip count onto every street segment and
+   intersection along its path, yielding estimated per-street and
+   per-intersection bike traffic (:class:`RouteData`).
+
+Caveats to keep in mind when writing this up: these are *estimates*, not
+GPS tracks. Real riders deviate from shortest paths and a single shortest
+path per OD pair is the crude version of that; but for ranking which
+streets and intersections carry the most bike traffic the estimator is
+good enough. "Traffic" here means estimated *bike* volume derived from
+station-level trip counts, not per-street vehicle counts.
+
+Usage::
+
+    from bike_network_traffic import get_bike_data, estimate_routes
+
+    ds = get_bike_data("boston", year=2026, month=3, return_trips=True)
+    rd = estimate_routes(ds.trips, ds.stations, city="boston")
+    rd.top_streets(20)           # busiest streets by bike volume
+    rd.top_intersections(20)     # busiest intersections
+
+    flow = make_flow_widget(ds.stations, ds.transition_prob, routes=rd)
+"""
+
+from __future__ import annotations
+
+import logging
+import pickle
+from dataclasses import dataclass, field
+from itertools import pairwise
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from bike_network_traffic.data import _default_cache_dir, _resolve_city
+
+if TYPE_CHECKING:
+    import networkx as nx
+    import pandas as pd
+
+__all__ = [
+    "RouteData",
+    "build_city_graph",
+    "estimate_routes",
+    "snap_stations",
+]
+
+log = logging.getLogger(__name__)
+
+# OSM place queries used by ``build_city_graph``.
+_CITY_PLACES: dict[str, str] = {
+    "nyc": "New York City, New York, USA",
+    "boston": "Boston, Massachusetts, USA",
+    "dc": "Washington, District of Columbia, USA",
+    "chicago": "Chicago, Illinois, USA",
+}
+
+# Bump when the cached-graph pickle format changes; stale caches are rebuilt.
+_GRAPH_CACHE_VERSION = 1
+
+# Rounding for exported polylines: ~0.1 m precision, keeps payloads small.
+_COORD_NDIGITS = 6
+
+# Separator joining origin/destination station names in ``route_by_od`` keys.
+# Keep in sync with OD_KEY_SEP in js/bike_flow_map_widget.mjs.
+OD_KEY_SEP = "||"
+
+
+@dataclass
+class RouteData:
+    """Result of :func:`estimate_routes`.
+
+    Attributes
+    ----------
+    routes
+        One dict per routed OD pair: ``{"origin", "destination",
+        "path" (list of [lng, lat] vertices), "trips" (int), "exact"
+        (bool)}``. ``exact=False`` marks pairs whose endpoints were
+        disconnected in the network or couldn't be snapped; those get a
+        straight station-to-station fallback line.
+    edge_flow
+        ``{(u, v): volume}`` keyed by *undirected* node-id pairs: the
+        estimated bike trips crossing each network segment.
+    edge_geometry
+        ``{(u, v): [[lng, lat], ...]}`` polyline geometry per segment
+        (OSM shape points when available, node endpoints otherwise).
+    edge_names
+        ``{(u, v): street_name}`` for named segments.
+    node_flow
+        ``{node_id: volume}`` estimated trips passing through each node.
+    node_coords
+        ``{node_id: (lng, lat)}`` endpoint coordinates for nodes appearing
+        in ``node_flow`` (populated by ``estimate_routes``; needed by
+        ``to_widget_payload`` since node-id conventions vary).
+    street_traffic
+        DataFrame ``[street, volume]`` sorted by descending volume: one
+        row per named undirected segment (unnamed segments are grouped
+        under an empty string).
+    intersection_traffic
+        DataFrame ``[lat, lng, volume]`` sorted by descending volume.
+    """
+
+    routes: list[dict[str, Any]] = field(default_factory=list)
+    edge_flow: dict[tuple, float] = field(default_factory=dict)
+    edge_geometry: dict[tuple, list] = field(default_factory=dict)
+    edge_names: dict[tuple, str] = field(default_factory=dict)
+    node_flow: dict[Any, float] = field(default_factory=dict)
+    node_coords: dict[Any, tuple[float, float]] = field(default_factory=dict)
+    street_traffic: pd.DataFrame | None = None
+    intersection_traffic: pd.DataFrame | None = None
+
+    def top_streets(self, n: int = 20, *, named_only: bool = True) -> pd.DataFrame:
+        """Top ``n`` streets by estimated bike volume (from ``street_traffic``)."""
+        import pandas as pd
+
+        df = self.street_traffic
+        if df is None or len(df) == 0:
+            return pd.DataFrame(columns=["street", "volume"])
+        if named_only:
+            df = df[df["street"].astype(str).str.strip() != ""]
+        return df.head(int(n)).reset_index(drop=True)
+
+    def top_intersections(self, n: int = 20) -> pd.DataFrame:
+        """Top ``n`` intersections by estimated bike volume."""
+        import pandas as pd
+
+        df = self.intersection_traffic
+        if df is None or len(df) == 0:
+            return pd.DataFrame(columns=["lat", "lng", "volume"])
+        return df.head(int(n)).reset_index(drop=True)
+
+    def to_widget_payload(
+        self,
+        *,
+        max_routes: int | None = 8000,
+        max_edge_segments: int = 30000,
+        max_hotspots: int = 3000,
+        edge_volume_coverage: float = 0.995,
+    ) -> dict[str, Any]:
+        """Serialize to the wire format consumed by ``BikeFlowMapWidget``.
+
+        Returns a dict with:
+        - ``route_paths``: list of unique polylines (``[[lng, lat], ...]``),
+        - ``route_by_od``: ``{"origin||dest": path_index}`` so the JS ride
+          simulator can animate dots along the estimated street route
+          (only the ``max_routes`` busiest OD pairs are included — rare
+          OD pairs fall back to straight-line hops in the widget),
+        - ``route_edges``: ``[{"path": [...], "volume": float}, ...]`` for
+          the aggregated street-traffic layer (top segments by volume,
+          clipped at ``max_edge_segments`` / ``edge_volume_coverage``),
+        - ``route_hotspots``: ``[{"lng", "lat", "volume"}, ...]`` for the
+          intersection layer (top ``max_hotspots`` by volume).
+        """
+        # --- OD polylines, deduplicated by content -------------------------
+        # Busiest OD pairs first: a city's OD matrix is heavy-tailed, so the
+        # top few thousand pairs cover the large majority of trips while
+        # keeping the embedded payload (and generated HTML) manageable.
+        routes_by_volume = sorted(self.routes, key=lambda r: -float(r.get("trips", 0)))
+        if max_routes is not None:
+            routes_by_volume = routes_by_volume[: int(max_routes)]
+        route_paths: list[list] = []
+        path_index: dict[str, int] = {}
+        route_by_od: dict[str, int] = {}
+        for r in routes_by_volume:
+            path = r.get("path") or []
+            if len(path) < 2:
+                continue
+            pk = repr(path)
+            idx = path_index.get(pk)
+            if idx is None:
+                idx = len(route_paths)
+                path_index[pk] = idx
+                route_paths.append(path)
+            key = f"{r['origin']}{OD_KEY_SEP}{r['destination']}"
+            route_by_od[key] = idx
+
+        # --- Street-traffic segments ---------------------------------------
+        # Sorted by volume; clipped both by count and by cumulative coverage
+        # so a handful of ultra-busy corridors don't drag 30k dead-end rows
+        # into the payload.
+        route_edges: list[dict[str, Any]] = []
+        seg_items = sorted(self.edge_flow.items(), key=lambda kv: -kv[1])
+        total_vol = sum(v for _, v in seg_items) or 1.0
+        cum = 0.0
+        for key, vol in seg_items:
+            if len(route_edges) >= max_edge_segments:
+                break
+            if cum / total_vol >= edge_volume_coverage and len(route_edges) >= 100:
+                break
+            geom = self.edge_geometry.get(key)
+            if not geom or len(geom) < 2:
+                continue
+            route_edges.append({"path": geom, "volume": float(vol)})
+            cum += float(vol)
+
+        # --- Intersection hotspots ------------------------------------------
+        route_hotspots: list[dict[str, float]] = []
+        node_items = sorted(self.node_flow.items(), key=lambda kv: -kv[1])
+        for node, vol in node_items:
+            if len(route_hotspots) >= int(max_hotspots):
+                break
+            coords = self.node_coords.get(node)
+            if coords is None:
+                continue
+            lng, lat = coords
+            route_hotspots.append({"lng": float(lng), "lat": float(lat), "volume": float(vol)})
+
+        return {
+            "route_paths": route_paths,
+            "route_by_od": route_by_od,
+            "route_edges": route_edges,
+            "route_hotspots": route_hotspots,
+        }
+
+
+# Highway values excluded from the local-file bike filter, mirroring the
+# Overpass-side filter OSMnx sends for ``network_type="bike"`` (see
+# ``osmnx._overpass._get_way_filter``).
+_BIKE_EXCLUDED_HIGHWAYS = frozenset(
+    {
+        "abandoned",
+        "bus_guideway",
+        "construction",
+        "corridor",
+        "elevator",
+        "escalator",
+        "footway",
+        "motor",
+        "no",
+        "planned",
+        "platform",
+        "proposed",
+        "raceway",
+        "razed",
+        "rest_area",
+        "services",
+        "steps",
+    }
+)
+
+
+def _tag_values(data: dict[str, Any], key: str) -> list[str]:
+    """Normalize an edge tag to a list of strings.
+
+    OSMnx may store multi-valued tags (e.g. ``highway: ["footway",
+    "residential"]`` for ways whose segments carry different values) as
+    lists, so every consumer has to cope with both shapes.
+    """
+    val = data.get(key)
+    if val is None:
+        return []
+    if isinstance(val, (list, tuple)):
+        return [str(v) for v in val if v is not None]
+    return [str(val)]
+
+
+def _edge_allowed_bike(data: dict[str, Any]) -> bool:
+    """Whether an edge's tags pass OSMnx's ``network_type="bike"`` filter.
+
+    Mirrors the Overpass-side query: the way must have a highway tag that
+    is not in the excluded set (a multi-valued ``highway`` passes if any
+    of its values does), and must not be tagged ``bicycle=no``,
+    ``service=private`` or ``access=private``.
+    """
+    highways = _tag_values(data, "highway")
+    if not highways or all(h in _BIKE_EXCLUDED_HIGHWAYS for h in highways):
+        return False
+    if any(v.lower() == "no" for v in _tag_values(data, "bicycle")):
+        return False
+    if "private" in _tag_values(data, "service"):
+        return False
+    if "private" in _tag_values(data, "access"):
+        return False
+    return True
+
+
+def _graph_from_local_file(
+    osm_file: str | Path, *, network_type: str
+) -> nx.MultiDiGraph:
+    """Build a graph from a local OSM extract, filtered to ``network_type``.
+
+    Accepts ``.osm`` (OSM XML) or ``.pbf`` inputs. PBF extracts are
+    converted to OSM XML with the ``osmium`` CLI (``brew install
+    osmium-tool``); the graph is then filtered edge-by-edge to mirror the
+    Overpass-side filters OSMnx would normally send, since local files
+    bypass that step. Only ``"bike"`` and ``"all"`` are supported.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    import osmnx as ox
+
+    src = Path(osm_file).expanduser()
+    if not src.exists():
+        raise FileNotFoundError(f"OSM extract not found: {src}")
+
+    xml_file: Path = src
+    tmpdir: str | None = None
+    if src.name.endswith(".pbf"):
+        try:
+            subprocess.run(["osmium", "--version"], capture_output=True, check=True)
+        except (FileNotFoundError, subprocess.CalledProcessError) as e:
+            raise RuntimeError(
+                f"{src} is a PBF extract, but the 'osmium' CLI was not found on "
+                "PATH. Install it with 'brew install osmium-tool' (or pass an "
+                ".osm XML file instead)."
+            ) from e
+        tmpdir = tempfile.mkdtemp(prefix="bike_network_traffic_osm_")
+        name = src.name
+        if name.endswith(".osm.pbf"):
+            name = name[: -len(".pbf")]
+        elif name.endswith(".pbf"):
+            name = name[: -len(".pbf")] + ".osm"
+        xml_file = Path(tmpdir) / name
+        subprocess.run(
+            ["osmium", "cat", str(src), "-o", str(xml_file)],
+            capture_output=True,
+            check=True,
+        )
+
+    try:
+        graph = ox.graph_from_xml(xml_file)
+    finally:
+        if tmpdir is not None:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    if network_type == "all":
+        return graph
+    if network_type != "bike":
+        raise ValueError(
+            f"Local-file graphs currently support network_type 'bike' or 'all', "
+            f"not {network_type!r}. Use the Overpass download path for other types."
+        )
+    # Copy the allowed edges into a fresh plain graph rather than using
+    # ``edge_subgraph``: networkx >= 3.6 returns a lazy filtered *view*
+    # from it, whose internal filter lambdas are not picklable — and
+    # ``build_city_graph`` pickles the result.
+    import networkx as nx
+
+    filtered = nx.MultiDiGraph()
+    filtered.graph.update(graph.graph)
+    for n, data in graph.nodes(data=True):
+        filtered.add_node(n, **data)
+    for u, v, k, data in graph.edges(keys=True, data=True):
+        if _edge_allowed_bike(data):
+            filtered.add_edge(u, v, key=k, **data)
+    # Drop nodes whose edges were all filtered out (isolated leftovers).
+    isolated = [n for n in filtered if filtered.degree(n) == 0]
+    filtered.remove_nodes_from(isolated)
+    return filtered
+
+
+def build_city_graph(
+    city: str,
+    *,
+    network_type: str = "bike",
+    refresh: bool = False,
+    progress: bool = False,
+    cache_dir: str | Path | None = None,
+    osm_file: str | Path | None = None,
+) -> nx.MultiDiGraph:
+    """Download (or load cached) OSM bike network for ``city`` via OSMnx.
+
+    The graph is pickled under the same cache convention as the trip data
+    (``$BIKE_NETWORK_TRAFFIC_CACHE`` or ``~/.cache/bike_network_traffic``,
+    per-city subfolder). The first call for a city downloads from the OSM
+    Overpass API and can take a few minutes for large cities; later calls
+    load from the pickle instantly. Pass ``refresh=True`` to force a
+    re-download.
+
+    If the public Overpass API is overloaded or unreachable, pass
+    ``osm_file`` with a local OSM extract (``.osm`` XML or ``.osm.pbf``;
+    PBF needs the ``osmium`` CLI on PATH) to build the graph offline
+    instead. The extract should already be clipped to the city area —
+    a state-scale file works but is slow and memory-hungry.
+
+    Requires the ``routes`` extra: ``uv sync --extra routes`` (or
+    ``pip install bike_network_traffic[routes]``).
+    """
+    try:
+        import osmnx as ox
+    except ImportError as e:  # pragma: no cover - depends on environment
+        raise ImportError(
+            "build_city_graph requires OSMnx. Install it with: "
+            "pip install bike_network_traffic[routes]  (or: uv sync --extra routes)"
+        ) from e
+
+    spec = _resolve_city(city)
+    place = _CITY_PLACES.get(spec.key)
+    if place is None:
+        raise ValueError(f"No OSM place query configured for city {spec.key!r}.")
+
+    cache = Path(cache_dir).expanduser() if cache_dir else _default_cache_dir()
+    dest = cache / spec.key / f"graph_{network_type}.pkl"
+
+    if dest.exists() and not refresh:
+        if progress:
+            print(f"Loading cached {spec.key} {network_type} graph from {dest}")
+        try:
+            with open(dest, "rb") as f:
+                blob = pickle.load(f)
+        except Exception as e:  # corrupted partial cache; rebuild below
+            log.warning("could not read cached graph %s (%s); rebuilding", dest, e)
+            blob = None
+        if (
+            isinstance(blob, dict)
+            and blob.get("version") == _GRAPH_CACHE_VERSION
+            and blob.get("network_type") == network_type
+        ):
+            return blob["graph"]
+        if progress:
+            print("  cached graph is stale (version/network_type mismatch); rebuilding")
+
+    if osm_file is not None:
+        if progress:
+            print(f"Building {network_type} graph from local extract {osm_file}...")
+        graph = _graph_from_local_file(osm_file, network_type=network_type)
+    else:
+        if progress:
+            print(f"Downloading {network_type} network for {place} (first time only)...")
+        graph = ox.graph_from_place(place, network_type=network_type)
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".part")
+    with open(tmp, "wb") as f:
+        pickle.dump(
+            {
+                "version": _GRAPH_CACHE_VERSION,
+                "network_type": network_type,
+                "osmnx_version": getattr(ox, "__version__", "?"),
+                "graph": graph,
+            },
+            f,
+            protocol=pickle.HIGHEST_PROTOCOL,
+        )
+    tmp.replace(dest)
+    if progress:
+        print(f"  cached to {dest} ({dest.stat().st_size / 1e6:.1f} MB)")
+    return graph
+
+
+def snap_stations(
+    stations: pd.DataFrame,
+    graph: nx.MultiDiGraph,
+    *,
+    max_snap_m: float = 250.0,
+) -> dict[str, Any]:
+    """Map station name -> nearest graph node id.
+
+    Coordinates come from each node's ``x``/``y`` attributes (set by
+    osmnx for both Overpass and local-file graphs). As a fallback, graphs
+    whose node ids *are* ``(lng, lat)`` tuples — older osmnx behavior —
+    are supported too. Snapping is a plain nearest-neighbour query over
+    node coordinates (scipy KD-tree); stations farther than ``max_snap_m``
+    from any node are omitted from the result.
+    """
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    node_ids = list(graph.nodes())
+    if not node_ids:
+        return {}
+    if isinstance(node_ids[0], tuple):
+        coords = np.array([[float(n[0]), float(n[1])] for n in node_ids], dtype=float)
+    else:
+        xs = np.fromiter(
+            (graph.nodes[n]["x"] for n in node_ids), dtype=float, count=len(node_ids)
+        )
+        ys = np.fromiter(
+            (graph.nodes[n]["y"] for n in node_ids), dtype=float, count=len(node_ids)
+        )
+        coords = np.column_stack([xs, ys])
+
+    # Query in approximate meters: scale lng degrees by cos(lat) so KD-tree
+    # distances are comparable across axes (1 deg ~ 111.32 km on both axes
+    # before the lng correction).
+    lat0 = float(np.asarray(stations["lat"], dtype=float).mean())
+    cos_lat = max(0.01, float(np.cos(np.radians(lat0))))
+    stree = cKDTree(coords * np.array([cos_lat, 1.0]))
+
+    out: dict[str, Any] = {}
+    for r in stations.itertuples():
+        name = str(r.station_name)
+        pt = np.array([[float(r.lng) * cos_lat, float(r.lat)]], dtype=float)
+        dist_deg, ix = stree.query(pt, k=1)
+        dist_deg = float(np.asarray(dist_deg).reshape(-1)[0])
+        ix = int(np.asarray(ix).reshape(-1)[0])
+        if dist_deg * 111320.0 <= max_snap_m:
+            out[name] = node_ids[ix]
+    return out
+
+
+def estimate_routes(
+    trips: pd.DataFrame,
+    stations: pd.DataFrame,
+    *,
+    city: str | None = None,
+    graph: nx.MultiDiGraph | None = None,
+    min_trips: int = 1,
+    volume_coverage: float = 0.90,
+    max_routes: int = 20000,
+    progress: bool = False,
+    **graph_kwargs: Any,
+) -> RouteData:
+    """Route observed OD pairs over the city street network.
+
+    The "2-3 step" search: (1) snap both endpoints of every OD pair to
+    the nearest network node, (2) one single-source Dijkstra per unique
+    origin node (with destinations as ``targets``, so an origin with 50
+    destinations still costs one search), (3) paint each pair's trip
+    count onto the edges and intersections of its path.
+
+    Parameters
+    ----------
+    trips
+        Normalized trip table from :func:`bike_network_traffic.get_bike_data`
+        (needs ``start_station_name`` / ``end_station_name`` columns).
+    stations
+        Canonical station table (``station_name``, ``lat``, ``lng``).
+    city
+        City key for :func:`build_city_graph` (required when ``graph`` is None).
+    graph
+        Pre-built OSMnx graph; skips the download/cache step.
+    min_trips
+        Only route OD pairs observed at least this many times.
+    volume_coverage
+        Keep OD pairs (sorted by trip count, descending) until they cover
+        this fraction of total rided volume — prunes the long tail so the
+        estimate and the widget payload stay cheap.
+    max_routes
+        Hard cap on routed OD pairs.
+    progress
+        Print progress lines.
+    **graph_kwargs
+        Forwarded to :func:`build_city_graph` when ``graph`` is None.
+
+    Returns
+    -------
+    RouteData
+        Routes + per-street / per-intersection traffic aggregates.
+    """
+    import pandas as pd
+
+    if graph is None:
+        if city is None:
+            raise ValueError("Pass either `city` or a pre-built `graph`.")
+        graph = build_city_graph(city, progress=progress, **graph_kwargs)
+
+    # --- OD demand table ----------------------------------------------------
+    valid = trips.dropna(subset=["start_station_name", "end_station_name"])
+    counts = (
+        valid.groupby(["start_station_name", "end_station_name"], observed=True)
+        .size()
+        .rename("trips")
+        .reset_index()
+    )
+    counts = counts[counts["start_station_name"] != counts["end_station_name"]]
+    counts = counts[counts["trips"] >= min_trips]
+    counts = counts.sort_values("trips", ascending=False).reset_index(drop=True)
+
+    total_trips = float(counts["trips"].sum()) or 1.0
+    kept: list[dict[str, Any]] = []
+    cum = 0.0
+    for row in counts.itertuples():
+        if len(kept) >= max_routes:
+            break
+        if kept and cum / total_trips >= volume_coverage:
+            break
+        kept.append(
+            {
+                "origin": str(row.start_station_name),
+                "destination": str(row.end_station_name),
+                "trips": int(row.trips),
+            }
+        )
+        cum += float(row.trips)
+    if progress:
+        print(
+            f"Routing {len(kept)} OD pairs "
+            f"(~{min(1.0, cum / total_trips):.1%} of {int(total_trips)} trips)..."
+        )
+    # --- Snap stations, group OD pairs by origin node -----------------------
+    snap = snap_stations(stations, graph)
+    if progress:
+        print(f"  snapped {len(snap)}/{len(stations)} stations to the network")
+
+    by_origin_node: dict[Any, list[dict[str, Any]]] = {}
+    skipped = 0
+    for od in kept:
+        o_node = snap.get(od["origin"])
+        d_node = snap.get(od["destination"])
+        if o_node is None or d_node is None or o_node == d_node:
+            skipped += 1
+            continue
+        by_origin_node.setdefault(o_node, []).append({**od, "_dest_node": d_node})
+    if skipped and progress:
+        print(f"  skipped {skipped} pairs (unsnappable endpoints / same node)")
+
+    # --- Route + aggregate ----------------------------------------------------
+    # Batched multi-source Dijkstra via scipy's C implementation: one call
+    # per chunk of origins, predecessors used to reconstruct per-OD paths.
+    # (networkx's pure-python single_source_dijkstra has no multi-target
+    # support and is far too slow for city-scale graphs.)
+    import numpy as np
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra as cs_dijkstra
+
+    node_list = list(graph.nodes())
+    node_ix = {n: i for i, n in enumerate(node_list)}
+    n_nodes = len(node_list)
+
+    # Adjacency (min length per parallel MultiDiGraph edge; duplicate COO
+    # entries would otherwise be *summed* by csr conversion).
+    edge_w: dict[tuple[int, int], float] = {}
+    for u, v, data in graph.edges(data=True):
+        key = (node_ix[u], node_ix[v])
+        w = float(data.get("length", 1.0))
+        if key not in edge_w or w < edge_w[key]:
+            edge_w[key] = w
+    rows = np.fromiter((k[0] for k in edge_w), dtype=np.int32, count=len(edge_w))
+    cols = np.fromiter((k[1] for k in edge_w), dtype=np.int32, count=len(edge_w))
+    wts = np.fromiter(edge_w.values(), dtype=np.float64, count=len(edge_w))
+    adjacency = csr_matrix((wts, (rows, cols)), shape=(n_nodes, n_nodes))
+
+    def _reconstruct_path(pred_row: np.ndarray, s: int, t: int) -> list[Any] | None:
+        """Walk predecessors from t back to s; None if unreachable."""
+        if not np.isfinite(pred_row[t]) and pred_row[t] == -9999:
+            return None
+        path = []
+        cur = t
+        while cur != s:
+            if cur < 0 or cur == -9999:
+                return None
+            path.append(node_list[cur])
+            cur = int(pred_row[cur])
+            if len(path) > n_nodes:  # cycle guard; Dijkstra shouldn't produce one
+                return None
+        path.append(node_list[s])
+        path.reverse()
+        return path
+
+    rd = RouteData()
+    origins = sorted(by_origin_node, key=lambda n: str(n))
+    chunk_size = 64
+    for start in range(0, len(origins), chunk_size):
+        chunk = origins[start : start + chunk_size]
+        src_ix = np.array([node_ix[o] for o in chunk], dtype=np.int32)
+        _, pred = cs_dijkstra(
+            adjacency,
+            directed=True,
+            indices=src_ix,
+            return_predecessors=True,
+            unweighted=False,
+        )
+        for ci, o_node in enumerate(chunk):
+            if start + ci < len(origins) and ((start + ci) % 200 == 0):
+                if progress:
+                    print(
+                        f"  dijkstra {start + ci + 1}/{len(origins)} origins",
+                        end="\r",
+                        flush=True,
+                    )
+            s = int(src_ix[ci])
+            for od in by_origin_node[o_node]:
+                t = node_ix[od["_dest_node"]]
+                node_path = _reconstruct_path(pred[ci], s, t)
+                if node_path is None or len(node_path) < 2:
+                    # Unroutable pair: straight fallback line, no network paint.
+                    rd.routes.append(
+                        {
+                            "origin": od["origin"],
+                            "destination": od["destination"],
+                            "path": _fallback_path(stations, od["origin"], od["destination"]),
+                            "trips": od["trips"],
+                            "exact": False,
+                        }
+                    )
+                    continue
+                polyline, exact = _path_geometry(graph, node_path)
+                rd.routes.append(
+                    {
+                        "origin": od["origin"],
+                        "destination": od["destination"],
+                        "path": polyline,
+                        "trips": od["trips"],
+                        "exact": exact,
+                    }
+                )
+                # Paint volume onto the network edges + intersections along the path.
+                for u, v in pairwise(node_path):
+                    key = (min(u, v), max(u, v))
+                    rd.edge_flow[key] = rd.edge_flow.get(key, 0.0) + od["trips"]
+                    if key not in rd.edge_names:
+                        rd.edge_names[key] = _edge_name(graph, u, v)
+                    if key not in rd.edge_geometry:
+                        seg, _ = _path_geometry(graph, [u, v])
+                        rd.edge_geometry[key] = seg
+                for n in node_path:
+                    rd.node_flow[n] = rd.node_flow.get(n, 0.0) + od["trips"]
+    if progress and origins:
+        print()
+
+    # --- Aggregate tables --------------------------------------------------------
+    if rd.edge_flow:
+        rows = [
+            {"street": rd.edge_names.get(key, ""), "volume": vol}
+            for key, vol in rd.edge_flow.items()
+        ]
+        rd.street_traffic = (
+            pd.DataFrame(rows).sort_values("volume", ascending=False).reset_index(drop=True)
+        )
+    else:
+        rd.street_traffic = pd.DataFrame(columns=["street", "volume"])
+
+    if rd.node_flow:
+        rows = []
+        for n, vol in rd.node_flow.items():
+            lng, lat = _node_xy(graph, n)
+            rd.node_coords[n] = (lng, lat)
+            rows.append({"lat": lat, "lng": lng, "volume": vol})
+        rd.intersection_traffic = (
+            pd.DataFrame(rows).sort_values("volume", ascending=False).reset_index(drop=True)
+        )
+    else:
+        rd.intersection_traffic = pd.DataFrame(columns=["lat", "lng", "volume"])
+
+    if progress:
+        n_exact = sum(1 for r in rd.routes if r["exact"])
+        print(
+            f"Done: {len(rd.routes)} routes ({n_exact} exact, "
+            f"{len(rd.routes) - n_exact} fallback), "
+            f"{len(rd.edge_flow)} street segments, {len(rd.node_flow)} intersections."
+        )
+    return rd
+
+
+def _edge_name(graph: nx.MultiDiGraph, u: Any, v: Any) -> str:
+    """Street name for the (u, v) edge (first named parallel edge wins)."""
+    try:
+        edges = graph[u][v]
+    except KeyError:
+        return ""
+    for data in edges.values():
+        name = data.get("name")
+        if name:
+            return str(name)
+    return ""
+
+
+def _node_xy(graph: nx.MultiDiGraph, node: Any) -> tuple[float, float]:
+    """Return ``(lng, lat)`` for a graph node under either id convention.
+
+    Overpass-built graphs may carry ``(lng, lat)`` tuple node ids (older
+    osmnx behavior); local-file graphs carry integer OSM ids with the
+    coordinates in ``x``/``y`` node attributes.
+    """
+    if isinstance(node, tuple):
+        return float(node[0]), float(node[1])
+    d = graph.nodes[node]
+    return float(d["x"]), float(d["y"])
+
+
+def _path_geometry(graph: nx.MultiDiGraph, node_path: list[Any]) -> tuple[list[list[float]], bool]:
+    """Build the [[lng, lat], ...] polyline for a node path.
+
+    Uses the OSM edge ``geometry`` (a shapely LineString) when present —
+    osmnx only attaches that to *simplified* edges. Otherwise each hop is
+    drawn as a straight node-to-node segment, which reproduces the street
+    geometry for ordinary unsimplified edges (they *are* the segment
+    between their endpoints). ``exact`` is False only when an edge is
+    genuinely missing from the graph (hop approximated by endpoints).
+    """
+    path: list[list[float]] = []
+    exact = True
+    for u, v in pairwise(node_path):
+        ux, uy = _node_xy(graph, u)
+        vx, vy = _node_xy(graph, v)
+        geom = None
+        try:
+            edges = graph[u][v]
+            data = min(edges.values(), key=lambda d: float(d.get("length", 0.0)))
+            geom = data.get("geometry")
+        except KeyError:
+            exact = False
+        seg: list[list[float]] | None = None
+        if geom is not None:
+            coords = [(float(x), float(y)) for x, y in geom.coords]
+            # Normalize direction so the segment starts at u.
+            du = (coords[0][0] - ux) ** 2 + (coords[0][1] - uy) ** 2
+            dv = (coords[-1][0] - vx) ** 2 + (coords[-1][1] - vy) ** 2
+            if dv < du:
+                coords.reverse()
+            seg = [[round(c[0], _COORD_NDIGITS), round(c[1], _COORD_NDIGITS)] for c in coords]
+        if seg is None or len(seg) < 2:
+            seg = [
+                [round(ux, _COORD_NDIGITS), round(uy, _COORD_NDIGITS)],
+                [round(vx, _COORD_NDIGITS), round(vy, _COORD_NDIGITS)],
+            ]
+        if path:
+            # Skip the duplicate junction vertex between consecutive segments.
+            if len(seg) > 1 and path[-1] == seg[0]:
+                path.extend(seg[1:])
+            else:
+                path.extend(seg)
+        else:
+            path = seg
+    return path, exact
+
+
+def _fallback_path(stations: pd.DataFrame, origin: str, destination: str) -> list[list[float]]:
+    """Straight station-to-station line for unroutable OD pairs."""
+    try:
+        row_o = stations[stations["station_name"].astype(str) == origin].iloc[0]
+        row_d = stations[stations["station_name"].astype(str) == destination].iloc[0]
+        return [
+            [
+                round(float(row_o["lng"]), _COORD_NDIGITS),
+                round(float(row_o["lat"]), _COORD_NDIGITS),
+            ],
+            [
+                round(float(row_d["lng"]), _COORD_NDIGITS),
+                round(float(row_d["lat"]), _COORD_NDIGITS),
+            ],
+        ]
+    except (IndexError, KeyError):
+        return []

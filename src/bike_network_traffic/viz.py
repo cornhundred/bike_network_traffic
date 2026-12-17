@@ -233,12 +233,18 @@ def make_flow_widget(
     umap_min_dist: float = 0.3,
     nbhd_levels_miles: tuple[float, ...] | None = None,
     nbhd_default_index: int = 4,
+    routes: Any = None,
 ) -> BikeFlowMapWidget:
     """Build a :class:`BikeFlowMapWidget` populated from a stations + matrix pair.
 
     Computes a UMAP embedding from the transition matrix and rescales it onto
     the city's lat/lng bounding box so the map can morph between geographic
     and "embedding" layouts via the ``spatial_mix`` slider.
+
+    ``routes`` optionally accepts a :class:`bike_network_traffic.routes.RouteData`
+    (see :func:`bike_network_traffic.routes.estimate_routes`); when provided,
+    the map gains street-level route overlays and the ride dots animate along
+    estimated street polylines instead of straight lines.
     """
     import numpy as np
     import pandas as pd
@@ -300,6 +306,12 @@ def make_flow_widget(
     # dict empty and JS falls back to the approximation.
     if trips is not None:
         flow.station_outflow = compute_station_outflow(trips)
+
+    # Street-network route overlays (optional). RouteData is imported lazily
+    # only duck-typed via to_widget_payload so viz.py has no hard dependency
+    # on the osmnx-backed routes extra.
+    if routes is not None:
+        flow.routes_payload = routes.to_widget_payload()
 
     levels = nbhd_levels_miles or DEFAULT_LEVELS_MILES
     flow.cluster_polygons = compute_cluster_alpha_shapes(
