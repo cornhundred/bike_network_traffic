@@ -15,6 +15,7 @@ from bike_network_traffic.util import (
     hex_palette_to_rgb,
 )
 from bike_network_traffic.viz import (
+    filter_top_destinations,
     flat_clusters_from_matrix,
     link_flow_to_clustergram,
     make_flow_widget,
@@ -33,6 +34,7 @@ __all__ = [
     "build_transition_prob",
     "build_city_graph",
     "estimate_routes",
+    "filter_top_destinations",
     "flat_clusters_from_matrix",
     "get_bike_data",
     "hex_palette_to_rgb",
