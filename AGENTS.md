@@ -51,6 +51,27 @@ View pages locally (required — `file://` breaks the widget/tile origins):
 .venv/bin/python -m http.server 8000   # -> http://localhost:8000
 ```
 
+Parquet-sidecar demo (streams routes/rides over HTTP instead of embedding
+JSON; same origin rules). `npm --prefix js run serve` = `python3 -m
+http.server 8765 --directory ..` (repo root on :8765):
+
+```bash
+npm --prefix js run serve
+.venv/bin/python scripts/export_month_parquet.py boston 2026 3 \
+    --out data/boston/2026-03 --parquet-url http://localhost:8765/data/boston/2026-03
+# sidecars already present -> skips re-export, just writes demo_widget.html
+# -> open http://localhost:8765/data/boston/2026-03/demo_widget.html
+```
+
+Note: the demo page must be embedded with `drop_defaults=False`
+(`save_minimal_html(..., drop_defaults=False)`): anywidget keeps the widget
+JS in the synced `_esm` trait whose *default* is the JS text, so ipywidgets'
+default `drop_defaults=True` silently ships a page with no widget JS. Tests
+that embed widgets must also clear `ipywidgets.widgets.widget._instances`
+between tests (celldega closes superseded Clustergrams, leaving stale
+jsdlinks with `comm=None` that crash the embed's registry walk — see
+`tests/test_demo_widget.py`).
+
 ## Repo map
 
 ```

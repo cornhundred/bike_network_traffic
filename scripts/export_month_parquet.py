@@ -6,18 +6,171 @@ Usage::
         --out data/boston/2026-03 [--compression zstd|snappy] \
         [--route-row-group-size 5000] [--volume-coverage 1.0]
 
-Writes ``routes.parquet`` + ``rides.parquet`` + ``manifest.json`` into
-``--out``; see ``bike_network_traffic.parquet_export`` for the wire format.
-Requires the ``export`` extra (pyarrow) and, unless the OSM graph for the
-city is already cached, network access (Overpass/Geofabrik + trip data).
+Writes ``routes.parquet`` + ``rides.parquet`` + ``edges.parquet`` +
+``hotspots.parquet`` + ``manifest.json`` into ``--out``; see
+``bike_network_traffic.parquet_export`` for the wire format. Requires the
+``export`` extra (pyarrow) and, unless the OSM graph for the city is already
+cached, network access (Overpass/Geofabrik + trip data).
+
+Quick local play (serve-the-repo + streaming demo page, hundredfootapp-style
+"one command up" but npm-driven — no new dependencies)::
+
+    1. npm --prefix js run serve     # serves the repo root on :8765
+    2. .venv/bin/python scripts/export_month_parquet.py boston 2026 3 \
+           --out data/boston/2026-03 \
+           --parquet-url http://localhost:8765/data/boston/2026-03
+
+       -> writes ``demo_widget.html`` next to the sidecars: same widget, but
+          routes/rides/edges/hotspots stream from ``--parquet-url`` over
+          HTTP range requests instead of embedding ~68 MB of JSON. Re-running
+          with an existing sidecar dir skips the slow route estimation
+          (pass ``--force-rerun`` to redo), so this only regenerates the page.
+       -> open http://localhost:8765/data/boston/2026-03/demo_widget.html
+
+    Network-free loop (synthetic mini city, no OSM/trip downloads)::
+
+       .venv/bin/python scripts/export_month_parquet.py synth 2026 3 \
+           --out /tmp/synth --synthetic --force-rerun \
+           --parquet-url http://localhost:8765/tmp/synth
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import pandas as pd
+
+
+def _synthetic_dataset() -> tuple[Any, Any, Any]:
+    """Tiny network-free city (4x4 grid graph, 3 stations, 6 rides).
+
+    Mirrors the fixtures in ``tests/test_parquet_export.py`` so the export
+    + streaming demo path can be exercised without Overpass or trip data.
+    Returns ``(trips, stations, graph)``.
+    """
+    import networkx as nx
+    import pandas as pd
+
+    g = nx.MultiDiGraph()
+    nodes = {
+        (i, j): (-71.0 + 0.01 * j, 42.0 + 0.01 * i) for i in range(4) for j in range(4)
+    }
+    for (i, j), n in nodes.items():
+        for di, dj in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+            if (i + di, j + dj) in nodes:
+                g.add_edge(n, nodes[(i + di, j + dj)], length=1.0, name=f"Test St {i}")
+
+    stations = pd.DataFrame(
+        [
+            {"station_id": 0, "station_name": "A", "lat": 42.00, "lng": -71.00},
+            {"station_id": 1, "station_name": "B", "lat": 42.03, "lng": -71.00},
+            {"station_id": 2, "station_name": "C", "lat": 42.03, "lng": -70.97},
+        ]
+    )
+    base = pd.Timestamp("2026-03-01 00:37:00")
+    rows = []
+    for o, d, mins in [
+        ("A", "B", 0),
+        ("A", "B", 12),
+        ("B", "A", 65),
+        ("A", "C", 90),
+        ("A", "C", 100),
+        ("B", "C", 24 * 60 + 5),
+    ]:
+        start = base + pd.Timedelta(minutes=mins)
+        rows.append(
+            {
+                "start_station_name": o,
+                "end_station_name": d,
+                "start_time": start,
+                "end_time": start + pd.Timedelta(seconds=600),
+            }
+        )
+    return pd.DataFrame(rows), stations, g
+
+
+def _demo_matrix(stations: pd.DataFrame, trips: pd.DataFrame) -> Any:
+    """Station-to-station transition matrix from a trip table.
+
+    Rows = destinations, cols = origins, each column sums to 1.0 — the
+    convention ``make_flow_widget`` expects (normally computed upstream by
+    ``get_bike_data``; here derived directly so the synthetic path works).
+    """
+    counts = (
+        trips.groupby(["start_station_name", "end_station_name"])
+        .size()
+        .unstack(fill_value=0)
+    )
+    arr = counts.reindex(index=stations["station_name"], columns=stations["station_name"]).fillna(0)
+    return (arr / arr.sum(axis=0).replace(0, 1)).astype(float)
+
+
+def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> Path:
+    """Write ``demo_widget.html`` into ``out`` streaming the sidecar dir.
+
+    Tiny page (map + clustergram, a few hundred KB): the widget's
+    ``parquet_url`` traitlet points the JS side at ``<sidecar_base>/manifest.json``
+    + parquet row groups over HTTP range requests instead of embedding the
+    routes/rides payloads as JSON. For real (non-synthetic) cities the
+    station table + transition matrix come from cached trip data
+    (``get_bike_data``); only routes/rides/edges/hotspots are streamed.
+    """
+    from bike_network_traffic import get_bike_data, make_station_clustergram
+    from bike_network_traffic.embed import save_minimal_html
+    from bike_network_traffic.viz import link_flow_to_clustergram, make_flow_widget
+
+    if synthetic:
+        trips, stations, _ = _synthetic_dataset()
+        tp = _demo_matrix(stations, trips)
+    else:
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        ds = get_bike_data(
+            manifest["city"],
+            year=manifest["year"],
+            month=manifest["month"],
+            return_trips=True,
+        )
+        trips, stations, tp = ds.trips, ds.stations, ds.transition_prob
+
+    _, cgm, cluster_map = make_station_clustergram(tp, n_clusters=100)
+    flow = make_flow_widget(
+        stations,
+        tp,
+        cluster_map,
+        trips=trips,
+        height=700,
+        parquet_url=sidecar_base.rstrip("/") + "/",
+    )
+    link_flow_to_clustergram(flow, cgm)
+
+    from ipywidgets import Layout
+
+    flow.layout = Layout(width="560px", height="700px")
+    cgm.layout = Layout(width="720px", height="700px")
+    demo = out / "demo_widget.html"
+    # drop_defaults=False is load-bearing: anywidget stores the widget JS in
+    # the synced `_esm` trait with the JS text as the trait's *default* value,
+    # so ipywidgets' default drop_defaults=True serializes the state without
+    # it — the page then loads the AMD loader but no widget JS (blank map).
+    save_minimal_html(flow, cgm, path=demo, drop_defaults=False)
+
+    # Prepend a comment explaining how to serve the page (file:// breaks
+    # the fetch + tile origins, so the page must be served over http).
+    body = demo.read_text(encoding="utf-8")
+    demo.write_text(
+        f"<!-- Generated by scripts/export_month_parquet.py --parquet-url.\n"
+        f"     Streams {sidecar_base} over HTTP range requests. Serve the repo\n"
+        f"     (npm --prefix js run serve) and open this page over http, not file://. -->\n"
+        f"{body}",
+        encoding="utf-8",
+    )
+    return demo
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -27,7 +180,10 @@ def main(argv: list[str] | None = None) -> int:
     from bike_network_traffic.routes import estimate_routes
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("city", help="one of: nyc, boston, dc, chicago (or aliases)")
+    ap.add_argument(
+        "city",
+        help="one of: nyc, boston, dc, chicago (or aliases); 'synth' with --synthetic",
+    )
     ap.add_argument("year", type=int)
     ap.add_argument("month", type=int)
     ap.add_argument("--out", required=True, type=Path, help="output directory")
@@ -35,45 +191,98 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--route-row-group-size", type=int, default=5000)
     ap.add_argument("--volume-coverage", type=float, default=1.0)
     ap.add_argument("--max-routes", type=int, default=None)
+    ap.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="network-free synthetic mini dataset (city arg ignored)",
+    )
+    ap.add_argument(
+        "--force-rerun",
+        action="store_true",
+        help="recompute routes even when sidecars already exist in --out",
+    )
+    ap.add_argument(
+        "--parquet-url",
+        default=None,
+        help=(
+            "also write demo_widget.html streaming --out over this URL "
+            "(e.g. http://localhost:8765/data/boston/2026-03)"
+        ),
+    )
     args = ap.parse_args(argv)
 
     t0 = time.time()
-    print(f"[1/4] loading trips for {args.city} {args.year}-{args.month:02d} ...")
-    ds = get_bike_data(args.city, year=args.year, month=args.month, return_trips=True)
-    if ds.trips is None:  # pragma: no cover - defensive
-        print("error: no trips returned", file=sys.stderr)
-        return 1
-    print(f"      {len(ds.trips):,} trips, {len(ds.stations)} stations")
 
-    print("[2/4] building route table ...")
-    rd = estimate_routes(
-        ds.trips,
-        ds.stations,
-        city=args.city,
-        volume_coverage=args.volume_coverage,
-        max_routes=args.max_routes,
-        progress=True,
-    )
-    print(f"      {len(rd.routes):,} OD pairs routed")
+    have_sidecars = (args.out / "manifest.json").exists() and (
+        args.out / "routes.parquet"
+    ).exists()
+    if have_sidecars and not args.force_rerun:
+        print(f"[skip] sidecars already exist in {args.out} (--force-rerun to redo)")
+        manifest = json.loads((args.out / "manifest.json").read_text(encoding="utf-8"))
+        print(
+            f"      {manifest['city']} {manifest['year']}-{manifest['month']:02d}: "
+            f"{manifest['n_routes']:,} routes, {manifest['n_rides']:,} rides"
+        )
+        if args.parquet_url:
+            demo = _write_demo_page(args.out, args.parquet_url, synthetic=args.synthetic)
+            print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
+            print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
+        return 0
 
-    print("[3/4] building ride timeline ...")
-    rides = build_rides_payload(ds.trips, ds.stations)
+    if args.synthetic:
+        print("[1/4] building synthetic dataset (no network) ...")
+        trips, stations, graph = _synthetic_dataset()
+        print(f"      {len(trips):,} trips, {len(stations)} stations")
+        print("[2/4] building route table ...")
+        rd = estimate_routes(trips, stations, graph=graph)
+        print(f"      {len(rd.routes):,} OD pairs routed")
+        print("[3/4] building ride timeline ...")
+        rides = build_rides_payload(trips, stations)
+        city = "synth"
+    else:
+        print(f"[1/4] loading trips for {args.city} {args.year}-{args.month:02d} ...")
+        ds = get_bike_data(args.city, year=args.year, month=args.month, return_trips=True)
+        if ds.trips is None:  # pragma: no cover - defensive
+            print("error: no trips returned", file=sys.stderr)
+            return 1
+        print(f"      {len(ds.trips):,} trips, {len(ds.stations)} stations")
+
+        print("[2/4] building route table ...")
+        rd = estimate_routes(
+            ds.trips,
+            ds.stations,
+            city=args.city,
+            volume_coverage=args.volume_coverage,
+            max_routes=args.max_routes,
+            progress=True,
+        )
+        print(f"      {len(rd.routes):,} OD pairs routed")
+
+        print("[3/4] building ride timeline ...")
+        rides = build_rides_payload(ds.trips, ds.stations)
+        city = args.city
+        stations = ds.stations
 
     print("[4/4] writing parquet sidecars ...")
     manifest = export_month(
         rd,
         rides,
-        args.city,
+        city,
         args.year,
         args.month,
         args.out,
         compression=args.compression,
         route_row_group_size=args.route_row_group_size,
-        stations=ds.stations,
+        stations=stations,
         progress=True,
     )
     total = sum(f["bytes"] for f in manifest["files"].values()) / 1e6
     print(f"done: {total:.1f} MB in {args.out} ({time.time() - t0:.0f}s)")
+
+    if args.parquet_url:
+        demo = _write_demo_page(args.out, args.parquet_url, synthetic=args.synthetic)
+        print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
+        print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
     return 0
 
 
