@@ -1,0 +1,133 @@
+<!doctype html>
+<!--
+  Minimal demo: stream a month's routes from a parquet sidecar over HTTP
+  range requests (GitHub Pages serves Accept-Ranges: bytes + CORS *).
+
+  Serve the repo over http (file:// breaks fetch), then open:
+      http://localhost:8000/scripts/stream_routes_example.html?city=boston&month=2026-03
+
+  Requires `data/<city>/<month>/routes.parquet` + `manifest.json` (run
+  scripts/export_month_parquet.py). Uses hyparquet + hyparquet-compressors
+  from jsDelivr (pinned; the compressors package is needed for zstd files).
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>parquet route streaming demo</title>
+    <style>
+      body { margin: 0; background: #111; color: #ddd; font: 13px/1.4 system-ui; }
+      canvas { display: block; }
+      #status { position: fixed; top: 8px; left: 8px; background: #0009; padding: 6px 10px; border-radius: 6px; }
+    </style>
+  </head>
+  <body>
+    <div id="status">loading manifest…</div>
+    <canvas id="cv"></canvas>
+    <script type="module">
+      import {
+        asyncBufferFromUrl,
+        parquetMetadataAsync,
+        parquetRead,
+      } from "https://cdn.jsdelivr.net/npm/hyparquet@1.35.2/+esm";
+      import { compressors } from "https://cdn.jsdelivr.net/npm/hyparquet-compressors@1.1.5/+esm";
+
+      const q = new URLSearchParams(location.search);
+      const city = q.get("city") ?? "boston";
+      const month = q.get("month") ?? "2026-03";
+      const base = `../data/${city}/${month}/`;
+
+      const status = document.getElementById("status");
+      const cv = document.getElementById("cv");
+      const ctx = cv.getContext("2d");
+      function resize() { cv.width = innerWidth; cv.height = innerHeight; draw(all); }
+      addEventListener("resize", resize);
+
+      // ---- HTTP range plumbing -------------------------------------------------
+      // Parquet readers fetch the footer first (row-group offsets + schema),
+      // then only the byte ranges of the row groups they need. hyparquet's
+      // asyncBufferFromUrl wraps a URL so every read is a Range request.
+      const manifest = await (await fetch(base + "manifest.json")).json();
+      const file = await asyncBufferFromUrl({
+        url: base + "routes.parquet",
+        byteLength: manifest.files["routes.parquet"].bytes, // skips a HEAD round trip
+      });
+      const metadata = await parquetMetadataAsync(file);
+      const totalRows = Number(metadata.num_rows);
+
+      // Read a contiguous row span; returns { origin, destination, trips,
+      // coords } arrays. rowStart/rowEnd make each call a row-group-aligned
+      // range fetch instead of a whole-file download.
+      function readRows(rowStart, numRows) {
+        return new Promise((resolve, reject) => {
+          const cols = { origin: [], destination: [], trips: [], coords: [] };
+          parquetRead({
+            file,
+            metadata,
+            compressors, // needed for zstd; snappy works without it
+            columns: ["origin", "destination", "trips", "coords"],
+            rowStart,
+            rowEnd: rowStart + numRows,
+            onChunk({ columnName, columnData }) {
+              if (columnName in cols) cols[columnName].push(...columnData);
+            },
+            onComplete() {
+              resolve(cols);
+            },
+          }).catch(reject);
+        });
+      }
+
+      // ---- progressive draw: busiest row groups first, tail streams in --------
+      const all = [];
+      async function load() {
+        status.textContent = `${totalRows.toLocaleString()} OD pairs, ${metadata.row_groups.length} row groups`;
+        const first = Math.min(5000, totalRows);
+        const chunk = await readRows(0, first);
+        for (let i = 0; i < chunk.trips.length; i++) {
+          all.push({ trips: chunk.trips[i], coords: chunk.coords[i] });
+        }
+        resize();
+        status.textContent = `first rows: ${all.length.toLocaleString()}`;
+
+        for (let r = first; r < totalRows; r += first) {
+          const c = await readRows(r, Math.min(first, totalRows - r));
+          for (let i = 0; i < c.trips.length; i++) {
+            all.push({ trips: c.trips[i], coords: c.coords[i] });
+          }
+          status.textContent = `streamed ${all.length.toLocaleString()} / ${totalRows.toLocaleString()} rows`;
+        }
+        status.textContent += " — done";
+      }
+
+      function draw(rows) {
+        if (!rows.length) return;
+        let minLng = 180, maxLng = -180, minLat = 90, maxLat = -90;
+        for (const r of rows)
+          for (let i = 0; i < r.coords.length; i += 2) {
+            minLng = Math.min(minLng, r.coords[i]); maxLng = Math.max(maxLng, r.coords[i]);
+            minLat = Math.min(minLat, r.coords[i + 1]); maxLat = Math.max(maxLat, r.coords[i + 1]);
+          }
+        const k = 0.92 / Math.max(maxLng - minLng, maxLat - minLat);
+        const X = (lng) => ((lng - minLng) * k + (1 - (maxLng - minLng) * k) / 2) * cv.width;
+        const Y = (lat) => cv.height - ((lat - minLat) * k + (1 - (maxLat - minLat) * k) / 2) * cv.height;
+        const maxTrips = Math.max(...rows.map((r) => r.trips), 1);
+
+        ctx.fillStyle = "#111";
+        ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.lineWidth = 1.5;
+        for (const r of rows) {
+          const t = r.trips / maxTrips;
+          ctx.strokeStyle = `rgba(${255 - 155 * t | 0}, ${80 + 120 * (1 - t) | 0}, 60, ${0.25 + 0.65 * t})`;
+          ctx.beginPath();
+          for (let i = 0; i < r.coords.length; i += 2) {
+            const x = X(r.coords[i]), y = Y(r.coords[i + 1]);
+            i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      }
+
+      load().catch((e) => (status.textContent = "error: " + e.message));
+    </script>
+  </body>
+</html>

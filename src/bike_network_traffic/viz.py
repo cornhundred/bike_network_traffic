@@ -288,6 +288,7 @@ def make_flow_widget(
     nbhd_levels_miles: tuple[float, ...] | None = None,
     nbhd_default_index: int = 4,
     routes: Any = None,
+    rides: Any = None,
     basemap_url: str | None = None,
     basemap_tile_size: int | None = None,
     basemap_attribution: str | None = None,
@@ -303,6 +304,12 @@ def make_flow_widget(
     (see :func:`bike_network_traffic.routes.estimate_routes`); when provided,
     the map gains street-level route overlays and the ride dots animate along
     estimated street polylines instead of straight lines.
+
+    ``rides`` optionally enables the real-ride playback player: pass the wire
+    dict from :func:`bike_network_traffic.rides.build_rides_payload` (or
+    ``rides=True`` to build it from the ``trips`` table) and the map gains a
+    month-timeline play bar that streams the *actual* observed rides along
+    their pre-computed street routes.
 
     The ``basemap_*`` kwargs optionally point the map at an XYZ tile template
     you have access to (Mapbox, MapTiler, Stadia, a self-hosted tileserver,
@@ -387,6 +394,19 @@ def make_flow_widget(
     # on the osmnx-backed routes extra.
     if routes is not None:
         flow.routes_payload = routes.to_widget_payload()
+
+    # Real-ride playback table (optional). ``rides=True`` is sugar for
+    # "build it from the trips table"; a dict is shipped as-is. See
+    # rides.build_rides_payload for the wire format.
+    if rides is not None:
+        if rides is True:
+            if trips is None:
+                raise ValueError("rides=True requires the raw trips=... table")
+            from bike_network_traffic.rides import build_rides_payload
+
+            rides = build_rides_payload(trips, stations)
+        if rides:
+            flow.rides_payload = rides
 
     levels = nbhd_levels_miles or DEFAULT_LEVELS_MILES
     flow.cluster_polygons = compute_cluster_alpha_shapes(

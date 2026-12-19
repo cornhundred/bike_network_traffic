@@ -119,3 +119,20 @@ def test_estimate_routes_requires_city_or_graph() -> None:
         assert "city" in str(e)
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_route_by_od_index_and_segment_edges() -> None:
+    rd = estimate_routes(_trips(), _stations(), graph=_grid_graph())
+    key = f"A{OD_KEY_SEP}B"
+    assert key in rd.by_od
+    entry = rd.by_od[key]
+    # The index points at the very same route dict as the routes list.
+    assert entry is next(r for r in rd.routes if r["origin"] == "A")
+    # Each routed pair records the undirected segments its path crosses.
+    assert len(entry["edges"]) == 3
+    assert all(k in rd.edge_flow for k in entry["edges"])
+    names = rd.segment_names("A", "B")
+    assert len(names) == 3
+    assert all(str(n).startswith("Test St") for n in names)
+    # Fallback (unroutable) pairs are indexed too, with no edges.
+    assert rd.segment_names("A", "MISSING") == []

@@ -44,6 +44,16 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # dict keeps the map in straight-line (as-the-crow-flies) mode.
     routes_payload = traitlets.Dict(default_value={}).tag(sync=True)
     show_routes = traitlets.Bool(True).tag(sync=True)
+    # Real-ride playback: columnar, timestamped trip table for the widget's
+    # month timeline player. Populated via
+    # ``bike_network_traffic.rides.build_rides_payload``; an empty dict hides
+    # the playback bar. Each ride is a *real observed* trip, so its street
+    # polyline already exists in ``routes_payload.route_by_od``.
+    rides_payload = traitlets.Dict(default_value={}).tag(sync=True)
+    # Toggles the real-ride dot layer (the playback bar's play button turns
+    # it on). Independent of ``show_rides`` so real and simulated rides can
+    # be compared side by side.
+    show_real_rides = traitlets.Bool(False).tag(sync=True)
     # Basemap raster tiles (deck.gl TileLayer XYZ template). The default is the
     # public OSM Standard tile service — fine for light, personal use per OSM's
     # Tile Usage Policy, but not for heavy or commercial traffic. Point this at

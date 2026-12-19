@@ -45305,6 +45305,13 @@ var createStore = () => ({
   // Empty payload = no routes shipped; map stays in straight-line mode.
   routes_payload: Observable({}),
   show_routes: Observable(true),
+  // Real-ride playback (rides_payload from Python's rides.build_rides_payload):
+  //   {t0, hours, stations, o, d, t, dur} — columnar, start-time-sorted,
+  //   `t` in seconds since t0. Every ride is a real observed trip; when
+  //   routes ship, each one follows its pre-computed street polyline.
+  // Empty payload hides the playback bar; show_real_rides toggles the dots.
+  rides_payload: Observable({}),
+  show_real_rides: Observable(false),
   // Basemap raster tiles: XYZ URL template + tile size + attribution, synced
   // from the Python `basemap_*` traitlets so the map can use a street map the
   // user has access to (Mapbox, MapTiler, Stadia, self-hosted tileserver,
@@ -45564,6 +45571,12 @@ var RIDE_SEG_VEL_JITTER = 0.18;
 var RIDE_SEG_MIN_MS = 250;
 var RIDE_INITIAL_T_SCATTER = true;
 var RIDE_TELEPORT_PROB = 0.05;
+var RIDE_MAX_RESAMPLE = 12;
+var REAL_RIDE_LIFE_MIN_S = 4;
+var REAL_RIDE_LIFE_MAX_S = 10;
+var REAL_RIDE_MAX_POOL = 6e3;
+var REAL_RIDE_MAX_DUR_SECS = 7200;
+var REAL_RIDE_SEED_CAP = 1500;
 var RIDE_STATIONARY_ITERS = 30;
 function makeRideSampler(transitionTopk, stationOutflow) {
   const origins = [];
@@ -45773,6 +45786,21 @@ function positionAlongPath(path, t2) {
 function rideRouteDuration(path) {
   const jitter = 1 + (Math.random() - 0.5) * 2 * RIDE_SEG_VEL_JITTER;
   return Math.max(RIDE_SEG_MIN_MS, path.total * RIDE_MS_PER_DEG * jitter);
+}
+function upperBoundSorted(arr, x2) {
+  let lo = 0;
+  let hi = arr.length;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    if (arr[mid] <= x2) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function fmtPlayerTime(epochSec) {
+  const d2 = new Date(epochSec * 1e3);
+  const p2 = (x2) => String(x2).padStart(2, "0");
+  return `${p2(d2.getUTCMonth() + 1)}-${p2(d2.getUTCDate())} ${p2(d2.getUTCHours())}:${p2(d2.getUTCMinutes())}`;
 }
 function routeVolumeRgb(v2) {
   const t2 = Math.max(0, Math.min(1, Number(v2) || 0));
@@ -46052,6 +46080,7 @@ function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, route
   const cid = stationCluster?.get(from);
   const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
   const path = useRoutes ? routeForOd(routeGeom, from, to) : null;
+  if (useRoutes && !path) return null;
   return {
     from_name: from,
     to_name: to,
@@ -46073,6 +46102,7 @@ function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, rou
   const cid = stationCluster?.get(start);
   const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
   const path = useRoutes ? routeForOd(routeGeom, start, next) : null;
+  if (useRoutes && !path) return null;
   return {
     from_name: start,
     to_name: next,
@@ -46110,12 +46140,21 @@ function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster
       while (r2.t >= 1) {
         const overshoot = r2.t - 1;
         r2.from_name = r2.to_name;
-        const nextName = sampler.sampleNext(r2.from_name) || sampler.pickInitial();
-        if (!nextName || !posLookup[nextName]) {
+        let resamples = 0;
+        for (; ; ) {
+          const nextName = sampler.sampleNext(r2.from_name) || sampler.pickInitial();
+          const ok = nextName && posLookup[nextName] && nextName !== r2.from_name && (!useRoutes || routeForOd(routeGeom, r2.from_name, nextName));
+          if (ok) {
+            r2.to_name = nextName;
+            break;
+          }
+          resamples += 1;
+          if (resamples >= RIDE_MAX_RESAMPLE) break;
+        }
+        if (resamples >= RIDE_MAX_RESAMPLE) {
           pool[i2] = null;
           break;
         }
-        r2.to_name = nextName;
         const newFrom = posLookup[r2.from_name];
         const newTo = posLookup[r2.to_name];
         r2.path = useRoutes ? routeForOd(routeGeom, r2.from_name, r2.to_name) : null;
@@ -46180,6 +46219,47 @@ function render({ model, el }) {
   const topbar = document.createElement("div");
   topbar.style.cssText = "flex:0 0 auto;height:" + TOPBAR_HEIGHT + "px;box-sizing:border-box;display:flex;flex-direction:row;align-items:stretch;gap:12px;padding:4px 10px;background:#f5f6f8;border-bottom:1px solid #d0d3d8;font:12px system-ui,sans-serif;color:#333;user-select:none;";
   root.appendChild(topbar);
+  const PLAYER_BAR_HEIGHT = 28;
+  let playerBarVisible = false;
+  const playerBar = document.createElement("div");
+  playerBar.style.cssText = "flex:0 0 auto;display:none;align-items:center;gap:8px;box-sizing:border-box;height:" + PLAYER_BAR_HEIGHT + "px;padding:0 10px;background:#eef0f3;border-bottom:1px solid #d0d3d8;font:11px system-ui,sans-serif;color:#333;user-select:none;";
+  root.appendChild(playerBar);
+  const playerPlayBtn = document.createElement("button");
+  playerPlayBtn.type = "button";
+  playerPlayBtn.textContent = "\u25B6";
+  playerPlayBtn.title = "Play the month of real rides (1 hour per second)";
+  playerPlayBtn.style.cssText = "width:26px;height:20px;padding:0;border:1px solid #ccc;border-radius:3px;background:#fff;color:#444;font:12px system-ui,sans-serif;line-height:1;cursor:pointer;box-sizing:border-box;flex:0 0 auto;";
+  playerBar.appendChild(playerPlayBtn);
+  const playerTimeEl = document.createElement("span");
+  playerTimeEl.style.cssText = "flex:0 0 84px;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap;";
+  playerTimeEl.textContent = "--";
+  playerBar.appendChild(playerTimeEl);
+  const playerScrub = document.createElement("input");
+  playerScrub.type = "range";
+  playerScrub.min = "0";
+  playerScrub.max = "0";
+  playerScrub.value = "0";
+  playerScrub.step = "1";
+  playerScrub.disabled = true;
+  playerScrub.title = "Scrub through the month, one hour at a time";
+  playerScrub.style.cssText = "flex:1 1 auto;min-width:60px;cursor:pointer;margin:0;";
+  playerBar.appendChild(playerScrub);
+  const playerSpeedSel = document.createElement("select");
+  playerSpeedSel.title = "Playback speed (1x = one simulated hour per real second)";
+  playerSpeedSel.style.cssText = "flex:0 0 auto;font:11px system-ui,sans-serif;border:1px solid #ccc;border-radius:3px;background:#fff;color:#444;cursor:pointer;height:20px;";
+  for (const [label, mult] of [
+    ["0.5\xD7", 0.5],
+    ["1\xD7", 1],
+    ["2\xD7", 2],
+    ["4\xD7", 4]
+  ]) {
+    const opt = document.createElement("option");
+    opt.value = String(mult);
+    opt.textContent = label;
+    playerSpeedSel.appendChild(opt);
+  }
+  playerSpeedSel.value = "1";
+  playerBar.appendChild(playerSpeedSel);
   const makeColumn = (flex) => {
     const col = document.createElement("div");
     col.style.cssText = "display:flex;flex-direction:column;justify-content:space-between;gap:2px;flex:" + flex + ";min-width:0;";
@@ -46720,6 +46800,23 @@ function render({ model, el }) {
     useRoutes: false,
     available: false
   };
+  const realPlayer = {
+    playing: false,
+    simT: 0,
+    speed: 1,
+    lastFrameTs: 0,
+    spawnCursor: 0,
+    pool: []
+  };
+  let realRidesFrame = 0;
+  let realRidesCtx = {
+    active: false,
+    payload: null,
+    routeGeom: null,
+    posLookup: {},
+    palRgb: [],
+    stationCluster: null
+  };
   const ensureSampler = (transitionTopk, stationOutflow) => {
     const tkKeys = transitionTopk ? Object.keys(transitionTopk) : [];
     const ofKeys = stationOutflow ? Object.keys(stationOutflow) : [];
@@ -46790,6 +46887,116 @@ function render({ model, el }) {
         getFillColor: [ridesFrame, palRgb, ridesAlpha],
         getLineColor: [stroked, strokeAlpha],
         getLineWidth: stroked
+      }
+    });
+  };
+  const spawnRealRide = (idx, ctx2) => {
+    const p2 = ctx2.payload;
+    const from = p2.stations[p2.o[idx]];
+    const to = p2.stations[p2.d[idx]];
+    if (!from || !to || !ctx2.posLookup[from] || !ctx2.posLookup[to]) return null;
+    const path = routeForOd(ctx2.routeGeom, from, to);
+    if (!path) return null;
+    const durSec = Math.max(1, Number(p2.dur[idx]) || 60);
+    const lifeSec = Math.max(
+      REAL_RIDE_LIFE_MIN_S,
+      Math.min(REAL_RIDE_LIFE_MAX_S, durSec / (3600 * realPlayer.speed))
+    );
+    const cid = ctx2.stationCluster ? ctx2.stationCluster.get(from) : null;
+    return {
+      path,
+      bornMs: performance.now(),
+      lifeMs: lifeSec * 1e3,
+      color: clusterRgbFromId(cid != null ? cid : 0, ctx2.palRgb),
+      position: positionAlongPath(path, 0)
+    };
+  };
+  const clearRealRidePool = () => {
+    realPlayer.pool.length = 0;
+  };
+  const stepRealRides = (nowMs) => {
+    const ctx2 = realRidesCtx;
+    if (!ctx2.active) return;
+    const p2 = ctx2.payload;
+    const endT = (Number(p2.hours) | 0) * 3600 - 1;
+    if (realPlayer.lastFrameTs > 0 && realPlayer.playing) {
+      const dtMs = Math.max(0, Math.min(120, nowMs - realPlayer.lastFrameTs));
+      const prevT = realPlayer.simT;
+      let nextT = prevT + dtMs / 1e3 * 3600 * realPlayer.speed;
+      if (nextT >= endT) {
+        nextT = endT;
+        realPlayer.playing = false;
+        stylePlayerPlayBtn();
+      }
+      realPlayer.simT = nextT;
+      const hi = Math.max(realPlayer.spawnCursor, upperBoundSorted(p2.t, nextT));
+      for (let i2 = realPlayer.spawnCursor; i2 < hi; i2 += 1) {
+        if (realPlayer.pool.length >= REAL_RIDE_MAX_POOL) break;
+        const dot5 = spawnRealRide(i2, ctx2);
+        if (dot5) realPlayer.pool.push(dot5);
+      }
+      realPlayer.spawnCursor = hi;
+      updatePlayerUi();
+    }
+    realPlayer.lastFrameTs = nowMs;
+  };
+  const seedActiveRealRides = () => {
+    const ctx2 = realRidesCtx;
+    if (!ctx2.active) return;
+    const p2 = ctx2.payload;
+    const hi = upperBoundSorted(p2.t, realPlayer.simT);
+    let seeded = 0;
+    for (let i2 = hi - 1; i2 >= 0 && seeded < REAL_RIDE_SEED_CAP; i2 -= 1) {
+      if (p2.t[i2] < realPlayer.simT - REAL_RIDE_MAX_DUR_SECS) break;
+      const dur = Math.max(1, Number(p2.dur[i2]) || 60);
+      if (realPlayer.simT >= p2.t[i2] + dur) continue;
+      const dot5 = spawnRealRide(i2, ctx2);
+      if (!dot5) continue;
+      dot5.bornMs = performance.now() - (realPlayer.simT - p2.t[i2]) / dur * dot5.lifeMs;
+      realPlayer.pool.push(dot5);
+      seeded += 1;
+    }
+  };
+  const makeRealRidesLayer = () => {
+    const ctx2 = realRidesCtx;
+    if (!ctx2.active) return null;
+    const now = performance.now();
+    stepRealRides(now);
+    const pool = realPlayer.pool;
+    let w2 = 0;
+    for (let i2 = 0; i2 < pool.length; i2 += 1) {
+      const dot5 = pool[i2];
+      const u2 = (now - dot5.bornMs) / dot5.lifeMs;
+      if (u2 >= 1) continue;
+      const pos = positionAlongPath(dot5.path, u2);
+      dot5.position[0] = pos[0];
+      dot5.position[1] = pos[1];
+      pool[w2] = dot5;
+      w2 += 1;
+    }
+    pool.length = w2;
+    realRidesFrame += 1;
+    if (!pool.length) return null;
+    return new scatterplot_layer_default({
+      id: "real-rides",
+      data: pool,
+      pickable: false,
+      radiusUnits: "pixels",
+      radiusMinPixels: 1,
+      radiusMaxPixels: 3,
+      getRadius: 1.7,
+      getPosition: (d2) => d2.position,
+      // Slightly larger + dark-stroked vs the simulated swarm so real
+      // trips read as "actual observed rides" side by side.
+      getFillColor: (d2) => [d2.color[0], d2.color[1], d2.color[2], 235],
+      stroked: true,
+      lineWidthUnits: "pixels",
+      lineWidthMinPixels: 0.6,
+      getLineWidth: 0.9,
+      getLineColor: [30, 34, 42, 190],
+      updateTriggers: {
+        getPosition: realRidesFrame,
+        getFillColor: realRidesFrame
       }
     });
   };
@@ -46882,6 +47089,30 @@ function render({ model, el }) {
     const routesActive = Boolean(store.show_routes.get()) && spatialMix < 0.02 && Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0;
     const routeGeom = routesActive ? routeGeomFor(routesPayload) : null;
     const useRoutes = Boolean(routeGeom);
+    const ridesP = store.rides_payload.get() || {};
+    const realActive = Boolean(store.show_real_rides.get()) && spatialMix < 0.02 && Boolean(routeGeom) && Array.isArray(ridesP.t) && ridesP.t.length > 0 && Array.isArray(ridesP.o) && ridesP.o.length === ridesP.t.length && Array.isArray(ridesP.d) && ridesP.d.length === ridesP.t.length;
+    if (realActive) {
+      const stationCluster = /* @__PURE__ */ new Map();
+      for (const s2 of stations) stationCluster.set(s2.name, Number(s2.cluster_id) || 0);
+      realRidesCtx = {
+        active: true,
+        payload: ridesP,
+        routeGeom,
+        posLookup,
+        palRgb,
+        stationCluster
+      };
+      ensureRidesAnimating();
+    } else {
+      realRidesCtx = {
+        active: false,
+        payload: null,
+        routeGeom: null,
+        posLookup: {},
+        palRgb: [],
+        stationCluster: null
+      };
+    }
     const cp = store.cluster_polygons.get() || {};
     const showNbhd = store.show_neighborhoods.get();
     const alphaIdx = Math.max(0, Math.min(
@@ -47231,11 +47462,21 @@ function render({ model, el }) {
       points
     ];
     cachedNonRidesLayers = nonRides;
+    const extraLayers = [];
     if (ridesCtx.available) {
       const ridesLayer = makeRidesLayer();
-      if (ridesLayer) {
-        return [...nonRides.slice(0, -1), ridesLayer, nonRides[nonRides.length - 1]];
-      }
+      if (ridesLayer) extraLayers.push(ridesLayer);
+    }
+    if (realRidesCtx.active) {
+      const realLayer = makeRealRidesLayer();
+      if (realLayer) extraLayers.push(realLayer);
+    }
+    if (extraLayers.length) {
+      return [
+        ...nonRides.slice(0, -1),
+        ...extraLayers,
+        nonRides[nonRides.length - 1]
+      ];
     }
     return nonRides;
   };
@@ -47246,7 +47487,10 @@ function render({ model, el }) {
     const h2 = Number(store.height.get() || 800);
     root.style.width = `${w2}px`;
     root.style.height = `${h2}px`;
-    const canvasH = Math.max(120, h2 - TOPBAR_HEIGHT);
+    const canvasH = Math.max(
+      120,
+      h2 - TOPBAR_HEIGHT - (playerBarVisible ? PLAYER_BAR_HEIGHT : 0)
+    );
     mapHolder.style.width = `${w2}px`;
     mapHolder.style.height = `${canvasH}px`;
     const props = {
@@ -47347,21 +47591,48 @@ function render({ model, el }) {
     store.station_outflow,
     store.routes_payload,
     store.show_routes,
+    store.rides_payload,
+    store.show_real_rides,
     store.show_rides,
     store.n_rides,
     store.selection_kind
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
   let ridesRaf = 0;
+  const updatePlayerUi = () => {
+    const p2 = realRidesCtx.payload;
+    if (!p2) return;
+    const hour = Math.max(
+      0,
+      Math.min((Number(p2.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600))
+    );
+    if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
+    playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + hour * 3600);
+  };
+  const stylePlayerPlayBtn = () => {
+    playerPlayBtn.textContent = realPlayer.playing ? "\u23F8" : "\u25B6";
+    playerPlayBtn.style.background = realPlayer.playing ? "#1f77b4" : "#fff";
+    playerPlayBtn.style.color = realPlayer.playing ? "#fff" : "#444";
+    playerPlayBtn.style.borderColor = realPlayer.playing ? "#1f77b4" : "#ccc";
+  };
   const ridesTick = () => {
     ridesRaf = 0;
-    if (!store.show_rides.get()) return;
-    if (!ridesCtx.available) return;
     if (!deck) return;
-    const ridesLayer = makeRidesLayer();
-    if (ridesLayer && cachedNonRidesLayers.length) {
+    const simOn = store.show_rides.get() && ridesCtx.available;
+    const realOn = store.show_real_rides.get() && realRidesCtx.active;
+    if (!simOn && !realOn) return;
+    const extraLayers = [];
+    if (simOn) {
+      const ridesLayer = makeRidesLayer();
+      if (ridesLayer) extraLayers.push(ridesLayer);
+    }
+    if (realOn) {
+      const realLayer = makeRealRidesLayer();
+      if (realLayer) extraLayers.push(realLayer);
+    }
+    if (extraLayers.length && cachedNonRidesLayers.length) {
       const layers = [
         ...cachedNonRidesLayers.slice(0, -1),
-        ridesLayer,
+        ...extraLayers,
         cachedNonRidesLayers[cachedNonRidesLayers.length - 1]
       ];
       deck.setProps({ layers });
@@ -47370,12 +47641,70 @@ function render({ model, el }) {
   };
   const ensureRidesAnimating = () => {
     if (ridesRaf) return;
-    if (!store.show_rides.get()) return;
-    if (!Object.keys(store.transition_topk.get() || {}).length) return;
+    const simOn = store.show_rides.get() && ridesCtx.available && Object.keys(store.transition_topk.get() || {}).length > 0;
+    const realOn = store.show_real_rides.get() && realRidesCtx.active;
+    if (!simOn && !realOn) return;
     ridesRaf = requestAnimationFrame(ridesTick);
   };
   store.show_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
   store.transition_topk.subscribe(() => ensureRidesAnimating(), { immediate: false });
+  store.show_real_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
+  playerPlayBtn.addEventListener("click", () => {
+    const p2 = realRidesCtx.payload;
+    if (!p2) return;
+    realPlayer.playing = !realPlayer.playing;
+    if (realPlayer.playing) {
+      const endT = (Number(p2.hours) | 0) * 3600 - 1;
+      if (realPlayer.simT >= endT) {
+        realPlayer.simT = 0;
+        realPlayer.spawnCursor = 0;
+        clearRealRidePool();
+      }
+      realPlayer.lastFrameTs = 0;
+      store.show_real_rides.set(true);
+      model.set("show_real_rides", true);
+      model.save_changes();
+      ensureRidesAnimating();
+    }
+    stylePlayerPlayBtn();
+  });
+  playerSpeedSel.addEventListener("change", () => {
+    realPlayer.speed = Math.max(0.1, parseFloat(playerSpeedSel.value) || 1);
+  });
+  playerScrub.addEventListener("input", () => {
+    const p2 = realRidesCtx.payload;
+    if (!p2) return;
+    realPlayer.simT = (Number(playerScrub.value) | 0) * 3600;
+    realPlayer.lastFrameTs = 0;
+    clearRealRidePool();
+    realPlayer.spawnCursor = upperBoundSorted(p2.t, realPlayer.simT);
+    seedActiveRealRides();
+    updatePlayerUi();
+  });
+  store.rides_payload.subscribe(
+    (p2) => {
+      const valid = Boolean(p2) && Array.isArray(p2.t) && p2.t.length > 0 && Array.isArray(p2.o) && p2.o.length === p2.t.length && Array.isArray(p2.d) && p2.d.length === p2.t.length && Number(p2.hours) > 0;
+      playerBar.style.display = valid ? "" : "none";
+      playerBarVisible = Boolean(valid);
+      realPlayer.playing = false;
+      realPlayer.lastFrameTs = 0;
+      realPlayer.simT = 0;
+      realPlayer.spawnCursor = 0;
+      clearRealRidePool();
+      if (valid) {
+        playerScrub.max = String(Math.max(0, (Number(p2.hours) | 0) - 1));
+        playerScrub.value = "0";
+        playerScrub.disabled = false;
+        playerTimeEl.textContent = fmtPlayerTime(Number(p2.t0) || 0);
+      } else {
+        playerScrub.disabled = true;
+        playerTimeEl.textContent = "--";
+      }
+      stylePlayerPlayBtn();
+      ensureRidesAnimating();
+    },
+    { immediate: true }
+  );
   const syncFromModel = () => {
     const ci = JSON.stringify(model.get("click_info") || {});
     const rows = JSON.stringify(model.get("selected_rows") || []);
@@ -47416,6 +47745,9 @@ function render({ model, el }) {
     const rp = model.get("routes_payload") || {};
     store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
     store.show_routes.set(Boolean(model.get("show_routes") ?? true));
+    const rl = model.get("rides_payload") || {};
+    store.rides_payload.set(rl && typeof rl === "object" ? rl : {});
+    store.show_real_rides.set(Boolean(model.get("show_real_rides") ?? false));
     store.basemap_url.set(
       String(model.get("basemap_url") || "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
     );
@@ -47460,6 +47792,8 @@ function render({ model, el }) {
     "station_outflow",
     "routes_payload",
     "show_routes",
+    "rides_payload",
+    "show_real_rides",
     "basemap_url",
     "basemap_tile_size",
     "basemap_attribution",

@@ -1,0 +1,172 @@
+"""Tests for the parquet sidecar export (parquet_export.py).
+
+Synthetic data only — no network.
+"""
+
+import json
+
+import networkx as nx
+import pandas as pd
+import pytest
+
+pyarrow = pytest.importorskip("pyarrow")
+import pyarrow.parquet as pq  # noqa: E402
+
+from bike_network_traffic.parquet_export import (  # noqa: E402
+    SCHEMA_VERSION,
+    export_month,
+    rides_table,
+    routes_table,
+)
+from bike_network_traffic.rides import build_rides_payload  # noqa: E402
+from bike_network_traffic.routes import RouteData, estimate_routes  # noqa: E402
+
+
+def _grid_graph() -> nx.MultiDiGraph:
+    """4x4 grid graph with osmnx-style ``(lng, lat)`` node ids."""
+    g = nx.MultiDiGraph()
+    nodes = {}
+    for i in range(4):
+        for j in range(4):
+            nodes[(i, j)] = (-71.0 + 0.01 * j, 42.0 + 0.01 * i)
+    for (i, j), n in nodes.items():
+        for di, dj in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+            if (i + di, j + dj) in nodes:
+                g.add_edge(n, nodes[(i + di, j + dj)], length=1.0, name=f"Test St {i}")
+    return g
+
+
+def _stations() -> pd.DataFrame:
+    # Coordinates match grid nodes (0,0), (3,0) and (3,3) so all snap.
+    return pd.DataFrame(
+        [
+            {"station_id": 0, "station_name": "A", "lat": 42.00, "lng": -71.00},
+            {"station_id": 1, "station_name": "B", "lat": 42.03, "lng": -71.00},
+            {"station_id": 2, "station_name": "C", "lat": 42.03, "lng": -70.97},
+        ]
+    )
+
+
+def _trips() -> pd.DataFrame:
+    base = pd.Timestamp("2026-03-01 00:37:00")
+    rows = []
+    # (origin, destination, minutes after base). The last ride lands on the
+    # next day so the rides table spans two day-aligned row groups.
+    for o, d, mins in [
+        ("A", "B", 0),
+        ("A", "B", 12),
+        ("B", "A", 65),
+        ("A", "C", 90),
+        ("A", "C", 100),
+        ("B", "C", 24 * 60 + 5),
+    ]:
+        start = base + pd.Timedelta(minutes=mins)
+        rows.append(
+            {
+                "start_station_name": o,
+                "end_station_name": d,
+                "start_time": start,
+                "end_time": start + pd.Timedelta(seconds=600),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _route_data() -> RouteData:
+    return estimate_routes(_trips(), _stations(), graph=_grid_graph())
+
+
+def _n_routable(rd: RouteData) -> int:
+    return len([r for r in rd.routes if len(r.get("path") or []) >= 2])
+
+
+def test_routes_table_schema_sorting_and_coords() -> None:
+    rd = _route_data()
+    tbl = routes_table(rd)
+    assert tbl.schema.names == ["origin", "destination", "trips", "exact", "n_pts", "coords"]
+    assert tbl.num_rows == _n_routable(rd)
+    # Busiest OD pairs first (A->B has 2 trips, the others 1).
+    trips_col = tbl.column("trips").to_pylist()
+    assert trips_col == sorted(trips_col, reverse=True)
+    assert trips_col[0] == 2
+    # coords round-trip: flattened [lng, lat, ...]; simplification preserves
+    # endpoints, so the first vertex must equal the route's first point.
+    first_origin = tbl.column("origin")[0].as_py()
+    first_path = next(r for r in rd.routes if r["origin"] == first_origin)
+    coords = tbl.column("coords")[0].as_py()
+    assert len(coords) == 2 * tbl.column("n_pts")[0].as_py()
+    assert coords[:2] == list(first_path["path"][0])
+
+
+def test_routes_table_skips_degenerate_paths() -> None:
+    rd = RouteData(
+        routes=[
+            {"origin": "A", "destination": "B", "path": [[-71.0, 42.0]], "trips": 5, "exact": True},
+            {
+                "origin": "C",
+                "destination": "D",
+                "path": [[-71.0, 42.0], [-70.9, 42.1]],
+                "trips": 3,
+                "exact": False,
+            },
+        ]
+    )
+    tbl = routes_table(rd)
+    assert tbl.num_rows == 1
+    assert tbl.column("origin")[0].as_py() == "C"
+    assert tbl.column("exact")[0].as_py() is False
+
+
+def test_rides_table_day_alignment_and_empty() -> None:
+    rides = build_rides_payload(_trips(), _stations())
+    tbl = rides_table(rides)
+    assert tbl.schema.names == ["day", "t", "dur", "o", "d"]
+    assert tbl.num_rows == len(rides["t"])
+    days = tbl.column("day").to_pylist()
+    assert days == sorted(days)  # day-sorted for row-group alignment
+    assert set(days) == {0, 1}  # the 24h+5min ride lands on day 1
+    # Empty payload keeps the schema with zero rows.
+    empty = rides_table(None)
+    assert empty.num_rows == 0
+    assert empty.column_names == tbl.column_names
+
+
+def test_export_month_roundtrip(tmp_path) -> None:
+    rd = _route_data()
+    rides = build_rides_payload(_trips(), _stations())
+    out = tmp_path / "data" / "testcity" / "2026-03"
+    manifest = export_month(rd, rides, "testcity", 2026, 3, out, compression="snappy")
+
+    assert (out / "routes.parquet").exists()
+    assert (out / "rides.parquet").exists()
+    assert (out / "manifest.json").exists()
+
+    rt = pq.read_table(out / "routes.parquet")
+    assert rt.num_rows == manifest["n_routes"] == _n_routable(rd)
+    rp = pq.ParquetFile(out / "rides.parquet")
+    assert rp.metadata.num_rows == manifest["n_rides"] == len(rides["t"])
+    # One row group per calendar day covered by the rides.
+    n_days = len({t // 86400 for t in rides["t"]})
+    assert rp.metadata.num_row_groups == n_days == 2
+
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["schema_version"] == SCHEMA_VERSION
+    assert (m["city"], m["year"], m["month"]) == ("testcity", 2026, 3)
+    assert m["t0"] == rides["t0"] and m["hours"] == rides["hours"]
+    assert "A" in m["stations"]
+    assert m["files"]["routes.parquet"]["bytes"] > 0
+    assert m["files"]["rides.parquet"]["bytes"] > 0
+
+    # Re-running is idempotent (same layout, no error).
+    export_month(rd, rides, "testcity", 2026, 3, out, compression="snappy")
+    assert pq.read_table(out / "routes.parquet").num_rows == rt.num_rows
+
+
+def test_export_month_without_rides(tmp_path) -> None:
+    rd = _route_data()
+    out = tmp_path / "out"
+    manifest = export_month(rd, None, "testcity", 2026, 3, out, compression="snappy")
+    assert manifest["t0"] is None and manifest["n_rides"] == 0
+    assert manifest["n_routes"] == _n_routable(rd)
+    rp = pq.ParquetFile(out / "rides.parquet")
+    assert rp.metadata.num_rows == 0

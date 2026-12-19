@@ -67,12 +67,75 @@ _CITY_PLACES: dict[str, str] = {
 # Bump when the cached-graph pickle format changes; stale caches are rebuilt.
 _GRAPH_CACHE_VERSION = 1
 
+# Default routing coverage: OD pairs are kept (busiest-first) until they
+# cover this fraction of observed trip volume. 1.0 routes *every* observed
+# OD pair, which the widget relies on for "never draw a ride as the crow
+# flies" coverage — the top-K ride kernel can reference any observed pair,
+# so a pruned tail leaves visible straight-line hops. Pairs whose endpoints
+# can't snap to the street network are skipped regardless (the widget
+# resamples those hops).
+_ROUTE_VOLUME_COVERAGE = 1.0
+
 # Rounding for exported polylines: ~0.1 m precision, keeps payloads small.
 _COORD_NDIGITS = 6
 
 # Separator joining origin/destination station names in ``route_by_od`` keys.
 # Keep in sync with OD_KEY_SEP in js/bike_flow_map_widget.mjs.
 OD_KEY_SEP = "||"
+
+# Simplification tolerances for OD polylines shipped to the widget (degrees;
+# 1e-5 deg ~= 1.1 m at US latitudes — invisible at city zoom):
+#   _PATH_DEDUPE_DEG — drop consecutive points closer than this (OSM way
+#       boundaries repeat endpoints a lot),
+#   _PATH_DEV_DEG    — drop a point whose perpendicular distance to the chord
+#       between its neighbours is below this (collinear runs collapse).
+_PATH_DEDUPE_DEG = 1e-6
+_PATH_DEV_DEG = 1e-5
+
+
+def _simplify_path(coords: list, *, dedupe_deg: float = _PATH_DEDUPE_DEG,
+                   dev_deg: float = _PATH_DEV_DEG) -> list:
+    """Shrink an OD polyline without visibly changing it.
+
+    Removes duplicate points and points that sit within ``dev_deg`` of the
+    chord between their neighbours (single greedy pass, endpoints always
+    kept). Raw OSM-derived paths average ~4 KB each; this typically halves
+    that, which is what makes shipping *every* routed OD pair fit in the
+    embedded widget HTML.
+    """
+    n = len(coords)
+    if n < 3:
+        return list(coords)
+    out: list = [coords[0]]
+
+    def _close(a, b, c) -> bool:
+        # Perpendicular distance of b from segment a-c, plus a duplicate check.
+        ax, ay = a
+        bx, by = b
+        cx, cy = c
+        if abs(bx - ax) <= dedupe_deg and abs(by - ay) <= dedupe_deg:
+            return True
+        dx = cx - ax
+        dy = cy - ay
+        span = dx * dx + dy * dy
+        if span <= 0.0:
+            return (bx - ax) * (bx - ax) + (by - ay) * (by - ay) <= dev_deg * dev_deg
+        t = ((bx - ax) * dx + (by - ay) * dy) / span
+        if t <= 0.0 or t >= 1.0:
+            return False
+        px = ax + dx * t - bx
+        py = ay + dy * t - by
+        return px * px + py * py <= dev_deg * dev_deg
+
+    i = 1
+    while i < n - 1:
+        if _close(out[-1], coords[i], coords[i + 1]):
+            i += 1  # skip coords[i]; next iteration re-tests coords[i+1]
+        else:
+            out.append(coords[i])
+            i += 1
+    out.append(coords[-1])
+    return out
 
 
 @dataclass
@@ -110,6 +173,12 @@ class RouteData:
     """
 
     routes: list[dict[str, Any]] = field(default_factory=list)
+    # ``{origin||destination: route_dict}`` index over ``routes`` (same
+    # separator as the widget's ``route_by_od`` keys), so per-OD lookups —
+    # e.g. "which street segments does this real ride cross?" — don't need a
+    # linear scan. Route dicts carry an ``edges`` list of undirected node-id
+    # pairs (the segments the path crosses) alongside ``path``/``trips``.
+    by_od: dict[str, dict[str, Any]] = field(default_factory=dict)
     edge_flow: dict[tuple, float] = field(default_factory=dict)
     edge_geometry: dict[tuple, list] = field(default_factory=dict)
     edge_names: dict[tuple, str] = field(default_factory=dict)
@@ -138,10 +207,24 @@ class RouteData:
             return pd.DataFrame(columns=["lat", "lng", "volume"])
         return df.head(int(n)).reset_index(drop=True)
 
+    def segment_names(self, origin: str, destination: str) -> list[str]:
+        """Street names along the pre-computed route for one OD pair.
+
+        Looks the pair up in :attr:`by_od` and maps each network segment its
+        path crosses to its street name via ``edge_names`` (empty string for
+        unnamed segments). Returns ``[]`` for unknown/unroutable pairs — the
+        per-ride hook for attributing real rides to the line segments they
+        travel (see ``bike_network_traffic.rides.rides_segment_traffic``).
+        """
+        entry = self.by_od.get(f"{origin}{OD_KEY_SEP}{destination}")
+        if not entry:
+            return []
+        return [self.edge_names.get(key, "") for key in entry.get("edges", [])]
+
     def to_widget_payload(
         self,
         *,
-        max_routes: int | None = 8000,
+        max_routes: int | None = None,
         max_edge_segments: int = 30000,
         max_hotspots: int = 3000,
         edge_volume_coverage: float = 0.995,
@@ -150,10 +233,14 @@ class RouteData:
 
         Returns a dict with:
         - ``route_paths``: list of unique polylines (``[[lng, lat], ...]``),
+          geometrically simplified (duplicate/collinear points removed,
+          ~1 m tolerance) so every routed OD pair fits comfortably,
         - ``route_by_od``: ``{"origin||dest": path_index}`` so the JS ride
-          simulator can animate dots along the estimated street route
-          (only the ``max_routes`` busiest OD pairs are included — rare
-          OD pairs fall back to straight-line hops in the widget),
+          simulator can animate dots along the estimated street route. By
+          default (``max_routes=None``) *every* routed OD pair ships, so the
+          widget's street-following ride simulation never has to fall back
+          to straight lines; pass an int to cap the busiest-N subset (the
+          widget then hides uncovered OD pairs from the ride kernel),
         - ``route_edges``: ``[{"path": [...], "volume": float}, ...]`` for
           the aggregated street-traffic layer (top segments by volume,
           clipped at ``max_edge_segments`` / ``edge_volume_coverage``),
@@ -161,9 +248,8 @@ class RouteData:
           intersection layer (top ``max_hotspots`` by volume).
         """
         # --- OD polylines, deduplicated by content -------------------------
-        # Busiest OD pairs first: a city's OD matrix is heavy-tailed, so the
-        # top few thousand pairs cover the large majority of trips while
-        # keeping the embedded payload (and generated HTML) manageable.
+        # Busiest OD pairs first: a city's OD matrix is heavy-tailed, so if
+        # ``max_routes`` caps the set, the busiest pairs are the ones kept.
         routes_by_volume = sorted(self.routes, key=lambda r: -float(r.get("trips", 0)))
         if max_routes is not None:
             routes_by_volume = routes_by_volume[: int(max_routes)]
@@ -174,12 +260,13 @@ class RouteData:
             path = r.get("path") or []
             if len(path) < 2:
                 continue
-            pk = repr(path)
+            simplified = _simplify_path(path)
+            pk = repr(simplified)
             idx = path_index.get(pk)
             if idx is None:
                 idx = len(route_paths)
                 path_index[pk] = idx
-                route_paths.append(path)
+                route_paths.append(simplified)
             key = f"{r['origin']}{OD_KEY_SEP}{r['destination']}"
             route_by_od[key] = idx
 
@@ -507,8 +594,8 @@ def estimate_routes(
     city: str | None = None,
     graph: nx.MultiDiGraph | None = None,
     min_trips: int = 1,
-    volume_coverage: float = 0.90,
-    max_routes: int = 20000,
+    volume_coverage: float = _ROUTE_VOLUME_COVERAGE,
+    max_routes: int | None = None,
     progress: bool = False,
     **graph_kwargs: Any,
 ) -> RouteData:
@@ -535,8 +622,9 @@ def estimate_routes(
         Only route OD pairs observed at least this many times.
     volume_coverage
         Keep OD pairs (sorted by trip count, descending) until they cover
-        this fraction of total rided volume — prunes the long tail so the
-        estimate and the widget payload stay cheap.
+        this fraction of total ride volume. Defaults to 1.0 (route *every*
+        observed pair) so the widget's ride kernel never lacks a street
+        polyline for a sampled hop; lower it to prune the long tail.
     max_routes
         Hard cap on routed OD pairs.
     progress
@@ -571,8 +659,9 @@ def estimate_routes(
     total_trips = float(counts["trips"].sum()) or 1.0
     kept: list[dict[str, Any]] = []
     cum = 0.0
+    cap = None if max_routes is None else int(max_routes)
     for row in counts.itertuples():
-        if len(kept) >= max_routes:
+        if cap is not None and len(kept) >= cap:
             break
         if kept and cum / total_trips >= volume_coverage:
             break
@@ -676,29 +765,36 @@ def estimate_routes(
                 node_path = _reconstruct_path(pred[ci], s, t)
                 if node_path is None or len(node_path) < 2:
                     # Unroutable pair: straight fallback line, no network paint.
-                    rd.routes.append(
-                        {
-                            "origin": od["origin"],
-                            "destination": od["destination"],
-                            "path": _fallback_path(stations, od["origin"], od["destination"]),
-                            "trips": od["trips"],
-                            "exact": False,
-                        }
-                    )
-                    continue
-                polyline, exact = _path_geometry(graph, node_path)
-                rd.routes.append(
-                    {
+                    entry = {
                         "origin": od["origin"],
                         "destination": od["destination"],
-                        "path": polyline,
+                        "path": _fallback_path(stations, od["origin"], od["destination"]),
                         "trips": od["trips"],
-                        "exact": exact,
+                        "exact": False,
+                        "edges": [],
                     }
-                )
+                    rd.routes.append(entry)
+                    rd.by_od[f"{entry['origin']}{OD_KEY_SEP}{entry['destination']}"] = entry
+                    continue
+                polyline, exact = _path_geometry(graph, node_path)
+                # Undirected segment keys crossed by this path, appended as
+                # the path is painted below (the entry holds the same list
+                # object, so it fills in without re-linking).
+                edge_keys: list[tuple] = []
+                entry = {
+                    "origin": od["origin"],
+                    "destination": od["destination"],
+                    "path": polyline,
+                    "trips": od["trips"],
+                    "exact": exact,
+                    "edges": edge_keys,
+                }
+                rd.routes.append(entry)
+                rd.by_od[f"{entry['origin']}{OD_KEY_SEP}{entry['destination']}"] = entry
                 # Paint volume onto the network edges + intersections along the path.
                 for u, v in pairwise(node_path):
                     key = (min(u, v), max(u, v))
+                    edge_keys.append(key)
                     rd.edge_flow[key] = rd.edge_flow.get(key, 0.0) + od["trips"]
                     if key not in rd.edge_names:
                         rd.edge_names[key] = _edge_name(graph, u, v)

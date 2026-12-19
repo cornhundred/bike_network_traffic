@@ -8,6 +8,7 @@ from bike_network_traffic.data import (
     list_available_months,
 )
 from bike_network_traffic.embed import save_minimal_html
+from bike_network_traffic.rides import build_rides_payload, rides_segment_traffic
 from bike_network_traffic.routes import RouteData, build_city_graph, estimate_routes, snap_stations
 from bike_network_traffic.util import (
     DEFAULT_STATION_PALETTE_HEX,
@@ -33,6 +34,7 @@ __all__ = [
     "build_stations",
     "build_transition_prob",
     "build_city_graph",
+    "build_rides_payload",
     "estimate_routes",
     "filter_top_destinations",
     "flat_clusters_from_matrix",
@@ -42,6 +44,7 @@ __all__ = [
     "list_available_months",
     "make_flow_widget",
     "make_station_clustergram",
+    "rides_segment_traffic",
     "save_minimal_html",
     "silence_warnings",
     "snap_stations",

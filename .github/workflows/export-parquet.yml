@@ -1,0 +1,78 @@
+name: export-parquet
+
+# Pre-computes a month's routes + ride timeline into parquet sidecars and
+# commits them under data/<city>/<YYYY-MM>/ for HTTP range-request streaming
+# (GitHub Pages serves Accept-Ranges + CORS, so the widget can fetch row
+# groups instead of embedding everything in the HTML).
+on:
+  workflow_dispatch:
+    inputs:
+      city:
+        description: "nyc | boston | dc | chicago"
+        required: true
+        type: choice
+        options: [nyc, boston, dc, chicago]
+      year:
+        required: true
+        type: string
+      month:
+        required: true
+        type: string
+
+concurrency:
+  group: export-parquet
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache OSM graphs + trip data
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bike_network_traffic
+          key: bike-graphs-${{ inputs.city }}
+          restore-keys: bike-graphs-
+
+      - name: Install
+        run: |
+          pip install uv
+          uv sync --extra routes --extra export
+
+      - name: Export month
+        run: |
+          .venv/bin/python scripts/export_month_parquet.py \
+            "${{ inputs.city }}" "${{ inputs.year }}" "${{ inputs.month }}" \
+            --out "data/${{ inputs.city }}/${{ inputs.year }}-${{ inputs.month }}" \
+            --compression zstd
+
+      - name: Guard git 100 MB per-file limit
+        run: |
+          bad=$(find data -type f -size +95M)
+          if [ -n "$bad" ]; then
+            echo "::error::File(s) over 95 MB cannot be pushed to GitHub:"
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: Commit + push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then
+            echo "no changes"
+            exit 0
+          fi
+          git commit -m "add ${{ inputs.city }} ${{ inputs.year }}-$(printf '%02d' '${{ inputs.month }}') parquet sidecar"
+          git push

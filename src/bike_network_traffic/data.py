@@ -35,10 +35,10 @@ if TYPE_CHECKING:
 __all__ = [
     "CITIES",
     "BikeData",
-    "get_bike_data",
-    "list_available_months",
     "build_stations",
     "build_transition_prob",
+    "get_bike_data",
+    "list_available_months",
 ]
 
 log = logging.getLogger(__name__)
@@ -270,6 +270,15 @@ _TRIP_COLUMNS = (
     "end_lng",
 )
 
+# Optional timestamp columns, preserved when the source CSVs carry them so
+# downstream tools can replay the *actual* timeline of rides (see
+# ``bike_network_traffic.rides``). All four supported vendors ship
+# ``started_at``/``ended_at``; older Capital Bikeshare files used
+# ``starttime``/``stoptime``. Whichever is present is normalized to
+# ``start_time``/``end_time`` (parsed datetimes).
+_TRIP_START_TIME_CANDIDATES = ("started_at", "starttime", "start time")
+_TRIP_END_TIME_CANDIDATES = ("ended_at", "stoptime", "end time")
+
 # Map legacy column names (pre-2020 NYC/Boston, pre-2018 DC) onto the modern schema.
 _LEGACY_RENAME = {
     "start station id": "start_station_id",
@@ -288,7 +297,7 @@ _LEGACY_RENAME = {
 }
 
 
-def _read_trip_csv(path: Path) -> "pd.DataFrame":
+def _read_trip_csv(path: Path) -> pd.DataFrame:
     import pandas as pd
 
     df = pd.read_csv(path, low_memory=False)
@@ -302,7 +311,15 @@ def _read_trip_csv(path: Path) -> "pd.DataFrame":
             f"{path.name}: missing required columns {missing}. "
             f"Got: {list(df.columns)[:20]}"
         )
-    return df[list(_TRIP_COLUMNS)]
+    out = df[list(_TRIP_COLUMNS)].copy()
+    for candidates, canonical in (
+        (_TRIP_START_TIME_CANDIDATES, "start_time"),
+        (_TRIP_END_TIME_CANDIDATES, "end_time"),
+    ):
+        source = next((c for c in candidates if c in df.columns), None)
+        if source is not None:
+            out[canonical] = pd.to_datetime(df[source], errors="coerce")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -310,7 +327,7 @@ def _read_trip_csv(path: Path) -> "pd.DataFrame":
 # ---------------------------------------------------------------------------
 
 
-def build_stations(trips: "pd.DataFrame") -> "pd.DataFrame":
+def build_stations(trips: pd.DataFrame) -> pd.DataFrame:
     """Canonical ``station_id, station_name, lat, lng`` table from start+end columns."""
     import pandas as pd
 
@@ -340,7 +357,7 @@ def build_stations(trips: "pd.DataFrame") -> "pd.DataFrame":
     )
 
 
-def build_transition_prob(trips: "pd.DataFrame") -> "pd.DataFrame":
+def build_transition_prob(trips: pd.DataFrame) -> pd.DataFrame:
     """Destination-probability matrix; columns are origin stations summing to 1.0.
 
     Rows are destination stations, columns are origin stations, and each column
@@ -377,9 +394,9 @@ class BikeData:
     city: str
     year: int
     months: tuple[int, ...]
-    stations: "pd.DataFrame"
-    transition_prob: "pd.DataFrame"
-    trips: "pd.DataFrame | None" = None  # populated when ``return_trips=True``
+    stations: pd.DataFrame
+    transition_prob: pd.DataFrame
+    trips: pd.DataFrame | None = None  # populated when ``return_trips=True``
 
     def __iter__(self):  # so callers can do `stations, transition_prob = ds`
         yield self.stations

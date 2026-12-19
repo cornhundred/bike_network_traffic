@@ -34,6 +34,14 @@ paths instead of straight lines. The **Routes** button toggles the overlays;
 the **Map** slider controls basemap visibility. Tabular summaries:
 `rd.top_streets(20)` and `rd.top_intersections(20)`.
 
+By default `estimate_routes` routes *every* observed station-pair and the
+widget embeds all of them (with simplified polylines), so ride dots never
+draw a hop "as the crow flies" — even rebalance/teleport hops follow the
+network. This makes the generated widget HTML large (tens of MB per city);
+pass `volume_coverage=0.9` to `estimate_routes` or `max_routes=N` to
+`RouteData.to_widget_payload()` if you need smaller pages (uncovered OD
+pairs then fall back to resampled hops, never straight lines).
+
 **Sparsifying the transition matrix** — `transition_prob` has rows =
 destinations and columns = origins; most of each origin's destination
 distribution is a noisy long tail. `filter_top_destinations` keeps only the
