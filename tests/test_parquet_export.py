@@ -15,6 +15,7 @@ import pyarrow.parquet as pq  # noqa: E402
 from bike_network_traffic.parquet_export import (  # noqa: E402
     SCHEMA_VERSION,
     export_month,
+    overlay_tables,
     rides_table,
     routes_table,
 )
@@ -131,6 +132,31 @@ def test_rides_table_day_alignment_and_empty() -> None:
     assert empty.column_names == tbl.column_names
 
 
+def test_overlay_tables_sorted_and_filtered() -> None:
+    rd = RouteData(
+        routes=[],
+        edge_flow={("a", "b"): 1.0, ("c", "d"): 9.0, ("e", "f"): 5.0},
+        edge_geometry={
+            ("a", "b"): [[-71.0, 42.0], [-70.9, 42.1]],
+            ("c", "d"): [[-71.1, 42.0], [-71.0, 42.1], [-70.9, 42.2]],
+            # ("e", "f") deliberately has no geometry -> skipped
+        },
+        node_flow={7: 2.0, 8: 6.0, 9: 4.0},
+        node_coords={7: (-71.0, 42.0), 8: (-71.1, 42.1)},
+        # node 9 has no coords -> skipped
+    )
+    edges, hotspots = overlay_tables(rd)
+    # edges: busiest first, geometry-less edge dropped
+    assert edges.column("volume").to_pylist() == [9.0, 1.0]
+    assert edges.num_rows == 2
+    # hotspots: busiest first, coord-less node dropped
+    assert hotspots.column("volume").to_pylist() == [6.0, 2.0]
+    assert hotspots.column("lng").to_pylist() == [-71.1, -71.0]
+    # coords round-trip as flattened [lng, lat, ...]
+    coords = edges.column("coords")[0].as_py()
+    assert coords == [-71.1, 42.0, -71.0, 42.1, -70.9, 42.2]
+
+
 def test_export_month_roundtrip(tmp_path) -> None:
     rd = _route_data()
     rides = build_rides_payload(_trips(), _stations())
@@ -139,6 +165,8 @@ def test_export_month_roundtrip(tmp_path) -> None:
 
     assert (out / "routes.parquet").exists()
     assert (out / "rides.parquet").exists()
+    assert (out / "edges.parquet").exists()
+    assert (out / "hotspots.parquet").exists()
     assert (out / "manifest.json").exists()
 
     rt = pq.read_table(out / "routes.parquet")

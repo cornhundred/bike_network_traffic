@@ -5,7 +5,9 @@
     "build": "esbuild bike_flow_map_widget.mjs --bundle --format=esm --outfile=../src/bike_network_traffic/bundled/widget.js --platform=browser --target=es2022 --legal-comments=none --define:define.amd=false"
   },
   "dependencies": {
-    "deck.gl": "9.0.35"
+    "deck.gl": "9.0.35",
+    "hyparquet": "^1.35.2",
+    "hyparquet-compressors": "^1.1.5"
   },
   "devDependencies": {
     "esbuild": "^0.25.0"

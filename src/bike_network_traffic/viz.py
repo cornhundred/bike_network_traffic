@@ -289,6 +289,7 @@ def make_flow_widget(
     nbhd_default_index: int = 4,
     routes: Any = None,
     rides: Any = None,
+    parquet_url: str | None = None,
     basemap_url: str | None = None,
     basemap_tile_size: int | None = None,
     basemap_attribution: str | None = None,
@@ -310,6 +311,15 @@ def make_flow_widget(
     ``rides=True`` to build it from the ``trips`` table) and the map gains a
     month-timeline play bar that streams the *actual* observed rides along
     their pre-computed street routes.
+
+    ``parquet_url`` optionally points the widget at a directory of parquet
+    sidecars (see :func:`bike_network_traffic.parquet_export.export_month`:
+    ``manifest.json`` + ``routes``/``rides``/``edges``/``hotspots`` parquet).
+    The front-end then streams them over HTTP range requests row-group by
+    row-group instead of embedding the payloads as JSON — the path for
+    NYC-scale months whose embedded payloads exceed git's 100 MB per-file
+    limit. The host must serve CORS + ``Accept-Ranges`` (GitHub Pages does).
+    When set, it overrides the embedded ``routes`` / ``rides`` payloads.
 
     The ``basemap_*`` kwargs optionally point the map at an XYZ tile template
     you have access to (Mapbox, MapTiler, Stadia, a self-hosted tileserver,
@@ -407,6 +417,13 @@ def make_flow_widget(
             rides = build_rides_payload(trips, stations)
         if rides:
             flow.rides_payload = rides
+
+    # Parquet sidecar streaming (optional). When set, the JS side fetches
+    # manifest.json + parquet row groups over HTTP range requests and decodes
+    # them into the same routes_payload / rides_payload observables, so the
+    # embedded payloads above become irrelevant. See parquet_export.py.
+    if parquet_url:
+        flow.parquet_url = str(parquet_url)
 
     levels = nbhd_levels_miles or DEFAULT_LEVELS_MILES
     flow.cluster_polygons = compute_cluster_alpha_shapes(

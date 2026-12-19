@@ -54,6 +54,18 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # it on). Independent of ``show_rides`` so real and simulated rides can
     # be compared side by side.
     show_real_rides = traitlets.Bool(False).tag(sync=True)
+    # Optional parquet sidecar streaming. When set, the JS side fetches
+    # ``<parquet_url>/manifest.json`` plus routes/rides/edges/hotspots
+    # parquet over HTTP range requests (see
+    # ``bike_network_traffic.parquet_export.export_month`` and
+    # ``js/parquet_loader.mjs``) instead of relying on the embedded
+    # ``routes_payload`` / ``rides_payload`` JSON — the decode path for
+    # NYC-scale months that would otherwise blow past git's 100 MB per-file
+    # limit. Point it at a directory served with CORS + ``Accept-Ranges``
+    # (GitHub Pages qualifies); decoded row groups land in the same
+    # ``routes_payload`` / ``rides_payload`` observables. Empty string keeps
+    # the embedded-payload mode.
+    parquet_url = traitlets.Unicode("").tag(sync=True)
     # Basemap raster tiles (deck.gl TileLayer XYZ template). The default is the
     # public OSM Standard tile service — fine for light, personal use per OSM's
     # Tile Usage Policy, but not for heavy or commercial traffic. Point this at

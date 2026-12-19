@@ -43,7 +43,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from bike_network_traffic.routes import _simplify_path
+from bike_network_traffic.routes import OD_KEY_SEP, _simplify_path
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -55,6 +55,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "build_manifest",
     "export_month",
+    "overlay_tables",
     "rides_table",
     "routes_table",
 ]
@@ -62,15 +63,12 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 # Bump when the parquet/manifest wire format changes; consumers check this.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DEFAULT_COMPRESSION = "zstd"
 # OD rows per routes row group: big enough that one range fetch covers a
 # useful slice of the busiest traffic, small enough that the tail streams in.
 DEFAULT_ROUTE_ROW_GROUP_SIZE = 5000
-# OD rows per routes shard file. Keeps every file far below git's 100 MB
-# per-file limit even for NYC-scale months (~541k ODs in 2026-03).
-DEFAULT_ROUTE_SHARD_ROWS = 100_000
 
 _SECONDS_PER_DAY = 86_400
 
@@ -198,6 +196,67 @@ def rides_table(rides: dict[str, Any] | None) -> pa.Table:
     )
 
 
+def overlay_tables(rd: RouteData) -> tuple[pa.Table, pa.Table]:
+    """Street-traffic segment + intersection-hotspot tables for the widget.
+
+    Same data ``RouteData.to_widget_payload`` ships as ``route_edges`` /
+    ``route_hotspots``, columnarized so overlays stream over range requests
+    too:
+
+    - ``edges.parquet``: ``volume`` (double) + ``coords`` (flat
+      ``[lng, lat, ...]`` doubles of the simplified segment polyline),
+      sorted busiest-corridor first.
+    - ``hotspots.parquet``: ``volume``, ``lng``, ``lat``, busiest first.
+    """
+    import numpy as np
+
+    pa, _ = _require_pyarrow()
+
+    edge_items = sorted((rd.edge_flow or {}).items(), key=lambda kv: -float(kv[1]))
+    e_vol: list[float] = []
+    e_chunks: list[Any] = []
+    e_offsets: list[int] = [0]
+    total = 0
+    for key, vol in edge_items:
+        geom = (rd.edge_geometry or {}).get(key)
+        if not geom or len(geom) < 2:
+            continue
+        arr = np.asarray(geom, dtype=np.float64).ravel()
+        e_chunks.append(arr)
+        total += arr.size
+        e_offsets.append(total)
+        e_vol.append(float(vol))
+    edges_values = np.concatenate(e_chunks) if e_chunks else np.empty(0, dtype=np.float64)
+    edges = pa.table(
+        {
+            "volume": pa.array(e_vol, type=pa.float64()),
+            "coords": pa.ListArray.from_arrays(
+                pa.array(e_offsets, type=pa.int64()), pa.array(edges_values, type=pa.float64())
+            ),
+        }
+    )
+
+    node_items = sorted((rd.node_flow or {}).items(), key=lambda kv: -float(kv[1]))
+    h_lng: list[float] = []
+    h_lat: list[float] = []
+    h_vol: list[float] = []
+    for node, vol in node_items:
+        coords = (rd.node_coords or {}).get(node)
+        if coords is None:
+            continue
+        h_lng.append(float(coords[0]))
+        h_lat.append(float(coords[1]))
+        h_vol.append(float(vol))
+    hotspots = pa.table(
+        {
+            "volume": pa.array(h_vol, type=pa.float64()),
+            "lng": pa.array(h_lng, type=pa.float64()),
+            "lat": pa.array(h_lat, type=pa.float64()),
+        }
+    )
+    return edges, hotspots
+
+
 def _write_rides_day_aligned(tbl: pa.Table, path: Path, compression: str) -> None:
     """Write the rides table with one row group per calendar day.
 
@@ -265,7 +324,7 @@ def export_month(
     stations: pd.DataFrame | None = None,
     progress: bool = False,
 ) -> dict[str, Any]:
-    """Write ``routes.parquet`` + ``rides.parquet`` + ``manifest.json``.
+    """Write ``routes``/``rides``/``edges``/``hotspots`` parquet + ``manifest.json``.
 
     Parameters
     ----------
@@ -299,10 +358,32 @@ def export_month(
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    _, pq = _require_pyarrow()
 
     routes_tbl = routes_table(rd)
+
+    # Celldega-style row-group mapping in the parquet footer (key-value
+    # metadata): the JS reader can enumerate row groups + the sort order
+    # without re-parsing column-chunk sizes. Also embed the od_key_sep so the
+    # "||" invariant is discoverable from the file itself.
+    kv_meta = {
+        "bike_network_traffic": json.dumps(
+            {
+                "file": "routes.parquet",
+                "row_group_rows": [
+                    int(min(route_row_group_size, max(0, routes_tbl.num_rows - i)))
+                    for i in range(0, routes_tbl.num_rows, int(route_row_group_size))
+                ],
+                "sort": "trips_desc",
+                "od_key_sep": OD_KEY_SEP,
+                "schema_version": SCHEMA_VERSION,
+            }
+        ).encode(),
+    }
+    routes_tbl = routes_tbl.replace_schema_metadata(
+        {**dict(routes_tbl.schema.metadata or {}), **kv_meta}
+    )
     routes_path = out / "routes.parquet"
-    _, pq = _require_pyarrow()
     pq.write_table(
         routes_tbl,
         routes_path,
@@ -322,6 +403,31 @@ def export_month(
             f"  rides.parquet:  {rides_tbl.num_rows} rides ({rides_path.stat().st_size / 1e6:.1f} MB)"
         )
 
+    edges_tbl, hotspots_tbl = overlay_tables(rd)
+    edges_path = out / "edges.parquet"
+    pq.write_table(
+        edges_tbl,
+        edges_path,
+        compression=compression,
+        row_group_size=int(route_row_group_size),
+    )
+    hotspots_path = out / "hotspots.parquet"
+    pq.write_table(
+        hotspots_tbl,
+        hotspots_path,
+        compression=compression,
+        row_group_size=int(route_row_group_size),
+    )
+    if progress:
+        print(
+            f"  edges.parquet:  {edges_tbl.num_rows} segments "
+            f"({edges_path.stat().st_size / 1e6:.1f} MB)"
+        )
+        print(
+            f"  hotspots.parquet: {hotspots_tbl.num_rows} intersections "
+            f"({hotspots_path.stat().st_size / 1e6:.1f} MB)"
+        )
+
     if not (rides or {}).get("stations") and stations is not None and len(stations):
         rides = {**(rides or {}), "stations": [str(s) for s in stations["station_name"].unique()]}
 
@@ -331,6 +437,14 @@ def export_month(
             "bytes": int(routes_path.stat().st_size),
         },
         "rides.parquet": {"rows": int(rides_tbl.num_rows), "bytes": int(rides_path.stat().st_size)},
+        "edges.parquet": {
+            "rows": int(edges_tbl.num_rows),
+            "bytes": int(edges_path.stat().st_size),
+        },
+        "hotspots.parquet": {
+            "rows": int(hotspots_tbl.num_rows),
+            "bytes": int(hotspots_path.stat().st_size),
+        },
     }
     manifest = build_manifest(
         city=city,

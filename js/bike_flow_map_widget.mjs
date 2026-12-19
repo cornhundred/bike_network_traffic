@@ -7,6 +7,7 @@ import {
   ScatterplotLayer,
   TileLayer,
 } from 'deck.gl';
+import { loadParquetSidecar } from './parquet_loader.mjs';
 
 const Observable = (initialValue) => {
   let value = initialValue;
@@ -105,6 +106,14 @@ const createStore = () => ({
   // Empty payload hides the playback bar; show_real_rides toggles the dots.
   rides_payload: Observable({}),
   show_real_rides: Observable(false),
+  // Parquet sidecar streaming (parquet_loader.mjs): when non-empty, the
+  // widget fetches manifest.json + routes/rides/edges/hotspots parquet over
+  // HTTP range requests instead of relying on the embedded JSON payloads
+  // above. Decoded row groups land in the same routes_payload /
+  // rides_payload observables, so the rest of the widget is unchanged.
+  // Set via the Python `parquet_url` traitlet (or
+  // make_flow_widget(parquet_url=...)). Empty = embedded-payload mode.
+  parquet_url: Observable(''),
   // Basemap raster tiles: XYZ URL template + tile size + attribution, synced
   // from the Python `basemap_*` traitlets so the map can use a street map the
   // user has access to (Mapbox, MapTiler, Stadia, self-hosted tileserver,
@@ -3222,6 +3231,46 @@ function render({ model, el }) {
     { immediate: true },
   );
 
+  // ---- Parquet sidecar streaming ----------------------------------------
+  // When `parquet_url` is set, the widget streams manifest.json +
+  // routes/rides/edges/hotspots parquet over HTTP range requests (see
+  // parquet_loader.mjs) instead of relying on the embedded JSON payloads.
+  // Decoded row groups land directly in the routes_payload / rides_payload
+  // observables, so every downstream consumer (route geometry, ride sim,
+  // playback bar) works unchanged. Each onUpdate re-renders; because routes
+  // arrive busiest-first, the dominant flow draws within one fetch and the
+  // tail streams in behind it.
+  let parquetCancel = null;
+  const restartParquetSidecar = () => {
+    if (parquetCancel) {
+      parquetCancel();
+      parquetCancel = null;
+    }
+    const url = store.parquet_url.get();
+    if (!url) return;
+    parquetCancel = loadParquetSidecar(url, {
+      onUpdate: (s) => {
+        if (s.routes) store.routes_payload.set(s.routes);
+        if (s.rides) store.rides_payload.set(s.rides);
+        if (s.edges || s.hotspots) {
+          const base = store.routes_payload.get() || {};
+          store.routes_payload.set({
+            ...base,
+            ...(s.edges || {}),
+            ...(s.hotspots || {}),
+          });
+        }
+        log(store, 'parquet sidecar update', {
+          routes: s.loadedRoutes,
+          total: s.totalRoutes,
+          rides: s.rides ? s.rides.t.length : 0,
+        });
+        scheduleRender();
+      },
+      onError: (err) => log(store, 'parquet sidecar error', String(err)),
+    });
+  };
+
   const syncFromModel = () => {
     const ci = JSON.stringify(model.get('click_info') || {});
     const rows = JSON.stringify(model.get('selected_rows') || []);
@@ -3267,6 +3316,11 @@ function render({ model, el }) {
     const rl = model.get('rides_payload') || {};
     store.rides_payload.set(rl && typeof rl === 'object' ? rl : {});
     store.show_real_rides.set(Boolean(model.get('show_real_rides') ?? false));
+    const pqUrl = String(model.get('parquet_url') || '');
+    if (pqUrl !== store.parquet_url.get()) {
+      store.parquet_url.set(pqUrl);
+      restartParquetSidecar();
+    }
     store.basemap_url.set(
       String(model.get('basemap_url') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
     );
@@ -3315,6 +3369,7 @@ function render({ model, el }) {
     'show_routes',
     'rides_payload',
     'show_real_rides',
+    'parquet_url',
     'basemap_url',
     'basemap_tile_size',
     'basemap_attribution',
@@ -3330,6 +3385,7 @@ function render({ model, el }) {
     clearTimeout(hoverTimer);
     if (raf) cancelAnimationFrame(raf);
     if (ridesRaf) cancelAnimationFrame(ridesRaf);
+    if (parquetCancel) parquetCancel();
     if (deck) deck.finalize();
   };
 }
