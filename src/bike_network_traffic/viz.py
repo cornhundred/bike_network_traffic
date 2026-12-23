@@ -333,23 +333,24 @@ def make_flow_widget(
 
     ``routes`` optionally accepts a :class:`bike_network_traffic.routes.RouteData`
     (see :func:`bike_network_traffic.routes.estimate_routes`); when provided,
-    the map gains street-level route overlays and the ride dots animate along
-    estimated street polylines instead of straight lines.
+    the map gains street-level route overlays (red traffic polylines whose
+    opacity tracks trip volume, intersection hotspots) and selection-driven
+    OD route highlights.
 
-    ``rides`` optionally enables the real-ride playback player: pass the wire
-    dict from :func:`bike_network_traffic.rides.build_rides_payload` (or
-    ``rides=True`` to build it from the ``trips`` table) and the map gains a
-    month-timeline play bar that streams the *actual* observed rides along
-    their pre-computed street routes.
+    ``rides`` is deprecated / inert: it used to enable the real-ride playback
+    player (a month-timeline play bar streaming observed rides along street
+    routes). The front-end no longer renders ride dots, so the payload is
+    accepted for backwards compatibility but ignored.
 
     ``parquet_url`` optionally points the widget at a directory of parquet
     sidecars (see :func:`bike_network_traffic.parquet_export.export_month`:
-    ``manifest.json`` + ``routes``/``rides``/``edges``/``hotspots`` parquet).
-    The front-end then streams them over HTTP range requests row-group by
-    row-group instead of embedding the payloads as JSON — the path for
-    NYC-scale months whose embedded payloads exceed git's 100 MB per-file
-    limit. The host must serve CORS + ``Accept-Ranges`` (GitHub Pages does).
-    When set, it overrides the embedded ``routes`` / ``rides`` payloads.
+    ``manifest.json`` + ``routes``/``edges``/``hotspots`` parquet). The
+    front-end then streams them over HTTP row-group by row-group instead of
+    embedding the payload as JSON — the path for NYC-scale months whose
+    embedded payloads exceed git's 100 MB per-file limit. The host must serve
+    CORS (GitHub Pages does); files at or below 24 MB are fetched in a single
+    request, larger ones stream range-by-range. When set, it overrides the
+    embedded ``routes`` payload.
 
     The ``basemap_*`` kwargs optionally point the map at an XYZ tile template
     you have access to (Mapbox, MapTiler, Stadia, a self-hosted tileserver,
@@ -421,11 +422,9 @@ def make_flow_widget(
     ]
     flow.edge_index = {}
     flow.transition_topk = compute_transition_topk(transition_prob)
-    # If raw trips were passed through, ship per-station outflow counts
-    # so the JS ride simulator can weight bikes by true trip volume
-    # instead of approximating with the markov chain's stationary
-    # distribution. Backward-compatible: missing trips just leaves the
-    # dict empty and JS falls back to the approximation.
+    # If raw trips were passed through, ship per-station outflow counts.
+    # Deprecated / inert: this weighted the removed JS ride simulator; kept
+    # for backwards compatibility with existing widget state.
     if trips is not None:
         flow.station_outflow = compute_station_outflow(trips)
 
@@ -435,8 +434,10 @@ def make_flow_widget(
     if routes is not None:
         flow.routes_payload = routes.to_widget_payload()
 
-    # Real-ride playback table (optional). ``rides=True`` is sugar for
-    # "build it from the trips table"; a dict is shipped as-is. See
+    # Real-ride playback table (optional). ``rides=True`` builds it from the
+    # trips table and a dict ships as-is; the front-end plays the observed
+    # trips back across the month's hours (play/pause + scrubber + speed),
+    # each dot following its pre-computed street polyline. See
     # rides.build_rides_payload for the wire format.
     if rides is not None:
         if rides is True:
@@ -449,9 +450,9 @@ def make_flow_widget(
             flow.rides_payload = rides
 
     # Parquet sidecar streaming (optional). When set, the JS side fetches
-    # manifest.json + parquet row groups over HTTP range requests and decodes
-    # them into the same routes_payload / rides_payload observables, so the
-    # embedded payloads above become irrelevant. See parquet_export.py.
+    # manifest.json + parquet row groups over HTTP and decodes them into the
+    # routes_payload observable, so the embedded payload above becomes
+    # irrelevant. See parquet_export.py.
     if parquet_url:
         flow.parquet_url = str(parquet_url)
 

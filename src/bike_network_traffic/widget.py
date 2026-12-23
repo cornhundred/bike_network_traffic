@@ -36,26 +36,28 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # UI toggles surfaced as buttons in the widget control panel.
     show_neighborhoods = traitlets.Bool(True).tag(sync=True)
     show_stations = traitlets.Bool(True).tag(sync=True)
-    # Ambient simulated (markov-chain) ride swarm — off by default so the
-    # real-ride player is the primary view; the topbar "Rides" button turns
-    # the simulated comparison swarm back on.
+    # Deprecated / no-op: the *simulated* markov ride swarm (dots drawn from
+    # the transition distribution) was removed from the front-end; real-ride
+    # playback (``rides_payload`` / ``show_real_rides``) is the only ride
+    # layer. Kept so existing widget state and notebooks keep working.
     show_rides = traitlets.Bool(False).tag(sync=True)
     # Street-network route overlays: aggregated street traffic polylines,
-    # intersection hotspots, and the OD->polyline lookup used by the ride
-    # simulator. Populated via ``routes_payload`` /
-    # ``bike_network_traffic.routes.RouteData.to_widget_payload``; empty
-    # dict keeps the map in straight-line (as-the-crow-flies) mode.
+    # intersection hotspots, and the OD->polyline lookup used by the
+    # selection highlight. Populated via ``routes_payload`` /
+    # ``bike_network_traffic.routes.RouteData.to_widget_payload`` (or
+    # streamed from parquet sidecars via ``parquet_url``); empty dict keeps
+    # the street overlays hidden.
     routes_payload = traitlets.Dict(default_value={}).tag(sync=True)
     show_routes = traitlets.Bool(True).tag(sync=True)
-    # Real-ride playback: columnar, timestamped trip table for the widget's
-    # month timeline player. Populated via
-    # ``bike_network_traffic.rides.build_rides_payload``; an empty dict hides
-    # the playback bar. Each ride is a *real observed* trip, so its street
-    # polyline already exists in ``routes_payload.route_by_od``.
+    # Real-ride playback table: the columnar trip timeline for the widget's
+    # month player (see ``bike_network_traffic.rides``). Every dot is an
+    # *actual observed trip* routed over its pre-computed street polyline;
+    # the playback bar (play/pause, hour scrubber, speed) streams them
+    # across the month's hours. Populated via ``rides=True`` / a dict here,
+    # or streamed from ``rides.parquet`` when ``parquet_url`` is set.
     rides_payload = traitlets.Dict(default_value={}).tag(sync=True)
-    # Toggles the real-ride dot layer (the playback bar's play button turns
-    # it on). Independent of ``show_rides`` so real and simulated rides can
-    # be compared side by side.
+    # Toggles the real-ride dot layer; the play button in the widget's
+    # playback bar flips this (and Python stays the source of truth).
     show_real_rides = traitlets.Bool(False).tag(sync=True)
     # Optional parquet sidecar streaming. When set, the JS side fetches
     # ``<parquet_url>/manifest.json`` plus routes/rides/edges/hotspots
@@ -87,18 +89,14 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     basemap_attribution_url = traitlets.Unicode("https://www.openstreetmap.org/copyright").tag(
         sync=True
     )
-    # Number of simultaneously animated bike rides in the ambient
-    # (no selection) state. Driven by the topbar "Rides" slider; 1..20000.
-    # When the user makes a *narrow* selection (single station or matrix
-    # cell), the JS side scales this down to ~10% so the rides don't
-    # drown out the in/out lines. *Dendrogram / category* selections
-    # scale by selection_size / total_stations, so per-station ride
-    # density stays constant whether the cluster is large or small.
+    # Deprecated / no-op: sized the ambient simulated ride swarm; the
+    # front-end no longer renders ride dots. Kept for backwards
+    # compatibility with existing widget state and notebooks.
     n_rides = traitlets.Int(10000).tag(sync=True)
 
-    # Sparse top-K destination distribution per origin station. The JS-side
-    # ride simulator samples from this to animate ~1000 simultaneous bike
-    # rides on the map. Format::
+    # Sparse top-K destination distribution per origin station. Deprecated /
+    # no-op for the front-end (it powered the removed ride simulator); kept
+    # for backwards compatibility. Format::
     #
     #   {origin_name: [[dest_name, weight], ...]}
     #
@@ -107,10 +105,7 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # ``viz.compute_transition_topk``.
     transition_topk = traitlets.Dict(default_value={}).tag(sync=True)
     # Per-station total outflow (raw trip counts originating at each
-    # station). Used by the JS ride simulator to weight the initial
-    # ~1000-bike seed and the rebalancing teleport target so busy
-    # departure hubs get proportionally more bikes — matching how
-    # bike-share organizations physically redistribute. Empty dict means
-    # the JS side will fall back to the chain's stationary distribution.
-    # Format: ``{station_name: int_count}``.
+    # station). Deprecated / no-op for the front-end (it weighted the
+    # removed ride simulator's seed + rebalance teleports); kept for
+    # backwards compatibility. Format: ``{station_name: int_count}``.
     station_outflow = traitlets.Dict(default_value={}).tag(sync=True)

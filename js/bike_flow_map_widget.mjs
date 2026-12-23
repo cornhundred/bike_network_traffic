@@ -40,18 +40,14 @@ const createStore = () => ({
   highlights: Observable([]),
   edges: Observable([]),
   // What *kind* of selection produced the current focus/highlights/edges.
-  // Drives the rides simulator's focused-mode behaviour:
-  //   null            — no selection, full ambient walk
+  // Drives the route-highlight overlay + station emphasis styling:
+  //   null            — no selection
   //   'station'       — a single station was clicked (map or row/col label)
   //   'mat_cell'      — a single matrix cell click (one origin → one dest)
-  //   'col_dendro'    — selected origins (outgoing rides only)
-  //   'row_dendro'    — selected destinations (incoming rides only)
-  //   'cat_value'     — manual category selection (treated like col_dendro
-  //                      since the natural interpretation is "rides
-  //                      starting from any of these stations")
-  //   'nbhd_cluster'  — NBHD polygon click: same station set + ride semantics
-  //                      as dendrogram (transition_topk outgoing + incoming
-  //                      mix), not edge_index flow lines or hub red/blue fill
+  //   'col_dendro'    — selected origins
+  //   'row_dendro'    — selected destinations
+  //   'cat_value'     — manual category selection (treated like col_dendro)
+  //   'nbhd_cluster'  — NBHD polygon click: dendrogram-style selection
   selection_kind: Observable(null),
   deck_check: Observable({ inputs: true, computed: true, layers: true }),
   deck_ready: Observable(false),
@@ -73,48 +69,34 @@ const createStore = () => ({
   // changing the semantic state of the map.
   station_size_mult: Observable(1.0),
   // Keep the geographic context present but subdued by default, so the
-  // stations, rides, and neighborhoods remain the visual focus.
+  // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
   nbhd_opacity_mult: Observable(0.4),
-  // Animated bike-ride simulation. transition_topk is a sparse top-K
-  // destination distribution per origin (shipped from Python);
-  // station_outflow holds raw per-station outflow counts (also from
-  // Python, when raw trips are available) used to weight initial bike
-  // placements and rebalancing teleports by true trip volume;
-  // show_rides toggles the layer — defaults OFF so the real-ride player
-  // (rides_payload) is the primary view; the topbar "Rides" button turns
-  // the simulated comparison swarm back on. current_time is the
-  // wall-clock used by the random walker (it advances every animation
-  // frame while rides are visible).
-  transition_topk: Observable({}),
-  station_outflow: Observable({}),
-  show_rides: Observable(false),
-  // Slider-driven count of simultaneously animated rides. Drives the
-  // ambient pool size directly via `targetRidesPoolSize`. Range [1, 20000].
-  n_rides: Observable(10000),
-  current_time: Observable(0),
-  // Street-network route overlays (from routes.RouteData.to_widget_payload):
+  // Street-network route overlays (from routes.RouteData.to_widget_payload
+  // or the parquet sidecar stream):
   //   route_paths    — unique [[lng, lat], ...] polylines, one per OD route
-  //   route_by_od    — {"origin||dest": pathIndex} lookup for the ride sim
+  //   route_by_od    — {"origin||dest": pathIndex} lookup (selection highlight)
   //   route_edges    — [{path, volume}] aggregated street-traffic segments
   //   route_hotspots — [{lng, lat, volume}] busy intersections
-  // Empty payload = no routes shipped; map stays in straight-line mode.
+  // Empty payload = no routes shipped; the street overlays stay hidden.
   routes_payload: Observable({}),
   show_routes: Observable(true),
   // Real-ride playback (rides_payload from Python's rides.build_rides_payload):
   //   {t0, hours, stations, o, d, t, dur} — columnar, start-time-sorted,
-  //   `t` in seconds since t0. Every ride is a real observed trip; when
-  //   routes ship, each one follows its pre-computed street polyline.
+  //   `t` in seconds since t0. Every dot is an *actual observed trip* routed
+  //   over its pre-computed street polyline; the playback bar (play/pause,
+  //   hour scrubber, speed) streams them across the month's hours. (The old
+  //   simulated markov swarm — dots drawn from the transition distribution —
+  //   was removed; real rides are the only ride layer.)
   // Empty payload hides the playback bar; show_real_rides toggles the dots.
   rides_payload: Observable({}),
   show_real_rides: Observable(false),
   // Parquet sidecar streaming (parquet_loader.mjs): when non-empty, the
   // widget fetches manifest.json + routes/rides/edges/hotspots parquet over
-  // HTTP range requests instead of relying on the embedded JSON payloads
-  // above. Decoded row groups land in the same routes_payload /
-  // rides_payload observables, so the rest of the widget is unchanged.
-  // Set via the Python `parquet_url` traitlet (or
-  // make_flow_widget(parquet_url=...)). Empty = embedded-payload mode.
+  // HTTP instead of relying on the embedded JSON payloads above. Decoded row
+  // groups land in the routes_payload / rides_payload observables, so the
+  // rest of the widget is unchanged. Set via the Python `parquet_url`
+  // traitlet (or make_flow_widget(parquet_url=...)). Empty = embedded mode.
   parquet_url: Observable(''),
   // Basemap raster tiles: XYZ URL template + tile size + attribution, synced
   // from the Python `basemap_*` traitlets so the map can use a street map the
@@ -131,8 +113,7 @@ const log = (store, ...args) => {
 };
 
 // Map station click: how many neighbors per direction (row + col slices)
-// to ask the Clustergram for. The simulated rides carry the long-tail
-// signal visually, so the lines themselves stay focused on the dominant
+// to ask the Clustergram for. The lines stay focused on the dominant
 // flows — top-30 keeps the geometry readable instead of devolving into
 // spaghetti when a Manhattan hub has hundreds of non-trivial neighbors.
 const MAP_STATION_SLICE_TOP_K = 30;
@@ -147,50 +128,6 @@ function highlightsForNbhdCluster(clusterId, store) {
     }
   }
   return h;
-}
-
-/**
- * Derive a real-ride origin/destination filter from the current selection.
- *
- * When a station, neighborhood polygon, or dendrogram branch is selected, the
- * real-ride player shows only the *actual observed trips* that start (or, for
- * row/dendro-dest selections, end) inside the selection — the simulated
- * markov swarm is suppressed by the caller while a filter is active. Returns
- * `null` for ambient mode (no selection) or selections without a usable
- * station set.
- */
-function realRideFilterForSelection(store) {
-  const kind = store.selection_kind.get();
-  if (!kind) return null;
-  const hl = (store.highlights.get() || []).filter(Boolean).map((n) => String(n).trim());
-  if (kind === 'station') {
-    const focus = String(store.focus.get() || '').trim();
-    return focus ? { origins: new Set([focus]), dests: null } : null;
-  }
-  if (kind === 'street') {
-    // Street selection: no station set to filter trips by; all real rides
-    // keep animating while the street polyline glows.
-    return null;
-  }
-  if (!hl.length) return null;
-  if (kind === 'row_dendro') {
-    // Destination selection: keep real trips that *end* inside the set.
-    return { origins: null, dests: new Set(hl) };
-  }
-  if (kind === 'mat_cell' && hl.length >= 2) {
-    // Matrix-cell click: highlights are [origin, dest] — exact OD pair.
-    return { origins: new Set([hl[0]]), dests: new Set([hl[1]]) };
-  }
-  // col_dendro / cat_value / nbhd_cluster: selected stations are origins.
-  return { origins: new Set(hl), dests: null };
-}
-
-/** Stable string signature of a real-ride filter, for change detection. */
-function realFilterSig(f) {
-  if (!f) return '';
-  const o = f.origins ? Array.from(f.origins).sort().join(',') : '*';
-  const d = f.dests ? Array.from(f.dests).sort().join(',') : '*';
-  return `${o}=>${d}`;
 }
 
 /**
@@ -408,346 +345,42 @@ function flowBlendWithAlpha(outW, inW, alpha) {
   return [r, g, b, alpha];
 }
 
-// ---------- Ride simulator ----------------------------------------------
-// Animates ~1000 bike rides on the map as a brownian-style random walk
-// over the transition graph: each ride remembers its current station and
-// hops to a new one drawn from that station's top-K destination
-// distribution. When it arrives, it samples again from the new station's
-// distribution — the rides effectively trace markov-chain trajectories
-// of the empirical bike-flow process. The whole thing is front-end
-// driven; Python only ships the sparse top-K table once at widget
-// creation so this works in fully static HTML embeds.
+// ---------------------------------------------------------------------------
+// OD route keys.
+// ---------------------------------------------------------------------------
 
-// Ride pool sizing. The user-facing "Rides" slider (1..city max,
-// default ~half of city max) sets the ambient pool size directly via the
-// `n_rides` traitlet. Three selection regimes:
-//
-//   - narrow ('station' / 'mat_cell'): shrink to RIDES_FOCUSED_FRACTION
-//     of the slider value (floor RIDES_FOCUSED_MIN). A one-station view
-//     doesn't need 10k walkers and the dense swarm would obscure the
-//     in/out lines.
-//   - dendro / category ('col_dendro' / 'row_dendro' / 'cat_value'):
-//     scale linearly by selection_size / total_stations. Selecting all
-//     stations behaves like ambient; selecting a small cluster gets a
-//     proportionally small swarm (so per-station ride density stays
-//     constant whether you click a big or small group).
-//   - ambient (no focus): full slider value.
-// Hard floor / ceiling for the per-city slider range. Per-city max is
-// ~RIDES_PER_STATION_CAP × stations clamped into [N_RIDES_MIN_CAP,
-// N_RIDES_MAX_CAP]; default starts at half the per-city max. Values:
-// NYC ~2000 stations -> max 20000, default midpoint ~10000; Chicago ~900 ->
-// max 9000, default ~4500; Boston ~400 -> max 4000, default ~2000.
-const N_RIDES_MIN = 1;
-const N_RIDES_MIN_CAP = 1000;
-const N_RIDES_MAX_CAP = 20000;
-// Fallback when `n_rides` is missing / NaN (~midpoint of NYC-scale max).
-const N_RIDES_DEFAULT = 10000;
-const RIDES_PER_STATION_CAP = 10;
-function cityRidesRange(numStations) {
-  const n = Math.max(0, Math.round(Number(numStations) || 0));
-  const max = Math.max(
-    N_RIDES_MIN_CAP,
-    Math.min(N_RIDES_MAX_CAP, n * RIDES_PER_STATION_CAP || N_RIDES_MIN_CAP),
-  );
-  // Initial thumb at the linear center of [min, max] on the slider track.
-  const defaultValue = Math.max(
-    N_RIDES_MIN,
-    Math.round((N_RIDES_MIN + max) / 2),
-  );
-  // Step ~1% of range, rounded to a nice multiple of 50, min 50.
-  const rawStep = Math.max(50, Math.round(max / 100));
-  const step = Math.max(50, Math.round(rawStep / 50) * 50);
-  return { min: N_RIDES_MIN, max, defaultValue, step };
-}
-const RIDES_FOCUSED_FRACTION = 0.10;
-const RIDES_FOCUSED_MIN = 50;
-const NARROW_FOCUS_KINDS = new Set(['station', 'mat_cell']);
-function targetRidesPoolSize(nRides, kind, focusCtx, totalStations) {
-  const n = Math.max(
-    N_RIDES_MIN,
-    Math.min(N_RIDES_MAX_CAP, Math.round(Number(nRides) || N_RIDES_DEFAULT)),
-  );
-  if (NARROW_FOCUS_KINDS.has(kind)) {
-    return Math.max(RIDES_FOCUSED_MIN, Math.round(n * RIDES_FOCUSED_FRACTION));
-  }
-  if (focusCtx && (focusCtx.mode === 'col_dendro' || focusCtx.mode === 'row_dendro' || focusCtx.mode === 'nbhd_cluster')) {
-    const selSize = focusCtx.mode === 'col_dendro'
-      ? (focusCtx.origin?.names?.length || 0)
-      : focusCtx.mode === 'row_dendro'
-        ? (focusCtx.dest?.names?.length || 0)
-        : (focusCtx.memberCount | 0);
-    const total = Math.max(1, Number(totalStations) || 0);
-    if (selSize > 0) {
-      const frac = Math.min(1, selSize / total);
-      return Math.max(RIDES_FOCUSED_MIN, Math.round(n * frac));
-    }
-  }
-  return n;
-}
-// Per-segment timing. We use a *constant velocity* model: every ride
-// covers the same number of degrees per millisecond on screen, so a
-// short hop finishes quickly and a cross-town hop takes proportionally
-// longer. This keeps the visible flow speed consistent regardless of
-// segment length — without it, short hops crawl (because the duration
-// has a base cost) while long hops streak. RIDE_MS_PER_DEG sets that
-// constant velocity (~35 s/deg → a typical 0.07° NYC hop takes ~2.5 s).
-// A small jitter on the *velocity* keeps dots from arriving in lockstep
-// without breaking the constant-speed visual.
-const RIDE_MS_PER_DEG = 180000;
-const RIDE_SEG_VEL_JITTER = 0.18;
-const RIDE_SEG_MIN_MS = 250;
-// Initial scatter: when the pool is first seeded (or fully flushed on
-// focus change) we randomize each ride's progress so the dots don't all
-// depart together — they immediately appear as a steady-state flow.
-const RIDE_INITIAL_T_SCATTER = true;
-// PageRank-style teleport that mimics how bike-share organizations
-// physically rebalance bikes back to high-traffic stations. Without it,
-// walkers can spend many steps shuffling between a handful of nearby
-// outer-borough stations because `transition_prob` is column-normalized
-// and loses absolute trip volume. With probability RIDE_TELEPORT_PROB
-// per step a walker instead jumps to a station drawn from the chain's
-// stationary distribution (computed by power iteration below), which is
-// concentrated on busy hubs — so the swarm continually rebalances back
-// to high-density areas, exactly like a redistribution truck would.
-const RIDE_TELEPORT_PROB = 0.05;
-// When street routes are active, every ride hop must follow a real street
-// polyline — no crow-flight fallbacks. `routeForOd` misses are resampled
-// from the (route-filtered) kernel; after RIDE_MAX_RESAMPLE misses the
-// hop is abandoned (focused rides vanish, ambient rides are dropped for
-// refill) so the swarm can never render a straight-line hop.
-const RIDE_MAX_RESAMPLE = 12;
-// Real-ride playback (rides_payload): dot visibility lifetimes, in real
-// seconds. Semi-accurate timing: a dot's on-screen traversal time is
-// proportional to its ride's real duration (Python clamps payload
-// durations to [1 min, 2 h]) — REAL_RIDE_LIFE_S_PER_HOUR on-screen seconds
-// per simulated hour, divided by playback speed so pool density stays
-// ~constant across speeds — then clamped so short rides stay legible and
-// 2 h rentals don't dominate the screen. Within the clamp band the
-// on-screen speed (polyline length / lifetime) is therefore proportional
-// to the rider's real average speed. At month playback speeds (1 h/s) a
-// 15-minute ride would sweep in ~0.25 s, hence the floor. REAL_RIDE_MAX_POOL
-// throttles spawns at high speeds; REAL_RIDE_MAX_DUR_SECS bounds the
-// backward scan used to re-seed in-flight rides on scrub.
+// Must match OD_KEY_SEP in bike_network_traffic/routes.py (and the
+// "origin||dest" keys built by js/parquet_loader.mjs).
+const OD_KEY_SEP = '||';
+
+// ---------------------------------------------------------------------------
+// Real-ride playback constants. Dot visibility lifetimes, in real seconds.
+// Semi-accurate timing: a dot's on-screen traversal time is proportional to
+// its ride's real duration (Python clamps payload durations to [1 min, 2 h])
+// — REAL_RIDE_LIFE_S_PER_HOUR on-screen seconds per simulated hour, divided
+// by playback speed so pool density stays ~constant across speeds — then
+// clamped so short rides stay legible and 2 h rentals don't dominate the
+// screen. Within the clamp band the on-screen speed (polyline length /
+// lifetime) is therefore proportional to the rider's real average speed. At
+// month playback speeds (1 h/s) a 15-minute ride would sweep in ~0.25 s,
+// hence the floor. REAL_RIDE_MAX_POOL throttles spawns at high speeds;
+// REAL_RIDE_MAX_DUR_SECS bounds the backward scan used to re-seed in-flight
+// rides on scrub.
+// ---------------------------------------------------------------------------
 const REAL_RIDE_LIFE_S_PER_HOUR = 16;
 const REAL_RIDE_LIFE_FLOOR_S = 1.5;
 const REAL_RIDE_LIFE_MAX_S = 20;
 const REAL_RIDE_MAX_POOL = 6000;
 const REAL_RIDE_MAX_DUR_SECS = 7200;
 const REAL_RIDE_SEED_CAP = 1500;
-// Power-iteration parameters for the stationary distribution. 30 steps
-// is comfortably enough for a 2k-station chain to converge given the
-// fast mixing induced by the teleport above; cost is one-time at
-// sampler creation (~5 ms for NYC).
-const RIDE_STATIONARY_ITERS = 30;
-
-/**
- * Build a sampler over a {origin: [[dest, weight], ...]} top-K table.
- *
- * Returns:
- *   { origins, sample(currentName?) } where:
- *     - origins: array of valid origin station names (those with a
- *       non-empty outgoing distribution)
- *     - sample(currentName): returns the next destination name based on
- *       the markov kernel rooted at `currentName`. Falls back to a
- *       uniform pick over `origins` when `currentName` is not in the
- *       table or has no outgoing mass.
- *
- * Self-transitions are filtered out at sample time so each step always
- * makes geographic progress.
- */
-function makeRideSampler(transitionTopk, stationOutflow) {
-  const origins = [];
-  const cdfByOrigin = new Map();
-  for (const [origin, entries] of Object.entries(transitionTopk || {})) {
-    if (!Array.isArray(entries) || entries.length === 0) continue;
-    let total = 0;
-    const dests = new Array(entries.length);
-    const cum = new Float64Array(entries.length);
-    for (let i = 0; i < entries.length; i += 1) {
-      const e = entries[i];
-      const w = Math.max(0, Number(e?.[1]) || 0);
-      total += w;
-      dests[i] = String(e?.[0] || '');
-      cum[i] = total;
-    }
-    if (total <= 0) continue;
-    origins.push(origin);
-    cdfByOrigin.set(origin, { dests, cum, total });
-  }
-  // ---- Volume distribution for initial seed + teleport --------------
-  // Two ways to estimate "where bikes are" / "where rides start":
-  //   1. Raw outflow counts (preferred): the Python side computed real
-  //      per-station trip counts from the trips DataFrame and shipped
-  //      them via station_outflow. These are the ground truth.
-  //   2. Stationary distribution (fallback): when raw trips weren't
-  //      available we approximate by power-iterating the markov chain
-  //      defined by the top-K kernel; the result is concentrated on the
-  //      same hubs but slightly biased by the topk truncation.
-  // Either way we end up with a non-negative weight per origin station,
-  // which we then turn into a teleport CDF. The initial seed uses the
-  // same CDF (via pickInitial) so initial bikes-per-station tracks
-  // either true outflow or its best approximation.
-  const N = origins.length;
-  const weights = new Float64Array(N);
-  const useRawOutflow =
-    stationOutflow
-    && typeof stationOutflow === 'object'
-    && Object.keys(stationOutflow).length > 0;
-  if (useRawOutflow) {
-    for (let i = 0; i < N; i += 1) {
-      const w = Number(stationOutflow[origins[i]]) || 0;
-      weights[i] = w > 0 ? w : 0;
-    }
-  } else {
-    // Power iteration over the sparse top-K kernel. π = P · π.
-    const idxByName = new Map();
-    for (let i = 0; i < N; i += 1) idxByName.set(origins[i], i);
-    let pi = new Float64Array(N);
-    if (N > 0) pi.fill(1 / N);
-    for (let iter = 0; iter < RIDE_STATIONARY_ITERS && N > 0; iter += 1) {
-      const next = new Float64Array(N);
-      for (let oi = 0; oi < N; oi += 1) {
-        const massHere = pi[oi];
-        if (massHere <= 0) continue;
-        const entry = cdfByOrigin.get(origins[oi]);
-        if (!entry) continue;
-        const { dests, cum, total } = entry;
-        let prevCum = 0;
-        for (let kk = 0; kk < dests.length; kk += 1) {
-          const w = (cum[kk] - prevCum) / total;
-          prevCum = cum[kk];
-          const di = idxByName.get(dests[kk]);
-          if (di != null) next[di] += w * massHere;
-        }
-      }
-      let sum = 0;
-      for (let i = 0; i < N; i += 1) sum += next[i];
-      if (sum <= 0) break;
-      for (let i = 0; i < N; i += 1) pi[i] = next[i] / sum;
-    }
-    for (let i = 0; i < N; i += 1) weights[i] = pi[i];
-  }
-  // Build the teleport CDF from `weights`. Only keep stations that also
-  // have an outgoing entry, so teleport always lands somewhere with
-  // onward edges (avoids visual stalls).
-  const teleportNames = [];
-  let teleportTotal = 0;
-  const teleportCum = [];
-  for (let i = 0; i < N; i += 1) {
-    const w = weights[i];
-    if (w <= 0) continue;
-    teleportTotal += w;
-    teleportNames.push(origins[i]);
-    teleportCum.push(teleportTotal);
-  }
-  const pickFromCum = (names, cum, total, exclude) => {
-    if (!names.length || total <= 0) return null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const u = Math.random() * total;
-      let pick = names[names.length - 1];
-      for (let i = 0; i < cum.length; i += 1) {
-        if (u < cum[i]) {
-          pick = names[i];
-          break;
-        }
-      }
-      if (pick !== exclude) return pick;
-    }
-    return names[0] !== exclude ? names[0] : (names[1] || names[0]);
-  };
-  const pickFrom = (entry, exclude) => {
-    if (!entry) return null;
-    return pickFromCum(entry.dests, entry.cum, entry.total, exclude);
-  };
-  const teleport = (exclude) => pickFromCum(teleportNames, teleportCum, teleportTotal, exclude);
-  return {
-    origins,
-    /** Teleport-weighted initial pick — used to seed the pool. */
-    pickInitial() {
-      if (teleportTotal > 0) return teleport(null);
-      if (origins.length === 0) return null;
-      return origins[(Math.random() * origins.length) | 0];
-    },
-    /**
-     * One markov step from `currentName`. With probability
-     * RIDE_TELEPORT_PROB we ignore the local distribution and teleport
-     * to an inflow-weighted random destination — this keeps the walk
-     * from collapsing into low-volume cycles in the outer boroughs.
-     */
-    sampleNext(currentName) {
-      if (origins.length === 0) return null;
-      if (Math.random() < RIDE_TELEPORT_PROB) {
-        const t = teleport(currentName);
-        if (t) return t;
-      }
-      const entry = cdfByOrigin.get(currentName);
-      if (entry) return pickFrom(entry, currentName);
-      // Unknown / no outgoing distribution — fall back to teleport so
-      // the ride doesn't get stuck.
-      return teleport(currentName)
-        || origins[(Math.random() * origins.length) | 0];
-    },
-  };
-}
-
-/**
- * Compute a per-segment duration that scales with hop distance so long
- * trips visibly take longer than short ones. Pure euclidean degrees is
- * fine here — we only need rough proportionality, and at any single
- * city's latitude the lng/lat distortion is roughly constant.
- */
-function rideSegmentDuration(fromPos, toPos) {
-  const dlng = (toPos[0] - fromPos[0]);
-  const dlat = (toPos[1] - fromPos[1]);
-  const dist = Math.sqrt(dlng * dlng + dlat * dlat);
-  // Constant-velocity duration: dist * MS_PER_DEG, with a small
-  // multiplicative jitter on velocity so dots in the same wave don't
-  // arrive in lockstep. RIDE_SEG_MIN_MS guards against zero-length
-  // segments (co-located stations) becoming instantaneous.
-  const jitter = 1 + (Math.random() - 0.5) * 2 * RIDE_SEG_VEL_JITTER;
-  return Math.max(RIDE_SEG_MIN_MS, dist * RIDE_MS_PER_DEG * jitter);
-}
-
-function pickFromCdfArr(names, cum, total) {
-  if (!names.length || total <= 0) return null;
-  const u = Math.random() * total;
-  for (let i = 0; i < cum.length; i += 1) {
-    if (u < cum[i]) return names[i];
-  }
-  return names[names.length - 1];
-}
-
-/**
- * Build a one-shot CDF over a list of station names with arbitrary
- * weights, dropping anything without a valid position. Returns null
- * when nothing usable remains.
- */
-function buildWeightedCdf(weighted, posLookup) {
-  const names = []; const cum = []; let total = 0;
-  for (const [name, weight] of weighted) {
-    if (!name || !posLookup[name]) continue;
-    const w = Math.max(0, Number(weight) || 0);
-    if (w <= 0) continue;
-    total += w;
-    names.push(name);
-    cum.push(total);
-  }
-  if (total <= 0) return null;
-  return { names, cum, total };
-}
 
 // ---------------------------------------------------------------------------
-// Street-network route geometry (routes_payload from Python's RouteData).
-//
-// Each unique OD polyline is arc-length parameterized once (cumulative
-// distance table) so a ride at progress t can be placed with a binary
-// search + one lerp. When no route exists for an OD pair (or the map is
-// morphed toward the UMAP layout, where street geometry is meaningless),
-// callers fall back to the original straight-line endpoint lerp.
+// Street-network route geometry for ride playback (routes_payload from
+// Python's RouteData). Each unique OD polyline is arc-length parameterized
+// once (cumulative distance table) so a ride at progress t is placed with a
+// binary search + one lerp. Rides only ever follow street polylines — an OD
+// pair without one simply doesn't spawn (no crow-flight fallbacks).
 // ---------------------------------------------------------------------------
-
-// Must match OD_KEY_SEP in bike_network_traffic/routes.py.
-const OD_KEY_SEP = '||';
 
 const routeGeomCache = new WeakMap();
 
@@ -804,29 +437,6 @@ function routeForOd(routeGeom, from, to) {
   return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
 }
 
-/**
- * Restrict a top-K transition kernel to the OD pairs that actually have an
- * estimated street polyline. The full kernel reaches far beyond the busiest
- * `max_routes` ODs shipped in routes_payload, so without this filter most
- * sampled hops would miss `routeForOd` and fall back to straight lines —
- * the swarm would visibly ignore the streets. Origins whose destinations
- * are all uncovered are dropped (they have no street-routable traffic).
- */
-function filterTopkToRoutes(transitionTopk, routeGeom) {
-  if (!transitionTopk || typeof transitionTopk !== 'object' || !routeGeom) {
-    return transitionTopk && typeof transitionTopk === 'object' ? transitionTopk : {};
-  }
-  const out = {};
-  for (const [origin, entries] of Object.entries(transitionTopk)) {
-    if (!Array.isArray(entries)) continue;
-    const kept = entries.filter(
-      (e) => routeGeom.byOd.has(`${origin}${OD_KEY_SEP}${e?.[0] || ''}`),
-    );
-    if (kept.length) out[origin] = kept;
-  }
-  return out;
-}
-
 /** Position at normalized progress t ∈ [0, 1] along an arc-length path. */
 function positionAlongPath(path, t) {
   const { coords, cum, total } = path;
@@ -843,16 +453,6 @@ function positionAlongPath(path, t) {
   const a = coords[lo];
   const b = coords[hi];
   return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-}
-
-/**
- * Duration for a route-following segment: polyline length (degrees) scaled
- * with the same RIDE_MS_PER_DEG constant as straight hops, so a street
- * route that detours 2× the crow-flight distance visibly takes ~2× longer.
- */
-function rideRouteDuration(path) {
-  const jitter = 1 + (Math.random() - 0.5) * 2 * RIDE_SEG_VEL_JITTER;
-  return Math.max(RIDE_SEG_MIN_MS, path.total * RIDE_MS_PER_DEG * jitter);
 }
 
 /** Upper bound index for an ascending array: first index where arr[i] > x. */
@@ -878,33 +478,75 @@ function fmtPlayerTime(epochSec) {
   return `${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
 }
 
-// ---------------------------------------------------------------------------
-// Street-traffic overlays (route_edges / route_hotspots from the Python
-// RouteData payload). Volume is mapped through a sqrt scale (so drawn area
-// tracks trip volume) onto a blue -> amber -> red ramp; widths/radii are in
-// pixels so corridors stay legible at any zoom.
-// ---------------------------------------------------------------------------
-
-/** Blue -> amber -> red volume ramp; `v` in [0, 1]. */
-function routeVolumeRgb(v) {
-  const t = Math.max(0, Math.min(1, Number(v) || 0));
-  const lo = [64, 118, 200];   // steel blue — low volume
-  const mid = [245, 196, 66];  // amber — mid volume
-  const hi = [224, 62, 48];    // red — high volume
-  const [a, b, f] = t < 0.5 ? [lo, mid, t / 0.5] : [mid, hi, (t - 0.5) / 0.5];
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * f),
-    Math.round(a[1] + (b[1] - a[1]) * f),
-    Math.round(a[2] + (b[2] - a[2]) * f),
-  ];
+/**
+ * Derive a real-ride origin/destination filter from the current selection.
+ *
+ * When a station, neighborhood polygon, or dendrogram branch is selected, the
+ * real-ride player shows only the *actual observed trips* that start (or, for
+ * row/dendro-dest selections, end) inside the selection. Returns `null` for
+ * ambient mode (no selection) or selections without a usable station set.
+ */
+function realRideFilterForSelection(store) {
+  const kind = store.selection_kind.get();
+  if (!kind) return null;
+  const hl = (store.highlights.get() || []).filter(Boolean).map((n) => String(n).trim());
+  if (kind === 'station') {
+    const focus = String(store.focus.get() || '').trim();
+    return focus ? { origins: new Set([focus]), dests: null } : null;
+  }
+  if (kind === 'street') {
+    // Street selection: no station set to filter trips by; all real rides
+    // keep animating while the street polyline glows.
+    return null;
+  }
+  if (!hl.length) return null;
+  if (kind === 'row_dendro') {
+    // Destination selection: keep real trips that *end* inside the set.
+    return { origins: null, dests: new Set(hl) };
+  }
+  if (kind === 'mat_cell' && hl.length >= 2) {
+    // Matrix-cell click: highlights are [origin, dest] — exact OD pair.
+    return { origins: new Set([hl[0]]), dests: new Set([hl[1]]) };
+  }
+  // col_dendro / cat_value / nbhd_cluster: selected stations are origins.
+  return { origins: new Set(hl), dests: null };
 }
 
-/** Aggregated per-street bike volume as width/colored polylines. */
+/** Stable string signature of a real-ride filter, for change detection. */
+function realFilterSig(f) {
+  if (!f) return '';
+  const o = f.origins ? Array.from(f.origins).sort().join(',') : '*';
+  const d = f.dests ? Array.from(f.dests).sort().join(',') : '*';
+  return `${o}=>${d}`;
+}
+
+/** True when the payload has the full rides wire shape (t/o/d/hours). */
+function isValidRidesPayload(p) {
+  return (
+    Boolean(p) &&
+    Array.isArray(p.t) && p.t.length > 0 &&
+    Array.isArray(p.o) && p.o.length === p.t.length &&
+    Array.isArray(p.d) && p.d.length === p.t.length &&
+    Number(p.hours) > 0
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Street-traffic overlays (route_edges / route_hotspots from the Python
+// RouteData payload). Every segment is drawn red; busier corridors get
+// higher opacity (sqrt-scaled, so drawn intensity tracks trip volume) and a
+// slightly heavier stroke — all widths in pixels and kept thin, so zooming
+// out reads as a fine network instead of merged blobs.
+// ---------------------------------------------------------------------------
+
+const ROUTE_RED_RGB = [211, 47, 47];
+
+/** Aggregated per-street bike volume as red polylines; opacity = volume. */
 function makeRouteTrafficLayer(payload, geoAlpha) {
   const edges = payload && payload.route_edges;
   if (!Array.isArray(edges) || !edges.length) return null;
-  const alpha = Math.round(150 * Math.max(0, Math.min(1, geoAlpha)));
-  if (alpha <= 0) return null;
+  const fade = Math.max(0, Math.min(1, geoAlpha));
+  if (fade <= 0) return null;
   let vmax = 0;
   for (const e of edges) vmax = Math.max(vmax, Number(e.volume) || 0);
   if (vmax <= 0) return null;
@@ -915,20 +557,21 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
     pickable: false,
     widthUnits: 'pixels',
     widthMinPixels: 1,
-    widthMaxPixels: 14,
+    widthMaxPixels: 3.5,
     getPath: (d) => d.path,
-    getWidth: (d) => 1.5 + 11 * Math.sqrt((Number(d.volume) || 0) * invVmax),
+    // Thin strokes: volume reads through opacity, not width, so dense
+    // downtown corridors stay distinguishable when the city is zoomed out.
+    getWidth: (d) => 1 + 2.5 * Math.sqrt((Number(d.volume) || 0) * invVmax),
     getColor: (d) => {
-      const c = routeVolumeRgb(Math.sqrt((Number(d.volume) || 0) * invVmax));
-      return [c[0], c[1], c[2], alpha];
+      const a = Math.round((36 + 195 * Math.sqrt((Number(d.volume) || 0) * invVmax)) * fade);
+      return [ROUTE_RED_RGB[0], ROUTE_RED_RGB[1], ROUTE_RED_RGB[2], a];
     },
   });
 }
 
 /**
  * Resolve the current selection into station-name Sets for the route
- * highlight. Selection kinds map to axes as follows (mirroring
- * realRideFilterForSelection):
+ * highlight. Selection kinds map to axes as follows:
  *   station      -> focus station is an origin
  *   col_dendro / cat_value / nbhd_cluster -> highlights are origins
  *   row_dendro   -> highlights are destinations
@@ -1046,12 +689,12 @@ function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
   ];
 }
 
-/** Busiest-intersection hotspots as volume-scaled dots. */
+/** Busiest-intersection hotspots as volume-scaled red dots. */
 function makeRouteHotspotLayer(payload, geoAlpha) {
   const spots = payload && payload.route_hotspots;
   if (!Array.isArray(spots) || !spots.length) return null;
-  const alpha = Math.round(130 * Math.max(0, Math.min(1, geoAlpha)));
-  if (alpha <= 0) return null;
+  const fade = Math.max(0, Math.min(1, geoAlpha));
+  if (fade <= 0) return null;
   let vmax = 0;
   for (const s of spots) vmax = Math.max(vmax, Number(s.volume) || 0);
   if (vmax <= 0) return null;
@@ -1062,447 +705,14 @@ function makeRouteHotspotLayer(payload, geoAlpha) {
     pickable: false,
     radiusUnits: 'pixels',
     radiusMinPixels: 1.5,
-    radiusMaxPixels: 16,
+    radiusMaxPixels: 14,
     getPosition: (d) => [Number(d.lng), Number(d.lat)],
-    getRadius: (d) => 2 + 11 * Math.sqrt((Number(d.volume) || 0) * invVmax),
+    getRadius: (d) => 2 + 9 * Math.sqrt((Number(d.volume) || 0) * invVmax),
     getFillColor: (d) => {
-      const c = routeVolumeRgb(Math.sqrt((Number(d.volume) || 0) * invVmax));
-      return [c[0], c[1], c[2], alpha];
+      const a = Math.round((40 + 175 * Math.sqrt((Number(d.volume) || 0) * invVmax)) * fade);
+      return [ROUTE_RED_RGB[0], ROUTE_RED_RGB[1], ROUTE_RED_RGB[2], a];
     },
   });
-}
-
-/**
- * Build a "focused mode" sampling context that the rides simulator uses
- * in place of the ambient Markov walk. Five shapes, all returning the
- * same { mode, ... } envelope so `spawnFocusedRide` can dispatch:
- *
- *   - 'station'    a single clicked station; in/out CDFs from
- *                  store.edges (which the link layer is also drawing)
- *   - 'mat_cell'   a single matrix cell click; every ride is the same
- *                  fixed (from -> to) trip
- *   - 'col_dendro' selected origins; rides start at one of them
- *                  (weighted by station_outflow when available, else
- *                  uniform) and visit a destination drawn from that
- *                  origin's top-K kernel
- *   - 'row_dendro' selected destinations; for each destination we
- *                  invert transition_topk to build an incoming CDF
- *                  over origins, then pick a destination (weighted by
- *                  total inflow into the selection) and an origin
- *                  from that destination's incoming CDF
- *   - 'cat_value'  manual category — same as 'col_dendro'
- *   - 'nbhd_cluster' polygon pin — col_dendro + row_dendro combined (mixed
- *                  outgoing/incoming rides from transition_topk); no
- *                  edge_index line layer; highlights-only station styling
- *
- * Returns null when no usable rides can be generated (no positions,
- * empty distributions, ...).
- */
-function buildFocusedRideContext({
-  kind,
-  focus,
-  highlights,
-  edges,
-  transitionTopk,
-  stationOutflow,
-  posLookup,
-}) {
-  const has = (n) => Boolean(n) && Boolean(posLookup[n]);
-
-  if (kind === 'station') {
-    if (!has(focus)) return null;
-    const outPairs = [];
-    const inPairs = [];
-    for (const e of edges || []) {
-      const w = Math.max(0, Number(e?.weight) || 0);
-      if (w <= 0) continue;
-      if (e.direction === 'out' && e.source_name === focus && has(e.target_name)) {
-        outPairs.push([e.target_name, w]);
-      } else if (e.direction === 'in' && e.target_name === focus && has(e.source_name)) {
-        inPairs.push([e.source_name, w]);
-      }
-    }
-    const out = buildWeightedCdf(outPairs, posLookup);
-    const inn = buildWeightedCdf(inPairs, posLookup);
-    if (!out && !inn) return null;
-    return { mode: 'station', focus, out, inn };
-  }
-
-  if (kind === 'mat_cell') {
-    // store.edges has the single 'direct' edge.
-    const e = (edges || []).find((x) => x && x.direction === 'direct');
-    if (!e || !has(e.source_name) || !has(e.target_name)) return null;
-    return { mode: 'mat_cell', from: e.source_name, to: e.target_name };
-  }
-
-  if (kind === 'col_dendro' || kind === 'cat_value') {
-    // Outgoing rides from any station in the selection. Origin weight
-    // = real outflow (when shipped) so busy origins fire proportionally.
-    const sel = (highlights || []).filter(has);
-    if (sel.length === 0) return null;
-    const useOutflow = stationOutflow && Object.keys(stationOutflow).length > 0;
-    const originPairs = sel.map((n) => [n, useOutflow ? (Number(stationOutflow[n]) || 1) : 1]);
-    const origin = buildWeightedCdf(originPairs, posLookup);
-    if (!origin) return null;
-    // Per-origin destination CDF straight from transition_topk (already
-    // top-K with weights). Built once at context-construction so spawn
-    // is a single CDF lookup per ride.
-    const destByOrigin = new Map();
-    for (const o of sel) {
-      const entries = (transitionTopk || {})[o];
-      if (!Array.isArray(entries) || entries.length === 0) continue;
-      const cdf = buildWeightedCdf(
-        entries
-          .filter((row) => row && row[0] !== o) // strip self-loops
-          .map((row) => [String(row[0]), Number(row[1]) || 0]),
-        posLookup,
-      );
-      if (cdf) destByOrigin.set(o, cdf);
-    }
-    if (destByOrigin.size === 0) return null;
-    return { mode: 'col_dendro', origin, destByOrigin };
-  }
-
-  if (kind === 'row_dendro') {
-    // Incoming rides to any station in the selection. transition_topk
-    // is keyed by origin -> top-K destinations; invert it once over the
-    // *selected* destinations to build an incoming CDF per destination.
-    const sel = (highlights || []).filter(has);
-    if (sel.length === 0) return null;
-    const selSet = new Set(sel);
-    const inflowByDest = new Map(); // dest -> array of [origin, weight]
-    for (const d of sel) inflowByDest.set(d, []);
-    for (const [origin, entries] of Object.entries(transitionTopk || {})) {
-      if (!Array.isArray(entries) || entries.length === 0) continue;
-      if (!has(origin)) continue;
-      for (const row of entries) {
-        const dest = String(row?.[0] || '');
-        if (!selSet.has(dest) || dest === origin) continue;
-        const w = Number(row?.[1]) || 0;
-        if (w <= 0) continue;
-        inflowByDest.get(dest).push([origin, w]);
-      }
-    }
-    const originByDest = new Map();
-    const destPairs = [];
-    for (const d of sel) {
-      const cdf = buildWeightedCdf(inflowByDest.get(d) || [], posLookup);
-      if (!cdf) continue;
-      originByDest.set(d, cdf);
-      destPairs.push([d, cdf.total]);
-    }
-    if (destPairs.length === 0) return null;
-    const dest = buildWeightedCdf(destPairs, posLookup);
-    if (!dest) return null;
-    return { mode: 'row_dendro', dest, originByDest };
-  }
-
-  if (kind === 'nbhd_cluster') {
-    // Match dendrogram ride semantics: outgoing trips sampled like col_dendro
-    // (origin in set → dest from transition_topk) and incoming like row_dendro
-    // (dest in set ← origin from inverted top-K). No edge_index arrows; station
-    // dots use highlight-only styling like a multi-select dendrogram branch.
-    const sel = (highlights || []).filter(has);
-    if (sel.length === 0) return null;
-    const memberCount = sel.length;
-    const useOutflow = stationOutflow && Object.keys(stationOutflow).length > 0;
-    const originPairs = sel.map((n) => [n, useOutflow ? (Number(stationOutflow[n]) || 1) : 1]);
-    const origin = buildWeightedCdf(originPairs, posLookup);
-    const destByOrigin = new Map();
-    for (const o of sel) {
-      const entries = (transitionTopk || {})[o];
-      if (!Array.isArray(entries) || entries.length === 0) continue;
-      const cdf = buildWeightedCdf(
-        entries
-          .filter((row) => row && row[0] !== o)
-          .map((row) => [String(row[0]), Number(row[1]) || 0]),
-        posLookup,
-      );
-      if (cdf) destByOrigin.set(o, cdf);
-    }
-    const selSet = new Set(sel);
-    const inflowByDest = new Map();
-    for (const d of sel) inflowByDest.set(d, []);
-    for (const [oorigin, entries] of Object.entries(transitionTopk || {})) {
-      if (!Array.isArray(entries) || entries.length === 0) continue;
-      if (!has(oorigin)) continue;
-      for (const row of entries) {
-        const dest = String(row?.[0] || '');
-        if (!selSet.has(dest) || dest === oorigin) continue;
-        const w = Number(row?.[1]) || 0;
-        if (w <= 0) continue;
-        inflowByDest.get(dest).push([oorigin, w]);
-      }
-    }
-    const originByDest = new Map();
-    const destPairs = [];
-    for (const d of sel) {
-      const cdf = buildWeightedCdf(inflowByDest.get(d) || [], posLookup);
-      if (!cdf) continue;
-      originByDest.set(d, cdf);
-      destPairs.push([d, cdf.total]);
-    }
-    const dest_cdf = buildWeightedCdf(destPairs, posLookup);
-    const colOk = Boolean(origin && destByOrigin.size > 0);
-    const rowOk = Boolean(dest_cdf && originByDest.size > 0);
-    if (!colOk && !rowOk) return null;
-    return {
-      mode: 'nbhd_cluster',
-      memberCount,
-      colOk,
-      rowOk,
-      origin: colOk ? origin : null,
-      destByOrigin: colOk ? destByOrigin : null,
-      dest: rowOk ? dest_cdf : null,
-      originByDest: rowOk ? originByDest : null,
-    };
-  }
-
-  return null;
-}
-
-/**
- * One-shot ride for focused mode. Dispatches on focusCtx.mode (see
- * buildFocusedRideContext). The returned ride is marked
- * `focused: true` so `advanceRides` retires it on segment completion
- * instead of taking another Markov step.
- */
-function spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) {
-  let from = null; let to = null;
-
-  if (focusCtx.mode === 'station') {
-    const { focus, out, inn } = focusCtx;
-    const outTotal = out ? out.total : 0;
-    const inTotal = inn ? inn.total : 0;
-    const total = outTotal + inTotal;
-    if (total <= 0) return null;
-    const goingOut = (Math.random() * total) < outTotal;
-    if (goingOut && out) {
-      from = focus;
-      to = pickFromCdfArr(out.names, out.cum, out.total);
-    } else if (inn) {
-      from = pickFromCdfArr(inn.names, inn.cum, inn.total);
-      to = focus;
-    }
-  } else if (focusCtx.mode === 'mat_cell') {
-    from = focusCtx.from;
-    to = focusCtx.to;
-  } else if (focusCtx.mode === 'col_dendro') {
-    const o = pickFromCdfArr(focusCtx.origin.names, focusCtx.origin.cum, focusCtx.origin.total);
-    if (!o) return null;
-    const cdf = focusCtx.destByOrigin.get(o);
-    if (!cdf) return null;
-    from = o;
-    to = pickFromCdfArr(cdf.names, cdf.cum, cdf.total);
-  } else if (focusCtx.mode === 'row_dendro') {
-    const d = pickFromCdfArr(focusCtx.dest.names, focusCtx.dest.cum, focusCtx.dest.total);
-    if (!d) return null;
-    const cdf = focusCtx.originByDest.get(d);
-    if (!cdf) return null;
-    from = pickFromCdfArr(cdf.names, cdf.cum, cdf.total);
-    to = d;
-  } else if (focusCtx.mode === 'nbhd_cluster') {
-    const { colOk, rowOk, origin, destByOrigin, dest, originByDest } = focusCtx;
-    if (!colOk && !rowOk) return null;
-    if (colOk && !rowOk) {
-      const o = pickFromCdfArr(origin.names, origin.cum, origin.total);
-      if (!o) return null;
-      const cdf = destByOrigin.get(o);
-      if (!cdf) return null;
-      from = o;
-      to = pickFromCdfArr(cdf.names, cdf.cum, cdf.total);
-    } else if (!colOk && rowOk) {
-      const d = pickFromCdfArr(dest.names, dest.cum, dest.total);
-      if (!d) return null;
-      const cdf = originByDest.get(d);
-      if (!cdf) return null;
-      from = pickFromCdfArr(cdf.names, cdf.cum, cdf.total);
-      to = d;
-    } else {
-      let colMass = 0;
-      for (const cdf of destByOrigin.values()) colMass += cdf.total;
-      let rowMass = 0;
-      for (const cdf of originByDest.values()) rowMass += cdf.total;
-      const mass = colMass + rowMass;
-      if (mass <= 0) return null;
-      if (Math.random() * mass < colMass) {
-        const o = pickFromCdfArr(origin.names, origin.cum, origin.total);
-        if (!o) return null;
-        const cdf = destByOrigin.get(o);
-        if (!cdf) return null;
-        from = o;
-        to = pickFromCdfArr(cdf.names, cdf.cum, cdf.total);
-      } else {
-        const d = pickFromCdfArr(dest.names, dest.cum, dest.total);
-        if (!d) return null;
-        const cdf = originByDest.get(d);
-        if (!cdf) return null;
-        from = pickFromCdfArr(cdf.names, cdf.cum, cdf.total);
-        to = d;
-      }
-    }
-  }
-
-  if (!from || !to || !posLookup[from] || !posLookup[to]) return null;
-  const cid = stationCluster?.get(from);
-  const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
-  const path = useRoutes ? routeForOd(routeGeom, from, to) : null;
-  // Routes active but no street path for this pair: drop the ride rather
-  // than fall back to a crow-flight segment (refillRides respawns).
-  if (useRoutes && !path) return null;
-  return {
-    from_name: from,
-    to_name: to,
-    t: t0,
-    // Street polyline for this OD pair when one shipped and the map is in
-    // geographic mode; null falls back to the straight-line endpoint lerp.
-    path,
-    duration: path
-      ? rideRouteDuration(path)
-      : rideSegmentDuration(posLookup[from], posLookup[to]),
-    color: clusterRgbFromId(cid != null ? cid : 0, paletteRgb),
-    position: path
-      ? positionAlongPath(path, t0)
-      : [posLookup[from][0], posLookup[from][1]],
-    focused: true,
-  };
-}
-
-/** Build a fresh ride from scratch, optionally rooted at `seedName`. */
-function spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes) {
-  const start = (seedName && posLookup[seedName]) ? seedName : sampler.pickInitial();
-  if (!start) return null;
-  const next = sampler.sampleNext(start);
-  if (!next || !posLookup[start] || !posLookup[next]) return null;
-  const cid = stationCluster?.get(start);
-  const t0 = RIDE_INITIAL_T_SCATTER ? Math.random() : 0;
-  const path = useRoutes ? routeForOd(routeGeom, start, next) : null;
-  // Routes active but no street path for this hop: drop it (refill resample
-  // a fresh spawn) so no ride ever draws a straight line.
-  if (useRoutes && !path) return null;
-  return {
-    from_name: start,
-    to_name: next,
-    // `t` is the progress along the current segment in [0, 1]. We
-    // scatter the initial value so 1000 rides appear as a steady stream
-    // rather than all departing in lockstep.
-    t: t0,
-    // Street polyline for this OD pair when one shipped and the map is in
-    // geographic mode; null falls back to the straight-line endpoint lerp.
-    path,
-    duration: path
-      ? rideRouteDuration(path)
-      : rideSegmentDuration(posLookup[start], posLookup[next]),
-    color: clusterRgbFromId(cid != null ? cid : 0, paletteRgb),
-    // Live position; recomputed each frame from posLookup (or the street
-    // polyline) so rides morph alongside stations when the Spatial↔UMAP
-    // slider moves.
-    position: path
-      ? positionAlongPath(path, t0)
-      : [posLookup[start][0], posLookup[start][1]],
-  };
-}
-
-/**
- * Advance every ride by `dtMs`. When a ride completes its segment
- * (t >= 1), it takes a markov step: the destination becomes its new
- * "from" station and a fresh next station is sampled from there.
- *
- * Mutates rides in place; positions are recomputed each frame in the
- * *current* posLookup so rides ride along with the spatial morph — via
- * the street polyline (`r.path`) when routes are active, else by linear
- * interpolation between the station endpoints.
- */
-function advanceRides(pool, dtMs, sampler, posLookup, paletteRgb, stationCluster, focusCtx, routeGeom, useRoutes) {
-  for (let i = 0; i < pool.length; i += 1) {
-    const r = pool[i];
-    if (!r) continue;
-    const fromPos = posLookup[r.from_name];
-    let toPos = posLookup[r.to_name];
-    if (!fromPos || !toPos) {
-      // Endpoint went missing (data swap mid-flight) — drop and let
-      // refillRides respawn appropriately for the current mode.
-      pool[i] = null;
-      continue;
-    }
-    r.t += dtMs / Math.max(50, r.duration);
-    if (r.t >= 1) {
-      if (r.focused) {
-        // Focused mode: a one-shot trip to/from the focused station. We
-        // do NOT continue the chain — the dot completes its segment
-        // and disappears. refillRides will spawn a replacement which
-        // again starts or ends at the current focus.
-        pool[i] = null;
-        continue;
-      }
-      while (r.t >= 1) {
-        // Ambient Markov step: arrived at `to_name`; pick next dest.
-        // When routes are active the hop is resampled (teleport jumps
-        // included) until it has a real street polyline — RIDE_MAX_RESAMPLE
-        // misses and the ride is dropped for refill, so a straight-line hop
-        // can never render.
-        const overshoot = r.t - 1;
-        r.from_name = r.to_name;
-        let resamples = 0;
-        for (;;) {
-          const nextName = sampler.sampleNext(r.from_name) || sampler.pickInitial();
-          const ok = nextName
-            && posLookup[nextName]
-            && nextName !== r.from_name
-            && (!useRoutes || routeForOd(routeGeom, r.from_name, nextName));
-          if (ok) {
-            r.to_name = nextName;
-            break;
-          }
-          resamples += 1;
-          if (resamples >= RIDE_MAX_RESAMPLE) break;
-        }
-        if (resamples >= RIDE_MAX_RESAMPLE) {
-          pool[i] = null;
-          break;
-        }
-        const newFrom = posLookup[r.from_name];
-        const newTo = posLookup[r.to_name];
-        // Refresh the street polyline for the new segment (null falls back
-        // to the straight-line hop) and scale the duration accordingly.
-        r.path = useRoutes ? routeForOd(routeGeom, r.from_name, r.to_name) : null;
-        r.duration = r.path
-          ? rideRouteDuration(r.path)
-          : rideSegmentDuration(newFrom, newTo);
-        const cid = stationCluster?.get(r.from_name);
-        r.color = clusterRgbFromId(cid != null ? cid : 0, paletteRgb);
-        r.t = overshoot;
-      }
-    }
-    if (!pool[i]) continue;
-    const cur = pool[i];
-    const fp = posLookup[cur.from_name];
-    const tp = posLookup[cur.to_name];
-    if (!fp || !tp) continue;
-    const tt = Math.max(0, Math.min(1, cur.t));
-    if (cur.path && useRoutes) {
-      const p = positionAlongPath(cur.path, tt);
-      cur.position[0] = p[0];
-      cur.position[1] = p[1];
-    } else {
-      cur.position[0] = fp[0] * (1 - tt) + tp[0] * tt;
-      cur.position[1] = fp[1] * (1 - tt) + tp[1] * tt;
-    }
-  }
-}
-
-/**
- * Top up empty slots in the pool. Used after a flush (e.g. focus
- * change) and during the initial seed.
- */
-function refillRides(pool, sampler, seedName, posLookup, paletteRgb, stationCluster, focusCtx, routeGeom, useRoutes) {
-  for (let i = 0; i < pool.length; i += 1) {
-    if (pool[i]) continue;
-    const fresh = focusCtx
-      ? spawnFocusedRide(focusCtx, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes)
-      : spawnRide(sampler, seedName, posLookup, paletteRgb, stationCluster, routeGeom, useRoutes);
-    if (fresh) pool[i] = fresh;
-  }
 }
 
 function fitViewState(stations) {
@@ -1537,21 +747,19 @@ function render({ model, el }) {
   //   [ Toggles ]  |  [ Station/Spatial sliders ]  |  [ NBHD sliders ]
   //   NBHD on top     Spatial ↔ UMAP on top         Radius on top
   //   Stations below  Size below                    Map below
-  //   Rides below     Rides below                   Opacity below
-  //   Routes below
+  //   Routes below                                       Opacity below
   // Grouping by domain (toggles vs station-related sliders vs nbhd-related
   // sliders) keeps related controls visually adjacent and lets each row
   // share a consistent label width within its column.
   const TOPBAR_ROW_HEIGHT = 20;
   // Buttons are smaller than slider rows — a slider needs vertical room
-  // for its thumb, a button doesn't. Toggle column has 4 stacked
-  // buttons; slider columns hold up to 3 rows (Spatial↔UMAP / Size /
-  // Rides in the station column; Radius / Map / Opacity in the right column).
-  // The topbar is sized to fit 4 toggle rows + gap + padding; the toggle
-  // column distributes its buttons via justify-content: space-between
-  // so they spread evenly across the same height.
+  // for its thumb, a button doesn't. Toggle column has 3 stacked buttons;
+  // the right column's 3 slider rows (Radius / Map / Opacity) set the
+  // height. The toggle column distributes its buttons via
+  // justify-content: space-between so they spread evenly across the same
+  // height.
   const TOGGLE_BUTTON_HEIGHT = 18;
-  const TOPBAR_HEIGHT = 92;
+  const TOPBAR_HEIGHT = 72;
   const topbar = document.createElement('div');
   topbar.style.cssText =
     'flex:0 0 auto;height:' + TOPBAR_HEIGHT + 'px;box-sizing:border-box;' +
@@ -1717,7 +925,6 @@ function render({ model, el }) {
 
   colToggles.appendChild(makeToggle('NBHD', store.show_neighborhoods, 'show_neighborhoods'));
   colToggles.appendChild(makeToggle('Stations', store.show_stations, 'show_stations'));
-  colToggles.appendChild(makeToggle('Rides', store.show_rides, 'show_rides'));
   colToggles.appendChild(makeToggle('Routes', store.show_routes, 'show_routes'));
 
   // Every slider row uses the same label width and the same fixed
@@ -1729,8 +936,8 @@ function render({ model, el }) {
 
   // makeSliderRow: a horizontal label + range row. No value readout —
   // the slider position itself is the affordance for these cosmetic
-  // knobs (Size, Opacity, Rides count) and even Radius is fine without
-  // it since the user can see the polygon size change live.
+  // knobs (Size, Radius, Opacity); the user can see the effect change
+  // live without a numeric readout.
   const makeSliderRow = (label) => {
     const row = document.createElement('div');
     row.style.cssText =
@@ -1811,7 +1018,7 @@ function render({ model, el }) {
   }, { immediate: true });
 
   // Basemap opacity is independent of the neighborhood toggle. Its default of
-  // 0.1 makes dense station/rides views easier to read while retaining street
+  // 0.1 makes dense station/route views easier to read while retaining street
   // and water context beneath them.
   const mapRow = makeSliderRow('Map');
   mapRow.input.min = '0'; mapRow.input.max = '1'; mapRow.input.step = '0.05';
@@ -1836,79 +1043,6 @@ function render({ model, el }) {
   store.show_neighborhoods.subscribe((on) => {
     opacityRow.row.style.opacity = on ? '1' : '0.4';
     opacityRow.input.disabled = !on;
-  }, { immediate: true });
-
-  // ---- Rides count slider ----
-  // Stacked under Spatial↔UMAP / Size in the Station column — the
-  // simulated rides live on the station network, so this groups
-  // naturally with the other station-related knobs. The slider range
-  // is *city-scaled* (`cityRidesRange(numStations)`): NYC tops out at
-  // 20k, Boston at 4k, etc., so the slider feel is consistent across
-  // cities of very different sizes. Drives the ambient pool size and
-  // mirrors to the `n_rides` Python traitlet. Narrow selections (single
-  // station / matrix cell) shrink the live pool to ~10% of this value;
-  // dendro / category selections scale by selection_size /
-  // total_stations.
-  const ridesCountRow = makeSliderRow('Rides');
-  let ridesRange = cityRidesRange(0);
-  // Tracks the previous slider max so we can detect the bootstrap hop from
-  // the placeholder range (numStations === 0 → max === N_RIDES_MIN_CAP) to
-  // the real city cap. Without this, `n_rides` gets clamped to 1000 once and
-  // never moves up when stations load — the thumb sits at ~5% forever.
-  let lastRidesSliderMax = 0;
-  const applyRidesRange = (range) => {
-    const prevMax = lastRidesSliderMax;
-    lastRidesSliderMax = range.max;
-    ridesRange = range;
-    ridesCountRow.input.min = String(range.min);
-    ridesCountRow.input.max = String(range.max);
-    ridesCountRow.input.step = String(range.step);
-    let cur = Number(store.n_rides.get()) | 0;
-    if (
-      prevMax === N_RIDES_MIN_CAP
-      && range.max > N_RIDES_MIN_CAP
-      && cur <= N_RIDES_MIN_CAP
-    ) {
-      cur = range.defaultValue;
-    }
-    const clamped = Math.max(range.min, Math.min(range.max, cur || range.defaultValue));
-    if (clamped !== (Number(store.n_rides.get()) | 0)) {
-      store.n_rides.set(clamped);
-      model.set('n_rides', clamped);
-      model.save_changes();
-    }
-    ridesCountRow.input.value = String(clamped);
-  };
-  applyRidesRange(ridesRange);
-  const refreshRidesCountSlider = () => {
-    const v = Math.max(ridesRange.min, Math.min(ridesRange.max, Number(store.n_rides.get()) | 0));
-    ridesCountRow.input.value = String(v);
-  };
-  ridesCountRow.input.addEventListener('input', () => {
-    const v = Math.max(
-      ridesRange.min,
-      Math.min(ridesRange.max, parseInt(ridesCountRow.input.value, 10) | 0),
-    );
-    store.n_rides.set(v);
-    model.set('n_rides', v);
-    model.save_changes();
-    scheduleRender();
-  });
-  colStation.appendChild(ridesCountRow.row);
-  // Recompute the slider range whenever the station set changes (city
-  // switch, lazy load, etc). Skip when the count hasn't changed so we
-  // don't fight an in-progress drag.
-  let lastStationCountForRides = -1;
-  store.stations.subscribe((stations) => {
-    const n = (stations || []).length;
-    if (n === lastStationCountForRides) return;
-    lastStationCountForRides = n;
-    applyRidesRange(cityRidesRange(n));
-  }, { immediate: true });
-  store.n_rides.subscribe(refreshRidesCountSlider, { immediate: true });
-  store.show_rides.subscribe((on) => {
-    ridesCountRow.row.style.opacity = on ? '1' : '0.4';
-    ridesCountRow.input.disabled = !on;
   }, { immediate: true });
 
   // Map background fades from the basemap-matched grey toward pure white as we
@@ -2333,51 +1467,31 @@ function render({ model, el }) {
     }
   };
 
-  // ---------- Ride simulator state (closure-scoped) -------------------
-  // Pool of markov-chain walkers. Each walker remembers its current
-  // segment (from -> to, t in [0,1]); when t reaches 1 it takes a new
-  // step from the destination's distribution. State lives here in the
-  // closure so it persists across renders without needing to round-trip
-  // through the observable store. Pool length is sized per-city by
-  // `targetRidesPoolSize(stationCount)` and resized in place when the
-  // station set changes (rare — basically only first render).
-  const ridesPool = [];
-  let ridesSampler = makeRideSampler({});
-  let lastSamplerSig = '';
-  let lastFocusForRides = null;
-  let lastRidesFrameTs = 0;
-  let ridesFrame = 0;
-  const resizeRidesPool = (size) => {
-    if (ridesPool.length === size) return false;
-    if (size < ridesPool.length) {
-      ridesPool.length = size;
-    } else {
-      while (ridesPool.length < size) ridesPool.push(null);
-    }
-    return true;
-  };
-  // Cached inputs used by the rides layer. These are refreshed by the
-  // main buildLayers() pass and re-read by the standalone rides rAF, so
-  // the animation loop can produce fresh frames without re-running the
-  // entire interaction-derivation pipeline (which is what was breaking
-  // hover/click responsiveness).
-  let ridesCtx = {
-    posLookup: {},
-    palRgb: [],
-    stationCluster: new Map(),
-    spatialMix: 0,
-    focus: null,
-    focusCtx: null,
-    routeGeom: null,
-    useRoutes: false,
-    available: false,
-  };
+  // Selection-derived {origins, destinations, exact} record driving the
+  // route-highlight overlay (see buildRouteHighlight): a station/dendrogram
+  // click fills one side, a matrix cell fills both with exact=true.
+  let routeHighlight = { origins: null, destinations: null };
+  // Diagnostic tap for browser-side debugging: inspect `window.__bikeMapDbg`
+  // in devtools when the sidecar stream misbehaves.
+  const __dbg = (globalThis.__bikeMapDbg = globalThis.__bikeMapDbg || {
+    // Parquet sidecar streaming progress: {loadedRoutes, totalRoutes, edges,
+    // hotspots, done}. sidecarError holds the first load failure, if any. A
+    // stalled loadedRoutes or a set sidecarError means the sidecar never
+    // fully arrived — the most common cause of "map never lights up".
+    sidecar: null,
+    sidecarError: null,
+    lastStep: null,
+    lastRealLayer: null,
+    lastTick: null,
+    lastBuild: null,
+  });
 
-  // Real-ride playback state (closure-scoped). `simT` is the playhead in
-  // simulated seconds since the payload's t0; `spawnCursor` is the index of
-  // the next not-yet-spawned ride (payload `t` is ascending). Dots in
-  // `pool` age in real milliseconds so they stay visible at month playback
-  // speeds. The tick / spawn / scrub logic lives in the rides-loop section.
+  // ---- Real-ride playback state (closure-scoped) -------------------------
+  // `simT` is the playhead in simulated seconds since the payload's t0;
+  // `spawnCursor` is the index of the next not-yet-spawned ride (payload
+  // `t` is ascending). Dots in `pool` age in real milliseconds so they stay
+  // visible at month playback speeds. The tick / spawn / scrub logic lives
+  // in the rides-loop section below.
   const realPlayer = {
     playing: false,
     simT: 0,
@@ -2392,22 +1506,11 @@ function render({ model, el }) {
   };
   let realRidesFrame = 0;
   let lastRealFilterSig = '';
-  // Selection-derived {origins, destinations, exact} record driving the
-  // route-highlight overlay (see buildRouteHighlight): a station/dendrogram
-  // click fills one side, a matrix cell fills both with exact=true.
-  let routeHighlight = { origins: null, destinations: null };
   // True when *we* auto-started playback because a station/neighborhood
   // selection activated the real-ride filter; cleared if the user toggles
-  // the play button manually, and used to restore ambient (simulated) rides
-  // when the selection is cleared again.
+  // the play button manually, so clearing the selection can stop the
+  // auto-started playback without touching a manual play.
   let realAutoPlayed = false;
-  /** True when the payload has the full rides wire shape (t/o/d/hours). */
-  const isValidRidesPayload = (p) =>
-    Boolean(p) &&
-    Array.isArray(p.t) && p.t.length > 0 &&
-    Array.isArray(p.o) && p.o.length === p.t.length &&
-    Array.isArray(p.d) && p.d.length === p.t.length &&
-    Number(p.hours) > 0;
   let realRidesCtx = {
     active: false,
     payload: null,
@@ -2418,124 +1521,14 @@ function render({ model, el }) {
     // Selection-derived origin/destination station filter (see
     // realRideFilterForSelection); null = ambient, unfiltered playback.
     filter: null,
-    // True while a selection filter is active AND real rides can render —
-    // the simulated swarm is suppressed so selected views show only real
-    // observed trips.
-    suppressSim: false,
   };
 
-  const ensureSampler = (transitionTopk, stationOutflow) => {
-    const tkKeys = transitionTopk ? Object.keys(transitionTopk) : [];
-    const ofKeys = stationOutflow ? Object.keys(stationOutflow) : [];
-    const sig = `${tkKeys.length}:${tkKeys[0] || ''}|${ofKeys.length}:${ofKeys[0] || ''}`;
-    if (sig === lastSamplerSig) return false;
-    ridesSampler = makeRideSampler(transitionTopk || {}, stationOutflow || {});
-    lastSamplerSig = sig;
-    for (let i = 0; i < ridesPool.length; i += 1) ridesPool[i] = null;
-    return true;
-  };
+  // Cache of the most recent non-rides layer stack so the rides rAF can
+  // splice in a fresh rides layer without rebuilding everything else
+  // (which is what was destroying hover/click interactivity at 60fps).
+  let cachedNonRidesLayers = [];
 
-  const flushRidesForSelectionChange = (kind, focusName, focusCtx) => {
-    // Build a stable signature describing "what mode the rides are in
-    // right now". Anything that changes the spawn distribution (kind,
-    // focused station, mat-cell pair, selection set) bumps the sig.
-    let sig = kind || 'ambient';
-    if (focusCtx) {
-      if (focusCtx.mode === 'station') sig += `|${focusCtx.focus || ''}`;
-      else if (focusCtx.mode === 'mat_cell') sig += `|${focusCtx.from}->${focusCtx.to}`;
-      else if (focusCtx.mode === 'col_dendro') {
-        sig += `|out:${focusCtx.origin.names.slice().sort().join(',')}`;
-      } else if (focusCtx.mode === 'row_dendro') {
-        sig += `|in:${focusCtx.dest.names.slice().sort().join(',')}`;
-      } else if (focusCtx.mode === 'nbhd_cluster') {
-        sig += `|nbhd:${focusCtx.memberCount}|c${focusCtx.colOk ? 1 : 0}r${focusCtx.rowOk ? 1 : 0}`;
-      }
-    } else if (focusName) {
-      sig += `|${focusName}`;
-    }
-    if (sig === lastFocusForRides) return false;
-    lastFocusForRides = sig;
-    for (let i = 0; i < ridesPool.length; i += 1) ridesPool[i] = null;
-    return true;
-  };
-
-  /** Build the bike-rides ScatterplotLayer using the cached `ridesCtx`. */
-  const makeRidesLayer = () => {
-    if (!ridesCtx.available) return null;
-    const { posLookup, palRgb, stationCluster, spatialMix, focus, focusCtx, routeGeom, useRoutes } = ridesCtx;
-    const now = performance.now();
-    const dtMs = lastRidesFrameTs > 0
-      ? Math.max(0, Math.min(120, now - lastRidesFrameTs))
-      : 16;
-    lastRidesFrameTs = now;
-    advanceRides(ridesPool, dtMs, ridesSampler, posLookup, palRgb, stationCluster, focusCtx, routeGeom, useRoutes);
-    refillRides(ridesPool, ridesSampler, focus || null, posLookup, palRgb, stationCluster, focusCtx, routeGeom, useRoutes);
-    ridesFrame += 1;
-    const ridesAlpha = Math.round(220 * Math.max(0, 1 - spatialMix));
-    // Dendrogram & manual-category selections paint rides in the
-    // selected group's cluster colors, which can be very light (yellow,
-    // mint, etc.) and hard to pick out against the basemap. Add a thin
-    // dark-grey stroke in those modes so each dot reads clearly.
-    const RIDES_STROKE_MODES = new Set(['col_dendro', 'row_dendro', 'nbhd_cluster']);
-    const stroked = Boolean(focusCtx && RIDES_STROKE_MODES.has(focusCtx.mode));
-    const strokeAlpha = Math.round(180 * Math.max(0, 1 - spatialMix));
-    return new ScatterplotLayer({
-      id: 'bike-rides',
-      data: ridesPool,
-      pickable: false,
-      radiusUnits: 'pixels',
-      radiusMinPixels: 0.8,
-      radiusMaxPixels: 2.2,
-      getRadius: 1.3,
-      getPosition: (d) => (d ? d.position : [0, 0]),
-      getFillColor: (d) => {
-        if (!d) return [0, 0, 0, 0];
-        const c = d.color;
-        return [c[0], c[1], c[2], ridesAlpha];
-      },
-      stroked,
-      lineWidthUnits: 'pixels',
-      lineWidthMinPixels: stroked ? 0.6 : 0,
-      getLineWidth: stroked ? 0.8 : 0,
-      getLineColor: [55, 60, 70, strokeAlpha],
-      // Position changes every frame; bump trigger every frame so deck.gl
-      // re-runs the accessor. Other accessors only invalidate on hops,
-      // focus/sampler swaps, or palette changes.
-      updateTriggers: {
-        getPosition: ridesFrame,
-        getFillColor: [ridesFrame, palRgb, ridesAlpha],
-        getLineColor: [stroked, strokeAlpha],
-        getLineWidth: stroked,
-      },
-    });
-  };
-
-  // ---- Real-ride playback kernel ---------------------------------------
-  // Each dot is one *actual observed trip* streamed through the month's
-  // timeline. The playhead advances in simulated seconds while dots age in
-  // real milliseconds with a duration-proportional, clamped lifetime (see
-  // the REAL_RIDE_LIFE_* constants), so a 15-minute ride stays visible at
-  // month playback speeds instead of flashing by — while still sweeping
-  // noticeably faster than a 45-minute one.
-  // Dots only spawn when the OD pair has a pre-computed street polyline —
-  // same no-crow-flight invariant as the simulated swarm.
-  // Diagnostic tap for browser-side debugging: inspect `window.__bikeMapDbg`
-  // in devtools when rides misbehave (safe to remove once not needed).
-  const __dbg = (globalThis.__bikeMapDbg = globalThis.__bikeMapDbg || {
-    spawn: { attempts: 0, nullFilter: 0, nullPos: 0, nullPath: 0, spawned: 0 },
-    lastStep: null,
-    lastRealLayer: null,
-    lastSimLayer: null,
-    lastTick: null,
-    lastBuild: null,
-    // Parquet sidecar streaming progress: {loadedRoutes, totalRoutes, rides,
-    // edges, done}. sidecarError holds the first load failure, if any. A
-    // stalled loadedRoutes or a set sidecarError means the sidecar never
-    // fully arrived — the most common cause of "no rides / dead play bar".
-    sidecar: null,
-    sidecarError: null,
-  });
-
+  /** One dot = one *actual observed trip*, routed over its street polyline. */
   const spawnRealRide = (idx, ctx) => {
     const p = ctx.payload;
     const from = p.stations[p.o[idx]];
@@ -2544,16 +1537,14 @@ function render({ model, el }) {
     // don't touch the selected stations. Cheap check before the lookups.
     const f = ctx.filter;
     if (f) {
-      if (f.origins && !f.origins.has(from)) { __dbg.spawn.nullFilter += 1; return null; }
-      if (f.dests && !f.dests.has(to)) { __dbg.spawn.nullFilter += 1; return null; }
+      if (f.origins && !f.origins.has(from)) return null;
+      if (f.dests && !f.dests.has(to)) return null;
     }
-    if (!from || !to || !ctx.posLookup[from] || !ctx.posLookup[to]) {
-      __dbg.spawn.nullPos += 1;
-      return null;
-    }
+    if (!from || !to || !ctx.posLookup[from] || !ctx.posLookup[to]) return null;
+    // No-crow-flight invariant: a ride only spawns when its OD pair has a
+    // pre-computed street polyline.
     const path = routeForOd(ctx.routeGeom, from, to);
-    if (!path) { __dbg.spawn.nullPath += 1; return null; }
-    __dbg.spawn.spawned += 1;
+    if (!path) return null;
     const durSec = Math.max(1, Number(p.dur[idx]) || 60);
     // Semi-accurate speed: on-screen traversal time is proportional to the
     // ride's real duration (dur = ended_at - started_at), divided by
@@ -2614,7 +1605,6 @@ function render({ model, el }) {
         prevT: Math.round(prevT),
         nextT: Math.round(nextT),
         cursor: hi,
-        spawnedWindow: hi - (hi - (hi - realPlayer.spawnCursor)),
         pool: realPlayer.pool.length,
         payloadT: p.t.length,
         simPlaying: realPlayer.playing,
@@ -2646,14 +1636,15 @@ function render({ model, el }) {
     }
   };
 
+  /** Build the real-rides ScatterplotLayer using the cached `realRidesCtx`. */
   const makeRealRidesLayer = () => {
     const ctx = realRidesCtx;
     if (!ctx.active) return null;
     const now = performance.now();
     stepRealRides(now);
-    // Age the pool (compacted in place, like ridesPool): drop finished
-    // dots, advance the rest along their street polyline. Dots keep aging
-    // while paused so the scene drains instead of freezing mid-road.
+    // Age the pool (compacted in place): drop finished dots, advance the
+    // rest along their street polyline. Dots keep aging while paused so the
+    // scene drains instead of freezing mid-road.
     const pool = realPlayer.pool;
     let w = 0;
     for (let i = 0; i < pool.length; i += 1) {
@@ -2686,8 +1677,6 @@ function render({ model, el }) {
       radiusMaxPixels: 3.0,
       getRadius: 1.7,
       getPosition: (d) => d.position,
-      // Slightly larger + dark-stroked vs the simulated swarm so real
-      // trips read as "actual observed rides" side by side.
       getFillColor: (d) => [d.color[0], d.color[1], d.color[2], 235],
       stroked: true,
       lineWidthUnits: 'pixels',
@@ -2700,11 +1689,6 @@ function render({ model, el }) {
       },
     });
   };
-
-  // Cache of the most recent non-rides layer stack so the rides rAF can
-  // splice in a fresh rides layer without rebuilding everything else
-  // (which is what was destroying hover/click interactivity at 60fps).
-  let cachedNonRidesLayers = [];
 
   const buildLayers = () => {
     const stations = store.stations.get() || [];
@@ -2814,57 +1798,57 @@ function render({ model, el }) {
 
     const palRgb = resolvePaletteRgb(store);
 
-    // ---- Street-network route overlays (routes_payload from Python) -----
+    // ---- Street-network route overlays (routes_payload) ------------------
     // Street geometry is meaningless once the layout morphs toward UMAP,
-    // so overlays hide and rides drop back to straight lines when the
-    // spatial_mix slider moves off 0.
+    // so overlays hide when the spatial_mix slider moves off 0. The
+    // overlays light up as soon as *either* piece lands: the street-traffic
+    // polylines (edges.parquet) or the OD route tables (routes.parquet,
+    // which drive the selection highlight).
     const routesPayload = store.routes_payload.get() || {};
+    const hasRoutePaths =
+      Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0;
+    const hasRouteEdges =
+      Array.isArray(routesPayload.route_edges) && routesPayload.route_edges.length > 0;
     const routesActive =
       Boolean(store.show_routes.get()) &&
       spatialMix < 0.02 &&
-      Array.isArray(routesPayload.route_paths) &&
-      routesPayload.route_paths.length > 0;
-    const routeGeom = routesActive ? routeGeomFor(routesPayload) : null;
-    const useRoutes = Boolean(routeGeom);
+      (hasRoutePaths || hasRouteEdges);
 
     // ---- Real-ride playback inputs (rides_payload from Python) ----------
     // Street geometry is meaningless in the UMAP morph and real rides must
     // follow real streets, so playback activates only in geographic mode
-    // with routes shipped. The playhead itself lives in `realPlayer` and
+    // with OD routes shipped. The playhead itself lives in `realPlayer` and
     // survives re-renders; only this cached input snapshot is rebuilt.
     // NB: `show_real_rides` is deliberately *not* part of this gate — it
     // is the user's play/pause toggle, and requiring it here made the play
     // button a chicken-and-egg dead end (the context it validated against
     // only existed after the button had already been pressed). The rAF
-    // loops gate rendering on the toggle instead.
+    // loop gates rendering on the toggle instead.
     const ridesP = store.rides_payload.get() || {};
+    const odRouteGeom = hasRoutePaths ? routeGeomFor(routesPayload) : null;
     const realActive =
-      spatialMix < 0.02 && Boolean(routeGeom) && isValidRidesPayload(ridesP);
+      spatialMix < 0.02 && Boolean(odRouteGeom) && isValidRidesPayload(ridesP);
     if (realActive) {
       const stationCluster = new Map();
       for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
       // Selection-derived origin/destination filter: while a station /
       // neighborhood / dendrogram branch is selected, only real trips
-      // touching the selection render, and the simulated swarm is muted
-      // (suppressSim) so selected views show observed rides only.
+      // touching the selection render.
       const selFilter = realRideFilterForSelection(store);
       realRidesCtx = {
         active: true,
         payload: ridesP,
-        routeGeom,
+        routeGeom: odRouteGeom,
         posLookup,
         palRgb,
         stationCluster,
         filter: selFilter,
-        suppressSim: Boolean(selFilter),
       };
       const sig = realFilterSig(selFilter);
       __dbg.lastBuild = {
         t: Math.round(performance.now()),
         realActive: true,
         showReal: Boolean(store.show_real_rides.get()),
-        showRides: Boolean(store.show_rides.get()),
-        suppressSim: Boolean(selFilter),
         pool: realPlayer.pool.length,
         cursor: realPlayer.spawnCursor,
         poolT: ridesP.t.length,
@@ -2880,8 +1864,7 @@ function render({ model, el }) {
         if (selFilter) {
           // Selection mode: real observed trips only. If playback isn't
           // running, start it so the filtered rides are visible without a
-          // second click on the play button (the simulated swarm is muted
-          // via suppressSim while the filter is active).
+          // second click on the play button.
           if (!realPlayer.playing) {
             const endT = (Number(ridesP.hours) | 0) * 3600 - 1;
             if (realPlayer.simT >= endT) {
@@ -2897,8 +1880,8 @@ function render({ model, el }) {
           }
           seedActiveRealRides();
         } else if (realAutoPlayed && wasFiltering) {
-          // Selection cleared: hand the map back to the ambient simulated
-          // swarm unless the user took over playback manually in the meantime.
+          // Selection cleared: stop the auto-started playback (a manual
+          // play sets realAutoPlayed = false and is left alone).
           realAutoPlayed = false;
           realPlayer.playing = false;
           store.show_real_rides.set(false);
@@ -2930,7 +1913,6 @@ function render({ model, el }) {
         palRgb: [],
         stationCluster: null,
         filter: null,
-        suppressSim: false,
       };
     }
 
@@ -3069,10 +2051,10 @@ function render({ model, el }) {
       },
       onClick: (info) => {
         if (!info.object) return;
-        // NBHD click pins the polygon and selects all stations in that cluster
-        // with the same transition_topk ride behavior as dendrogram (mixed
-        // outgoing + incoming), not edge_index arrows or single-station red/blue
-        // hub styling. Click again to unpin.
+        // NBHD click pins the polygon and selects all stations in that
+        // cluster dendrogram-style (mixed outgoing + incoming highlights),
+        // not edge_index arrows or single-station red/blue hub styling.
+        // Click again to unpin.
         const cid = Number(info.object.cluster_id);
         const current = store.pinned_cluster.get();
         const next = current === cid ? null : cid;
@@ -3304,95 +2286,6 @@ function render({ model, el }) {
       },
     });
 
-    // ---- Refresh ride simulator inputs ------------------------------
-    // We do NOT build the rides layer here every time — that would force
-    // every state-change render (sliders, hover, etc.) to also rebuild
-    // 1000 walkers. Instead we cache the inputs the rides rAF needs and
-    // let it produce its own layer. The rAF splices the rides layer
-    // into the deck via setProps, alongside the cached non-rides layers
-    // we save below. This is what restored hover/click interactivity.
-    const showRides = !!store.show_rides.get();
-    const transitionTopk = store.transition_topk.get() || {};
-    const stationOutflow = store.station_outflow.get() || {};
-    // Sidecar mode: street routes are guaranteed to stream in, so an empty
-    // routes_payload is a transient "still loading" state, not the intended
-    // straight-line mode. Hold the simulated swarm back while no route has
-    // landed yet AND the sidecar hasn't settled (finished its routes phase
-    // or errored — then straight-line is the real answer). Once the first
-    // row group arrives the kernel is route-filtered anyway, so rides are
-    // street-bound and the gate releases.
-    const sidecarSettled = Boolean(__dbg.sidecarError) || Boolean(
-      __dbg.sidecar && __dbg.sidecar.loadedRoutes >= __dbg.sidecar.totalRoutes
-    );
-    const sidecarRoutesPending =
-      Boolean(store.parquet_url.get()) &&
-      Boolean(store.show_routes.get()) &&
-      spatialMix < 0.02 &&
-      !sidecarSettled &&
-      !(Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0);
-    // When street routes are active, restrict the ride kernel to OD pairs
-    // that have an estimated street path, so every ambient hop follows the
-    // streets (turns included) instead of falling back to straight lines
-    // for the uncovered long tail. Focused-mode CDFs use the same kernel.
-    const ridesTopk = useRoutes && routeGeom
-      ? filterTopkToRoutes(transitionTopk, routeGeom)
-      : transitionTopk;
-    if (showRides && !sidecarRoutesPending && Object.keys(transitionTopk).length > 0) {
-      const palRgb = resolvePaletteRgb(store);
-      const stationCluster = new Map();
-      for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
-      // Selection drives both the ride-context shape (single-station
-      // in/out, mat cell pair, dendro/cat origin or destination set)
-      // and the pool size — focused views scale to ~10% so the geometry
-      // stays legible.
-      const selectionKind = store.selection_kind.get();
-      const focusCtx = selectionKind
-        ? buildFocusedRideContext({
-          kind: selectionKind,
-          focus,
-          highlights: highlightArr,
-          edges,
-          transitionTopk: ridesTopk,
-          stationOutflow,
-          posLookup,
-        })
-        : null;
-      const isFocused = Boolean(focusCtx);
-      // Pool resize: ambient = slider value. Narrow selections (single
-      // station / matrix cell) shrink to ~10%. Dendro / category
-      // selections scale by selection_size / total_stations so the
-      // per-station ride density stays constant regardless of cluster
-      // size — pick a small cluster, get a small swarm.
-      const nRidesSlider = Number(store.n_rides.get());
-      resizeRidesPool(
-        targetRidesPoolSize(nRidesSlider, selectionKind, focusCtx, stations.length),
-      );
-      ensureSampler(ridesTopk, stationOutflow);
-      // Flush the pool whenever the selection kind/identity changes so
-      // the swarm switches cleanly between modes (no stale rides from
-      // a prior focus continuing under the new one).
-      flushRidesForSelectionChange(selectionKind, focus, focusCtx);
-      ridesCtx = {
-        posLookup,
-        palRgb,
-        stationCluster,
-        spatialMix,
-        focus: focus || null,
-        focusCtx,
-        routeGeom,
-        useRoutes,
-        available: true,
-      };
-    } else {
-      ridesCtx = { ...ridesCtx, available: false };
-      lastRidesFrameTs = 0;
-    }
-    // Idempotent kick: the rides rAF loop only self-restarts from toggle /
-    // play-button / payload subscriptions, so a pass that flips
-    // ridesCtx.available (e.g. the first sidecar route row group landing
-    // and releasing the crow-flight gate above) must start it here too.
-    ensureRidesAnimating();
-
     const basemapOpacity = Math.max(
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0),
@@ -3434,22 +2327,16 @@ function render({ model, el }) {
     ];
     cachedNonRidesLayers = nonRides;
     const extraLayers = [];
-    if (ridesCtx.available && !realRidesCtx.suppressSim) {
-      const ridesLayer = makeRidesLayer();
-      if (ridesLayer) extraLayers.push(ridesLayer);
-    }
     if (realRidesCtx.active) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
     }
     // Start (or keep) the rides animation loop as soon as its conditions
-    // are met. The show_rides / transition_topk / show_real_rides
-    // subscriptions fire from syncFromModel *before* this first buildLayers
-    // pass sets ridesCtx.available / realRidesCtx.active, so without this
-    // call the ride layers render once as static dots and never animate —
-    // forever in embedded-payload mode, and in sidecar mode until/unless
-    // rides.parquet happens to finish loading. (ensureRidesAnimating is a
-    // no-op when a tick is already pending or nothing is enabled.)
+    // are met: the show_real_rides / rides_payload subscriptions fire from
+    // syncFromModel *before* this first buildLayers pass sets
+    // realRidesCtx.active, so without this call the ride layer renders once
+    // as static dots and never animates. (ensureRidesAnimating is a no-op
+    // when a tick is already pending or nothing is enabled.)
     ensureRidesAnimating();
     if (extraLayers.length) {
       // Insert just below the station points so dots overlay cluster
@@ -3471,9 +2358,9 @@ function render({ model, el }) {
     const h = Number(store.height.get() || 800);
     root.style.width = `${w}px`;
     root.style.height = `${h}px`;
-    // Canvas takes whatever's left after the toolbar (and the real-ride
-    // playback bar, when one is showing); clamp to a sane minimum so
-    // very-short widgets still render *something*.
+    // Canvas takes whatever's left after the toolbar (and the playback bar
+    // when a rides_payload ships); clamp to a sane minimum so very-short
+    // widgets still render *something*.
     const canvasH = Math.max(
       120,
       h - TOPBAR_HEIGHT - (playerBarVisible ? PLAYER_BAR_HEIGHT : 0),
@@ -3593,29 +2480,19 @@ function render({ model, el }) {
     store.station_size_mult,
     store.basemap_opacity_mult,
     store.nbhd_opacity_mult,
-    store.transition_topk,
-    store.station_outflow,
     store.routes_payload,
     store.show_routes,
     store.rides_payload,
     store.show_real_rides,
-    store.show_rides,
-    store.n_rides,
     store.selection_kind,
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
 
-  // ---- Rides + real-ride playback animation loop ----------------------
-  // Standalone rAF that only swaps the animated layers in; all other
+  // ---- Real-ride playback animation loop --------------------------------
+  // Standalone rAF that only swaps the animated rides layer in; all other
   // layers come from the cached `cachedNonRidesLayers`. This bypasses
   // computeStateFromInputs / prepareDeckProps / deck.redraw entirely
   // each frame, which is what made hover/click feel jammed when rides
   // were on (the main pipeline was being re-run 60×/sec).
-  //
-  // The loop serves two dot populations: the simulated markov-chain swarm
-  // (show_rides + transition_topk) and the real-ride player
-  // (show_real_rides + rides_payload) — actual observed trips streamed
-  // through the month's timeline. Both splice into the same frame so the
-  // two can run side by side for real-vs-simulated comparison.
   let ridesRaf = 0;
   const updatePlayerUi = () => {
     // Fall back to the store payload: the scrub handler can call this
@@ -3638,23 +2515,13 @@ function render({ model, el }) {
   const ridesTick = () => {
     ridesRaf = 0;
     if (!deck) return;
-    // While a selection filter is active the simulated swarm is muted so
-    // the view shows only the real observed trips (see realRidesCtx).
-    const simOn =
-      store.show_rides.get() && ridesCtx.available && !realRidesCtx.suppressSim;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
-    if (!simOn && !realOn) return;
+    if (!realOn) return;
     const extraLayers = [];
-    if (simOn) {
-      const ridesLayer = makeRidesLayer();
-      if (ridesLayer) extraLayers.push(ridesLayer);
-    }
-    if (realOn) {
-      const realLayer = makeRealRidesLayer();
-      if (realLayer) extraLayers.push(realLayer);
-    }
+    const realLayer = makeRealRidesLayer();
+    if (realLayer) extraLayers.push(realLayer);
     if (extraLayers.length && cachedNonRidesLayers.length) {
-      // Splice animated layers just below the station points (last cached
+      // Splice the animated layer just below the station points (last cached
       // layer) so dots overlay cluster colors but don't shadow station picking.
       const layers = [
         ...cachedNonRidesLayers.slice(0, -1),
@@ -3664,7 +2531,6 @@ function render({ model, el }) {
       deck.setProps({ layers });
       __dbg.lastTick = {
         t: Math.round(performance.now()),
-        simOn,
         realOn,
         extra: extraLayers.map((l) => l.id),
         total: layers.length,
@@ -3673,7 +2539,6 @@ function render({ model, el }) {
     } else {
       __dbg.lastTick = {
         t: Math.round(performance.now()),
-        simOn,
         realOn,
         extra: extraLayers.length,
         cached: cachedNonRidesLayers.length,
@@ -3684,17 +2549,10 @@ function render({ model, el }) {
   };
   const ensureRidesAnimating = () => {
     if (ridesRaf) return;
-    const simOn =
-      store.show_rides.get() &&
-      ridesCtx.available &&
-      !realRidesCtx.suppressSim &&
-      Object.keys(store.transition_topk.get() || {}).length > 0;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
-    if (!simOn && !realOn) return;
+    if (!realOn) return;
     ridesRaf = requestAnimationFrame(ridesTick);
   };
-  store.show_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
-  store.transition_topk.subscribe(() => ensureRidesAnimating(), { immediate: false });
   store.show_real_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
 
   // ---- Real-ride player controls ----------------------------------------
@@ -3750,17 +2608,13 @@ function render({ model, el }) {
     updatePlayerUi();
   });
   // Show the playback bar whenever a usable rides_payload ships (Python:
-  // make_flow_widget(rides=...)); reset the playhead whenever it changes.
-  // Subscribed last because its immediate callback invokes
-  // ensureRidesAnimating / stylePlayerPlayBtn, declared above.
+  // make_flow_widget(rides=...) or the parquet sidecar stream); reset the
+  // playhead whenever it changes. Subscribed last because its immediate
+  // callback invokes ensureRidesAnimating / stylePlayerPlayBtn, declared
+  // above.
   store.rides_payload.subscribe(
     (p) => {
-      const valid =
-        Boolean(p) &&
-        Array.isArray(p.t) && p.t.length > 0 &&
-        Array.isArray(p.o) && p.o.length === p.t.length &&
-        Array.isArray(p.d) && p.d.length === p.t.length &&
-        Number(p.hours) > 0;
+      const valid = isValidRidesPayload(p);
       playerBar.style.display = valid ? '' : 'none';
       playerBarVisible = Boolean(valid);
       realPlayer.playing = false;
@@ -3785,13 +2639,27 @@ function render({ model, el }) {
 
   // ---- Parquet sidecar streaming ----------------------------------------
   // When `parquet_url` is set, the widget streams manifest.json +
-  // routes/rides/edges/hotspots parquet over HTTP range requests (see
-  // parquet_loader.mjs) instead of relying on the embedded JSON payloads.
-  // Decoded row groups land directly in the routes_payload / rides_payload
-  // observables, so every downstream consumer (route geometry, ride sim,
-  // playback bar) works unchanged. Each onUpdate re-renders; because routes
-  // arrive busiest-first, the dominant flow draws within one fetch and the
-  // tail streams in behind it.
+  // routes/edges/hotspots parquet over HTTP (see parquet_loader.mjs)
+  // instead of relying on the embedded JSON payload. Decoded row groups land
+  // directly in the routes_payload observable, so every downstream consumer
+  // works unchanged. Because routes arrive busiest-first, the dominant flow
+  // draws within one fetch and the tail streams in behind it.
+  //
+  // Renders are coalesced: the loader emits a dozen+ updates while the
+  // sidecar streams, and each full buildLayers/deck.setProps pass is the
+  // expensive part of the load — one render per 250ms window (plus a
+  // trailing render after the last emit) keeps the main thread responsive
+  // without starving the progressive "busiest first" reveal.
+  const SIDECAR_RENDER_MS = 250;
+  let sidecarRenderQueued = false;
+  const scheduleSidecarRender = () => {
+    if (sidecarRenderQueued) return;
+    sidecarRenderQueued = true;
+    setTimeout(() => {
+      sidecarRenderQueued = false;
+      scheduleRender();
+    }, SIDECAR_RENDER_MS);
+  };
   let parquetCancel = null;
   const restartParquetSidecar = () => {
     if (parquetCancel) {
@@ -3815,16 +2683,16 @@ function render({ model, el }) {
         __dbg.sidecar = {
           loadedRoutes: s.loadedRoutes,
           totalRoutes: s.totalRoutes,
-          rides: s.rides ? s.rides.t.length : 0,
           edges: s.edges ? s.edges.route_edges.length : 0,
-          done: s.loadedRoutes >= s.totalRoutes && Boolean(s.rides),
+          hotspots: s.hotspots ? s.hotspots.route_hotspots.length : 0,
+          done: s.loadedRoutes >= s.totalRoutes && Boolean(s.edges),
         };
         log(store, 'parquet sidecar update', {
           routes: s.loadedRoutes,
           total: s.totalRoutes,
-          rides: s.rides ? s.rides.t.length : 0,
+          edges: s.edges ? s.edges.route_edges.length : 0,
         });
-        scheduleRender();
+        scheduleSidecarRender();
       },
       onError: (err) => {
         __dbg.sidecarError = String(err);
@@ -3861,23 +2729,11 @@ function render({ model, el }) {
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
     store.show_stations.set(Boolean(model.get('show_stations') ?? true));
-    store.show_rides.set(Boolean(model.get('show_rides') ?? false));
-    const nr = Number(model.get('n_rides'));
-    store.n_rides.set(
-      Number.isFinite(nr)
-        ? Math.max(N_RIDES_MIN, Math.min(N_RIDES_MAX_CAP, nr | 0))
-        : N_RIDES_DEFAULT,
-    );
-    const tk = model.get('transition_topk') || {};
-    store.transition_topk.set(tk && typeof tk === 'object' ? tk : {});
-    const so = model.get('station_outflow') || {};
-    store.station_outflow.set(so && typeof so === 'object' ? so : {});
-    // In sidecar mode the streamed parquet owns these two payloads: the
-    // Python traitlets stay empty, and copying them over would wipe the
-    // streamed routes/rides on *every* model change (e.g. a clustergram
-    // click), killing playback and the route overlays mid-session.
-    const sidecarOwnsPayloads = Boolean(store.parquet_url.get());
-    if (!sidecarOwnsPayloads) {
+    // In sidecar mode the streamed parquet owns routes_payload /
+    // rides_payload: the Python traitlets stay empty, and copying them
+    // over would wipe the streamed routes/rides on *every* model change
+    // (e.g. a clustergram click), killing the overlays mid-session.
+    if (!Boolean(store.parquet_url.get())) {
       const rp = model.get('routes_payload') || {};
       store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
       const rl = model.get('rides_payload') || {};
@@ -3930,10 +2786,6 @@ function render({ model, el }) {
     'alpha_index',
     'show_neighborhoods',
     'show_stations',
-    'show_rides',
-    'n_rides',
-    'transition_topk',
-    'station_outflow',
     'routes_payload',
     'show_routes',
     'rides_payload',
