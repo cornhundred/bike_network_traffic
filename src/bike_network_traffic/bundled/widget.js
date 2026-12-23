@@ -54121,12 +54121,14 @@ var createStore = () => ({
   // station_outflow holds raw per-station outflow counts (also from
   // Python, when raw trips are available) used to weight initial bike
   // placements and rebalancing teleports by true trip volume;
-  // show_rides toggles the layer; current_time is the wall-clock used
-  // by the random walker (it advances every animation frame while
-  // rides are visible).
+  // show_rides toggles the layer — defaults OFF so the real-ride player
+  // (rides_payload) is the primary view; the topbar "Rides" button turns
+  // the simulated comparison swarm back on. current_time is the
+  // wall-clock used by the random walker (it advances every animation
+  // frame while rides are visible).
   transition_topk: Observable({}),
   station_outflow: Observable({}),
-  show_rides: Observable(true),
+  show_rides: Observable(false),
   // Slider-driven count of simultaneously animated rides. Drives the
   // ambient pool size directly via `targetRidesPoolSize`. Range [1, 20000].
   n_rides: Observable(1e4),
@@ -54440,8 +54442,9 @@ var RIDE_SEG_MIN_MS = 250;
 var RIDE_INITIAL_T_SCATTER = true;
 var RIDE_TELEPORT_PROB = 0.05;
 var RIDE_MAX_RESAMPLE = 12;
-var REAL_RIDE_LIFE_MIN_S = 4;
-var REAL_RIDE_LIFE_MAX_S = 10;
+var REAL_RIDE_LIFE_S_PER_HOUR = 16;
+var REAL_RIDE_LIFE_FLOOR_S = 1.5;
+var REAL_RIDE_LIFE_MAX_S = 20;
 var REAL_RIDE_MAX_POOL = 6e3;
 var REAL_RIDE_MAX_DUR_SECS = 7200;
 var REAL_RIDE_SEED_CAP = 1500;
@@ -54596,26 +54599,33 @@ function routeGeomFor(payload) {
   if (!Array.isArray(pathsRaw) || !pathsRaw.length || !byOdRaw || !Object.keys(byOdRaw).length) {
     return null;
   }
-  if (routeGeomCache.has(payload)) return routeGeomCache.get(payload);
-  const paths = pathsRaw.map((coords) => {
+  let geom = routeGeomCache.get(payload);
+  if (geom && geom.builtCount === pathsRaw.length) {
+    return geom.byOd.size ? geom : null;
+  }
+  if (!geom) {
+    geom = { paths: [], byOd: /* @__PURE__ */ new Map(), builtCount: 0 };
+    routeGeomCache.set(payload, geom);
+  }
+  for (let i2 = geom.builtCount; i2 < pathsRaw.length; i2 += 1) {
+    const coords = pathsRaw[i2];
     const cum = [0];
     let total = 0;
-    for (let i2 = 1; i2 < coords.length; i2 += 1) {
-      const dx = coords[i2][0] - coords[i2 - 1][0];
-      const dy = coords[i2][1] - coords[i2 - 1][1];
+    for (let j2 = 1; j2 < coords.length; j2 += 1) {
+      const dx = coords[j2][0] - coords[j2 - 1][0];
+      const dy = coords[j2][1] - coords[j2 - 1][1];
       total += Math.sqrt(dx * dx + dy * dy);
       cum.push(total);
     }
-    return { coords, cum, total: total || 1e-9 };
-  });
-  const byOd = /* @__PURE__ */ new Map();
-  for (const [key, idx] of Object.entries(byOdRaw)) {
-    const p2 = paths[idx];
-    if (p2) byOd.set(key, p2);
+    geom.paths.push({ coords, cum, total: total || 1e-9 });
   }
-  const geom = byOd.size ? { paths, byOd } : null;
-  routeGeomCache.set(payload, geom);
-  return geom;
+  geom.builtCount = pathsRaw.length;
+  geom.byOd = /* @__PURE__ */ new Map();
+  for (const [key, idx] of Object.entries(byOdRaw)) {
+    const p2 = geom.paths[idx];
+    if (p2) geom.byOd.set(key, p2);
+  }
+  return geom.byOd.size ? geom : null;
 }
 function routeForOd(routeGeom, from, to) {
   if (!routeGeom || !from || !to) return null;
@@ -55957,8 +55967,11 @@ function render({ model, el }) {
     __dbg.spawn.spawned += 1;
     const durSec = Math.max(1, Number(p2.dur[idx]) || 60);
     const lifeSec = Math.max(
-      REAL_RIDE_LIFE_MIN_S,
-      Math.min(REAL_RIDE_LIFE_MAX_S, durSec / (3600 * realPlayer.speed))
+      REAL_RIDE_LIFE_FLOOR_S,
+      Math.min(
+        REAL_RIDE_LIFE_MAX_S,
+        REAL_RIDE_LIFE_S_PER_HOUR * (durSec / 3600) / Math.max(0.1, realPlayer.speed)
+      )
     );
     const cid = ctx2.stationCluster ? ctx2.stationCluster.get(from) : null;
     return {
@@ -56554,8 +56567,12 @@ function render({ model, el }) {
     const showRides = !!store.show_rides.get();
     const transitionTopk = store.transition_topk.get() || {};
     const stationOutflow = store.station_outflow.get() || {};
+    const sidecarSettled = Boolean(__dbg.sidecarError) || Boolean(
+      __dbg.sidecar && __dbg.sidecar.loadedRoutes >= __dbg.sidecar.totalRoutes
+    );
+    const sidecarRoutesPending = Boolean(store.parquet_url.get()) && Boolean(store.show_routes.get()) && spatialMix < 0.02 && !sidecarSettled && !(Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0);
     const ridesTopk = useRoutes && routeGeom ? filterTopkToRoutes(transitionTopk, routeGeom) : transitionTopk;
-    if (showRides && Object.keys(transitionTopk).length > 0) {
+    if (showRides && !sidecarRoutesPending && Object.keys(transitionTopk).length > 0) {
       const palRgb2 = resolvePaletteRgb(store);
       const stationCluster = /* @__PURE__ */ new Map();
       for (const s2 of stations) stationCluster.set(s2.name, Number(s2.cluster_id) || 0);
@@ -56591,6 +56608,7 @@ function render({ model, el }) {
       ridesCtx = { ...ridesCtx, available: false };
       lastRidesFrameTs = 0;
     }
+    ensureRidesAnimating();
     const basemapOpacity = Math.max(
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
@@ -56947,7 +56965,7 @@ function render({ model, el }) {
     store.alpha_index.set(Number.isFinite(ai) ? ai | 0 : 4);
     store.show_neighborhoods.set(Boolean(model.get("show_neighborhoods") ?? true));
     store.show_stations.set(Boolean(model.get("show_stations") ?? true));
-    store.show_rides.set(Boolean(model.get("show_rides") ?? true));
+    store.show_rides.set(Boolean(model.get("show_rides") ?? false));
     const nr = Number(model.get("n_rides"));
     store.n_rides.set(
       Number.isFinite(nr) ? Math.max(N_RIDES_MIN, Math.min(N_RIDES_MAX_CAP, nr | 0)) : N_RIDES_DEFAULT

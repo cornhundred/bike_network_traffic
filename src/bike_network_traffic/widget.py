@@ -36,7 +36,10 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # UI toggles surfaced as buttons in the widget control panel.
     show_neighborhoods = traitlets.Bool(True).tag(sync=True)
     show_stations = traitlets.Bool(True).tag(sync=True)
-    show_rides = traitlets.Bool(True).tag(sync=True)
+    # Ambient simulated (markov-chain) ride swarm — off by default so the
+    # real-ride player is the primary view; the topbar "Rides" button turns
+    # the simulated comparison swarm back on.
+    show_rides = traitlets.Bool(False).tag(sync=True)
     # Street-network route overlays: aggregated street traffic polylines,
     # intersection hotspots, and the OD->polyline lookup used by the ride
     # simulator. Populated via ``routes_payload`` /

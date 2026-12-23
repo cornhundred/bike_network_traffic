@@ -81,12 +81,14 @@ const createStore = () => ({
   // station_outflow holds raw per-station outflow counts (also from
   // Python, when raw trips are available) used to weight initial bike
   // placements and rebalancing teleports by true trip volume;
-  // show_rides toggles the layer; current_time is the wall-clock used
-  // by the random walker (it advances every animation frame while
-  // rides are visible).
+  // show_rides toggles the layer — defaults OFF so the real-ride player
+  // (rides_payload) is the primary view; the topbar "Rides" button turns
+  // the simulated comparison swarm back on. current_time is the
+  // wall-clock used by the random walker (it advances every animation
+  // frame while rides are visible).
   transition_topk: Observable({}),
   station_outflow: Observable({}),
-  show_rides: Observable(true),
+  show_rides: Observable(false),
   // Slider-driven count of simultaneously animated rides. Drives the
   // ambient pool size directly via `targetRidesPoolSize`. Range [1, 20000].
   n_rides: Observable(10000),
@@ -515,13 +517,20 @@ const RIDE_TELEPORT_PROB = 0.05;
 // refill) so the swarm can never render a straight-line hop.
 const RIDE_MAX_RESAMPLE = 12;
 // Real-ride playback (rides_payload): dot visibility lifetimes, in real
-// seconds. At month playback speeds a 15-minute ride would sweep its
-// polyline in ~0.25 s, so dots are held on screen for a minimum lifetime
-// regardless of speed. REAL_RIDE_MAX_POOL throttles spawns at high speeds;
-// REAL_RIDE_MAX_DUR_SECS bounds the backward scan used to re-seed in-flight
-// rides on scrub (Python clamps payload durations to <= 2 h).
-const REAL_RIDE_LIFE_MIN_S = 4;
-const REAL_RIDE_LIFE_MAX_S = 10;
+// seconds. Semi-accurate timing: a dot's on-screen traversal time is
+// proportional to its ride's real duration (Python clamps payload
+// durations to [1 min, 2 h]) — REAL_RIDE_LIFE_S_PER_HOUR on-screen seconds
+// per simulated hour, divided by playback speed so pool density stays
+// ~constant across speeds — then clamped so short rides stay legible and
+// 2 h rentals don't dominate the screen. Within the clamp band the
+// on-screen speed (polyline length / lifetime) is therefore proportional
+// to the rider's real average speed. At month playback speeds (1 h/s) a
+// 15-minute ride would sweep in ~0.25 s, hence the floor. REAL_RIDE_MAX_POOL
+// throttles spawns at high speeds; REAL_RIDE_MAX_DUR_SECS bounds the
+// backward scan used to re-seed in-flight rides on scrub.
+const REAL_RIDE_LIFE_S_PER_HOUR = 16;
+const REAL_RIDE_LIFE_FLOOR_S = 1.5;
+const REAL_RIDE_LIFE_MAX_S = 20;
 const REAL_RIDE_MAX_POOL = 6000;
 const REAL_RIDE_MAX_DUR_SECS = 7200;
 const REAL_RIDE_SEED_CAP = 1500;
@@ -742,7 +751,17 @@ const OD_KEY_SEP = '||';
 
 const routeGeomCache = new WeakMap();
 
-/** Build (and memoize per payload object) arc-length tables for all paths. */
+/** Build (and memoize per payload object) arc-length tables for all paths.
+ *
+ * The memo is incremental on purpose: the parquet sidecar loader grows
+ * ``route_paths`` / ``route_by_od`` **in place** as row groups stream in,
+ * so a plain identity cache would go stale — rides would only ever see the
+ * first row group until the payload object is replaced. We therefore track
+ * how many paths were already built and append cumulative tables for the
+ * new ones, rebuilding the (cheap) OD lookup whenever the path count
+ * changes. Embedded payloads are never mutated, so they always hit the
+ * fast path.
+ */
 function routeGeomFor(payload) {
   if (!payload || typeof payload !== 'object') return null;
   const pathsRaw = payload.route_paths;
@@ -750,26 +769,33 @@ function routeGeomFor(payload) {
   if (!Array.isArray(pathsRaw) || !pathsRaw.length || !byOdRaw || !Object.keys(byOdRaw).length) {
     return null;
   }
-  if (routeGeomCache.has(payload)) return routeGeomCache.get(payload);
-  const paths = pathsRaw.map((coords) => {
+  let geom = routeGeomCache.get(payload);
+  if (geom && geom.builtCount === pathsRaw.length) {
+    return geom.byOd.size ? geom : null;
+  }
+  if (!geom) {
+    geom = { paths: [], byOd: new Map(), builtCount: 0 };
+    routeGeomCache.set(payload, geom);
+  }
+  for (let i = geom.builtCount; i < pathsRaw.length; i += 1) {
+    const coords = pathsRaw[i];
     const cum = [0];
     let total = 0;
-    for (let i = 1; i < coords.length; i += 1) {
-      const dx = coords[i][0] - coords[i - 1][0];
-      const dy = coords[i][1] - coords[i - 1][1];
+    for (let j = 1; j < coords.length; j += 1) {
+      const dx = coords[j][0] - coords[j - 1][0];
+      const dy = coords[j][1] - coords[j - 1][1];
       total += Math.sqrt(dx * dx + dy * dy);
       cum.push(total);
     }
-    return { coords, cum, total: total || 1e-9 };
-  });
-  const byOd = new Map();
-  for (const [key, idx] of Object.entries(byOdRaw)) {
-    const p = paths[idx];
-    if (p) byOd.set(key, p);
+    geom.paths.push({ coords, cum, total: total || 1e-9 });
   }
-  const geom = byOd.size ? { paths, byOd } : null;
-  routeGeomCache.set(payload, geom);
-  return geom;
+  geom.builtCount = pathsRaw.length;
+  geom.byOd = new Map();
+  for (const [key, idx] of Object.entries(byOdRaw)) {
+    const p = geom.paths[idx];
+    if (p) geom.byOd.set(key, p);
+  }
+  return geom.byOd.size ? geom : null;
 }
 
 /** Look up the street polyline for an OD pair; null when none shipped. */
@@ -2487,8 +2513,10 @@ function render({ model, el }) {
   // ---- Real-ride playback kernel ---------------------------------------
   // Each dot is one *actual observed trip* streamed through the month's
   // timeline. The playhead advances in simulated seconds while dots age in
-  // real milliseconds (with a minimum on-screen lifetime), so a 15-minute
-  // ride stays visible at month playback speeds instead of flashing by.
+  // real milliseconds with a duration-proportional, clamped lifetime (see
+  // the REAL_RIDE_LIFE_* constants), so a 15-minute ride stays visible at
+  // month playback speeds instead of flashing by — while still sweeping
+  // noticeably faster than a 45-minute one.
   // Dots only spawn when the OD pair has a pre-computed street polyline —
   // same no-crow-flight invariant as the simulated swarm.
   // Diagnostic tap for browser-side debugging: inspect `window.__bikeMapDbg`
@@ -2527,11 +2555,16 @@ function render({ model, el }) {
     if (!path) { __dbg.spawn.nullPath += 1; return null; }
     __dbg.spawn.spawned += 1;
     const durSec = Math.max(1, Number(p.dur[idx]) || 60);
-    // Hold dots on screen for a visible slice of their trip: at 1s/hour a
-    // 15-minute ride would sweep in ~0.25s, so clamp into [4, 10]s.
+    // Semi-accurate speed: on-screen traversal time is proportional to the
+    // ride's real duration (dur = ended_at - started_at), divided by
+    // playback speed, then clamped for legibility. See the REAL_RIDE_LIFE_*
+    // constants above.
     const lifeSec = Math.max(
-      REAL_RIDE_LIFE_MIN_S,
-      Math.min(REAL_RIDE_LIFE_MAX_S, durSec / (3600 * realPlayer.speed)),
+      REAL_RIDE_LIFE_FLOOR_S,
+      Math.min(
+        REAL_RIDE_LIFE_MAX_S,
+        (REAL_RIDE_LIFE_S_PER_HOUR * (durSec / 3600)) / Math.max(0.1, realPlayer.speed),
+      ),
     );
     const cid = ctx.stationCluster ? ctx.stationCluster.get(from) : null;
     return {
@@ -3281,6 +3314,22 @@ function render({ model, el }) {
     const showRides = !!store.show_rides.get();
     const transitionTopk = store.transition_topk.get() || {};
     const stationOutflow = store.station_outflow.get() || {};
+    // Sidecar mode: street routes are guaranteed to stream in, so an empty
+    // routes_payload is a transient "still loading" state, not the intended
+    // straight-line mode. Hold the simulated swarm back while no route has
+    // landed yet AND the sidecar hasn't settled (finished its routes phase
+    // or errored — then straight-line is the real answer). Once the first
+    // row group arrives the kernel is route-filtered anyway, so rides are
+    // street-bound and the gate releases.
+    const sidecarSettled = Boolean(__dbg.sidecarError) || Boolean(
+      __dbg.sidecar && __dbg.sidecar.loadedRoutes >= __dbg.sidecar.totalRoutes
+    );
+    const sidecarRoutesPending =
+      Boolean(store.parquet_url.get()) &&
+      Boolean(store.show_routes.get()) &&
+      spatialMix < 0.02 &&
+      !sidecarSettled &&
+      !(Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0);
     // When street routes are active, restrict the ride kernel to OD pairs
     // that have an estimated street path, so every ambient hop follows the
     // streets (turns included) instead of falling back to straight lines
@@ -3288,7 +3337,7 @@ function render({ model, el }) {
     const ridesTopk = useRoutes && routeGeom
       ? filterTopkToRoutes(transitionTopk, routeGeom)
       : transitionTopk;
-    if (showRides && Object.keys(transitionTopk).length > 0) {
+    if (showRides && !sidecarRoutesPending && Object.keys(transitionTopk).length > 0) {
       const palRgb = resolvePaletteRgb(store);
       const stationCluster = new Map();
       for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
@@ -3338,6 +3387,11 @@ function render({ model, el }) {
       ridesCtx = { ...ridesCtx, available: false };
       lastRidesFrameTs = 0;
     }
+    // Idempotent kick: the rides rAF loop only self-restarts from toggle /
+    // play-button / payload subscriptions, so a pass that flips
+    // ridesCtx.available (e.g. the first sidecar route row group landing
+    // and releasing the crow-flight gate above) must start it here too.
+    ensureRidesAnimating();
 
     const basemapOpacity = Math.max(
       0,
@@ -3807,7 +3861,7 @@ function render({ model, el }) {
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
     store.show_stations.set(Boolean(model.get('show_stations') ?? true));
-    store.show_rides.set(Boolean(model.get('show_rides') ?? true));
+    store.show_rides.set(Boolean(model.get('show_rides') ?? false));
     const nr = Number(model.get('n_rides'));
     store.n_rides.set(
       Number.isFinite(nr)
