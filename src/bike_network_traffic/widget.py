@@ -36,10 +36,12 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # UI toggles surfaced as buttons in the widget control panel.
     show_neighborhoods = traitlets.Bool(True).tag(sync=True)
     show_stations = traitlets.Bool(True).tag(sync=True)
-    # Deprecated / no-op: the *simulated* markov ride swarm (dots drawn from
-    # the transition distribution) was removed from the front-end; real-ride
-    # playback (``rides_payload`` / ``show_real_rides``) is the only ride
-    # layer. Kept so existing widget state and notebooks keep working.
+    # Deprecated / no-op: the widget's animated ride-dot layers (simulated
+    # markov swarm *and* the real-ride month player) were removed — the dots
+    # obscured the street overlays when zoomed out. Real-ride data still
+    # ships via ``rides=True`` / rides.parquet for offline analysis, but the
+    # front-end ignores it. Kept so existing widget state and notebooks keep
+    # working.
     show_rides = traitlets.Bool(False).tag(sync=True)
     # Street-network route overlays: aggregated street traffic polylines,
     # intersection hotspots, and the OD->polyline lookup used by the
@@ -49,26 +51,25 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # the street overlays hidden.
     routes_payload = traitlets.Dict(default_value={}).tag(sync=True)
     show_routes = traitlets.Bool(True).tag(sync=True)
-    # Real-ride playback table: the columnar trip timeline for the widget's
-    # month player (see ``bike_network_traffic.rides``). Every dot is an
-    # *actual observed trip* routed over its pre-computed street polyline;
-    # the playback bar (play/pause, hour scrubber, speed) streams them
-    # across the month's hours. Populated via ``rides=True`` / a dict here,
-    # or streamed from ``rides.parquet`` when ``parquet_url`` is set.
+    # Deprecated / no-op: the widget's real-ride month player (animated dots
+    # along street polylines) was removed — the dots obscured the street
+    # overlays when zoomed out. The payload still ships (rides=True builds it
+    # from the trips table; a dict passes through) for offline analysis, but
+    # the front-end ignores it. See ``bike_network_traffic.rides``.
     rides_payload = traitlets.Dict(default_value={}).tag(sync=True)
-    # Toggles the real-ride dot layer; the play button in the widget's
-    # playback bar flips this (and Python stays the source of truth).
+    # Deprecated / no-op: toggled the real-ride dot layer, which no longer
+    # exists in the front-end.
     show_real_rides = traitlets.Bool(False).tag(sync=True)
     # Optional parquet sidecar streaming. When set, the JS side fetches
-    # ``<parquet_url>/manifest.json`` plus routes/rides/edges/hotspots
-    # parquet over HTTP range requests (see
+    # ``<parquet_url>/manifest.json`` plus routes/edges/hotspots parquet over
+    # HTTP range requests (see
     # ``bike_network_traffic.parquet_export.export_month`` and
     # ``js/parquet_loader.mjs``) instead of relying on the embedded
-    # ``routes_payload`` / ``rides_payload`` JSON — the decode path for
+    # ``routes_payload`` JSON — the decode path for
     # NYC-scale months that would otherwise blow past git's 100 MB per-file
     # limit. Point it at a directory served with CORS + ``Accept-Ranges``
-    # (GitHub Pages qualifies); decoded row groups land in the same
-    # ``routes_payload`` / ``rides_payload`` observables. Empty string keeps
+    # (GitHub Pages qualifies); decoded row groups land in the
+    # ``routes_payload`` observable. Empty string keeps
     # the embedded-payload mode.
     parquet_url = traitlets.Unicode("").tag(sync=True)
     # Basemap raster tiles (deck.gl TileLayer XYZ template). The default is the

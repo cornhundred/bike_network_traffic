@@ -69,11 +69,10 @@ _GRAPH_CACHE_VERSION = 1
 
 # Default routing coverage: OD pairs are kept (busiest-first) until they
 # cover this fraction of observed trip volume. 1.0 routes *every* observed
-# OD pair, which the widget relies on for "never draw a ride as the crow
-# flies" coverage — the top-K ride kernel can reference any observed pair,
-# so a pruned tail leaves visible straight-line hops. Pairs whose endpoints
-# can't snap to the street network are skipped regardless (the widget
-# resamples those hops).
+# OD pair so the widget's selection highlights are complete for any pair.
+# Pairs that can't be routed at all (destination unreachable in the
+# network, endpoint too far from any node to snap) are dropped rather than
+# drawn as straight "as the crow flies" lines.
 _ROUTE_VOLUME_COVERAGE = 1.0
 
 # Rounding for exported polylines: ~0.1 m precision, keeps payloads small.
@@ -148,9 +147,11 @@ class RouteData:
     routes
         One dict per routed OD pair: ``{"origin", "destination",
         "path" (list of [lng, lat] vertices), "trips" (int), "exact"
-        (bool)}``. ``exact=False`` marks pairs whose endpoints were
-        disconnected in the network or couldn't be snapped; those get a
-        straight station-to-station fallback line.
+        (bool)}``. Pairs that can't be routed (unreachable destination,
+        unsnappable endpoint) are dropped outright — never emitted as a
+        straight "as the crow flies" line. ``exact=False`` marks a routed
+        pair whose path crossed at least one edge missing from the graph
+        (that hop drawn between its endpoint nodes).
     edge_flow
         ``{(u, v): volume}`` keyed by *undirected* node-id pairs: the
         estimated bike trips crossing each network segment.
@@ -324,12 +325,13 @@ class RouteData:
         - ``route_paths``: list of unique polylines (``[[lng, lat], ...]``),
           geometrically simplified (duplicate/collinear points removed,
           ~1 m tolerance) so every routed OD pair fits comfortably,
-        - ``route_by_od``: ``{"origin||dest": path_index}`` so the JS ride
-          simulator can animate dots along the estimated street route. By
-          default (``max_routes=None``) *every* routed OD pair ships, so the
-          widget's street-following ride simulation never has to fall back
-          to straight lines; pass an int to cap the busiest-N subset (the
-          widget then hides uncovered OD pairs from the ride kernel),
+        - ``route_by_od``: ``{"origin||dest": path_index}`` so the widget
+          can highlight the estimated street route for a selected OD pair.
+          By default (``max_routes=None``) *every* routed OD pair ships;
+          pairs that can't be routed were already dropped by
+          :func:`estimate_routes`, so a straight "as the crow flies" line
+          is never emitted. Pass an int to cap the busiest-N subset (the
+          widget then highlights only covered OD pairs),
         - ``route_edges``: ``[{"path": [...], "volume": float, "street":
           str}, ...]`` for the aggregated street-traffic layer (top segments
           by volume, clipped at ``max_edge_segments`` /
@@ -715,8 +717,10 @@ def estimate_routes(
     volume_coverage
         Keep OD pairs (sorted by trip count, descending) until they cover
         this fraction of total ride volume. Defaults to 1.0 (route *every*
-        observed pair) so the widget's ride kernel never lacks a street
-        polyline for a sampled hop; lower it to prune the long tail.
+        observed pair) so the widget's selection highlights are complete
+        for any pair; lower it to prune the long tail. Pairs that can't be
+        routed through the network are dropped (never drawn as straight
+        lines) regardless of this setting.
     max_routes
         Hard cap on routed OD pairs.
     progress
@@ -831,6 +835,7 @@ def estimate_routes(
         return path
 
     rd = RouteData()
+    n_unroutable = 0
     origins = sorted(by_origin_node, key=lambda n: str(n))
     chunk_size = 64
     for start in range(0, len(origins), chunk_size):
@@ -856,17 +861,12 @@ def estimate_routes(
                 t = node_ix[od["_dest_node"]]
                 node_path = _reconstruct_path(pred[ci], s, t)
                 if node_path is None or len(node_path) < 2:
-                    # Unroutable pair: straight fallback line, no network paint.
-                    entry = {
-                        "origin": od["origin"],
-                        "destination": od["destination"],
-                        "path": _fallback_path(stations, od["origin"], od["destination"]),
-                        "trips": od["trips"],
-                        "exact": False,
-                        "edges": [],
-                    }
-                    rd.routes.append(entry)
-                    rd.by_od[f"{entry['origin']}{OD_KEY_SEP}{entry['destination']}"] = entry
+                    # Unroutable pair: the destination isn't reachable from
+                    # the origin in the bike network. Drop it — we never draw
+                    # a ride "as the crow flies", so it gets no route and
+                    # stays out of rd.routes / by_od (and therefore out of
+                    # the widget payload and parquet export downstream).
+                    n_unroutable += 1
                     continue
                 polyline, exact = _path_geometry(graph, node_path)
                 # Undirected segment keys crossed by this path, appended as
@@ -923,11 +923,10 @@ def estimate_routes(
         rd.intersection_traffic = pd.DataFrame(columns=["lat", "lng", "volume"])
 
     if progress:
-        n_exact = sum(1 for r in rd.routes if r["exact"])
         print(
-            f"Done: {len(rd.routes)} routes ({n_exact} exact, "
-            f"{len(rd.routes) - n_exact} fallback), "
-            f"{len(rd.edge_flow)} street segments, {len(rd.node_flow)} intersections."
+            f"Done: {len(rd.routes)} routes ({n_unroutable} unroutable pairs "
+            f"dropped), {len(rd.edge_flow)} street segments, "
+            f"{len(rd.node_flow)} intersections."
         )
     return rd
 
@@ -1003,22 +1002,3 @@ def _path_geometry(graph: nx.MultiDiGraph, node_path: list[Any]) -> tuple[list[l
         else:
             path = seg
     return path, exact
-
-
-def _fallback_path(stations: pd.DataFrame, origin: str, destination: str) -> list[list[float]]:
-    """Straight station-to-station line for unroutable OD pairs."""
-    try:
-        row_o = stations[stations["station_name"].astype(str) == origin].iloc[0]
-        row_d = stations[stations["station_name"].astype(str) == destination].iloc[0]
-        return [
-            [
-                round(float(row_o["lng"]), _COORD_NDIGITS),
-                round(float(row_o["lat"]), _COORD_NDIGITS),
-            ],
-            [
-                round(float(row_d["lng"]), _COORD_NDIGITS),
-                round(float(row_d["lat"]), _COORD_NDIGITS),
-            ],
-        ]
-    except (IndexError, KeyError):
-        return []

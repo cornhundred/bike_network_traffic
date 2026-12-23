@@ -8,9 +8,11 @@
 //
 //   <base>/manifest.json   — timeline metadata + file list + sizes
 //   <base>/routes.parquet  — OD polylines, busiest first, row-group aligned
-//   <base>/rides.parquet   — one row group per calendar day (real-ride player)
 //   <base>/edges.parquet   — street-traffic segments (busiest first)
 //   <base>/hotspots.parquet— busy intersections
+//
+// (rides.parquet is still exported for offline analysis, but the widget
+// no longer streams it — the animated ride-dot layers were removed.)
 //
 // Fetch strategy: files at or below WHOLE_FILE_BYTES are downloaded once
 // and decoded from memory — a single round-trip beats N sequential range
@@ -212,13 +214,10 @@ export function routesPayloadFromColumns(cols) {
  *
  * 1. routes row group by row group (busiest first) — the map lights up with
  *    the dominant flow within one fetch;
- * 2. rides (whole file; day-aligned row groups inside, so a future
- *    scrub-ahead can fetch single days the same way) — the real-ride
- *    player's timeline;
- * 3. edges + hotspots — street-traffic overlay, fetched concurrently with
+ * 2. edges + hotspots — street-traffic overlay, fetched concurrently with
  *    the routes so the corridors appear as soon as their file lands.
  *
- * ``state`` is ``{manifest, routes, edges, hotspots, rides, totalRoutes,
+ * ``state`` is ``{manifest, routes, edges, hotspots, totalRoutes,
  * loadedRoutes}``. Returns a cancel function. Never throws: failures go to
  * ``onError`` so a flaky host degrades to "no routes" instead of a dead map.
  */
@@ -230,7 +229,6 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     routes: null,
     edges: null,
     hotspots: null,
-    rides: null,
     totalRoutes: 0,
     loadedRoutes: 0,
   };
@@ -265,26 +263,6 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       state.loadedRoutes = loaded;
       emit();
     }
-  };
-
-  // Real-ride timeline (whole file; columnar already — decode straight into
-  // the wire shape). Day-aligned row groups inside, so a future scrub-ahead
-  // can fetch single days the same way routes stream.
-  const loadRides = async () => {
-    const pf = state.manifest.files["rides.parquet"];
-    if (!pf || !(Number(pf.bytes) > 0) || !(Number(pf.rows) > 0)) return;
-    const { out } = await readParquetRows(`${base}/rides.parquet`, Number(pf.bytes));
-    if (cancelled) return;
-    state.rides = {
-      t0: state.manifest.t0,
-      hours: state.manifest.hours,
-      stations: state.manifest.stations || [],
-      o: out.o,
-      d: out.d,
-      t: out.t,
-      dur: out.dur,
-    };
-    emit();
   };
 
   // Street-traffic segments (whole file; decode straight into the wire shape).
@@ -344,7 +322,6 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       // after the others settle, so one bad file doesn't hide the rest.
       const tasks = [];
       if (files["routes.parquet"]) tasks.push(loadRoutes());
-      if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
       const results = await Promise.allSettled(tasks);

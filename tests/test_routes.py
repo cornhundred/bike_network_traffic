@@ -57,7 +57,8 @@ def test_estimate_routes_paths_and_flow() -> None:
     ab = next(r for r in rd.routes if r["origin"] == "A")
     assert ab["trips"] == 5
     # Path follows the grid corridor A -> B (no OSM `geometry` attrs, so
-    # vertices are node endpoints; exact=False is expected here).
+    # vertices are node endpoints; the edges exist in the graph, so
+    # exact stays True).
     assert ab["path"] == [
         [-71.0, 42.0],
         [-71.0, 42.01],
@@ -73,6 +74,42 @@ def test_estimate_routes_paths_and_flow() -> None:
     assert vol == sorted(vol, reverse=True)
     vol = rd.intersection_traffic["volume"].tolist()
     assert vol == sorted(vol, reverse=True)
+
+
+def test_unroutable_pairs_dropped_not_crow_flights() -> None:
+    """Unreachable destinations are dropped — never a straight-line fallback.
+
+    Station C sits on a disconnected component, so A -> C can never be
+    routed through the network. The pair must be absent from rd.routes /
+    by_od / the widget payload (it used to ship as a straight "as the crow
+    flies" station-to-station line with exact=False).
+    """
+    g = _grid_graph()
+    # Disconnected two-node component far from the grid.
+    iso = [(-80.0, 40.0), (-80.01, 40.0)]
+    g.add_edge(iso[0], iso[1], length=1.0, name="Isolated St")
+    g.add_edge(iso[1], iso[0], length=1.0, name="Isolated St")
+    stations = pd.concat(
+        [
+            _stations(),
+            pd.DataFrame(
+                [{"station_id": 2, "station_name": "C", "lat": 40.0, "lng": -80.0}]
+            ),
+        ],
+        ignore_index=True,
+    )
+    trips = pd.DataFrame(
+        [{"start_station_name": "A", "end_station_name": "C"}] * 3
+        + [{"start_station_name": "A", "end_station_name": "B"}] * 5
+    )
+    rd = estimate_routes(trips, stations, graph=g)
+    # The routable pair survives; the unroutable one is fully dropped.
+    assert f"A{OD_KEY_SEP}B" in rd.by_od
+    assert f"A{OD_KEY_SEP}C" not in rd.by_od
+    assert not any(r["origin"] == "A" and r["destination"] == "C" for r in rd.routes)
+    # ... and never reaches the widget payload as a straight line either.
+    payload = rd.to_widget_payload()
+    assert set(payload["route_by_od"]) == {f"A{OD_KEY_SEP}B"}
 
 
 def test_route_data_top_helpers() -> None:

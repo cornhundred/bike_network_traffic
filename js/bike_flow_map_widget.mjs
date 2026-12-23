@@ -81,22 +81,12 @@ const createStore = () => ({
   // Empty payload = no routes shipped; the street overlays stay hidden.
   routes_payload: Observable({}),
   show_routes: Observable(true),
-  // Real-ride playback (rides_payload from Python's rides.build_rides_payload):
-  //   {t0, hours, stations, o, d, t, dur} — columnar, start-time-sorted,
-  //   `t` in seconds since t0. Every dot is an *actual observed trip* routed
-  //   over its pre-computed street polyline; the playback bar (play/pause,
-  //   hour scrubber, speed) streams them across the month's hours. (The old
-  //   simulated markov swarm — dots drawn from the transition distribution —
-  //   was removed; real rides are the only ride layer.)
-  // Empty payload hides the playback bar; show_real_rides toggles the dots.
-  rides_payload: Observable({}),
-  show_real_rides: Observable(false),
   // Parquet sidecar streaming (parquet_loader.mjs): when non-empty, the
-  // widget fetches manifest.json + routes/rides/edges/hotspots parquet over
-  // HTTP instead of relying on the embedded JSON payloads above. Decoded row
-  // groups land in the routes_payload / rides_payload observables, so the
-  // rest of the widget is unchanged. Set via the Python `parquet_url`
-  // traitlet (or make_flow_widget(parquet_url=...)). Empty = embedded mode.
+  // widget fetches manifest.json + routes/edges/hotspots parquet over HTTP
+  // instead of relying on the embedded JSON payloads above. Decoded row
+  // groups land in the routes_payload observable, so the rest of the widget
+  // is unchanged. Set via the Python `parquet_url` traitlet (or
+  // make_flow_widget(parquet_url=...)). Empty = embedded mode.
   parquet_url: Observable(''),
   // Basemap raster tiles: XYZ URL template + tile size + attribution, synced
   // from the Python `basemap_*` traitlets so the map can use a street map the
@@ -354,184 +344,6 @@ function flowBlendWithAlpha(outW, inW, alpha) {
 const OD_KEY_SEP = '||';
 
 // ---------------------------------------------------------------------------
-// Real-ride playback constants. Dot visibility lifetimes, in real seconds.
-// Semi-accurate timing: a dot's on-screen traversal time is proportional to
-// its ride's real duration (Python clamps payload durations to [1 min, 2 h])
-// — REAL_RIDE_LIFE_S_PER_HOUR on-screen seconds per simulated hour, divided
-// by playback speed so pool density stays ~constant across speeds — then
-// clamped so short rides stay legible and 2 h rentals don't dominate the
-// screen. Within the clamp band the on-screen speed (polyline length /
-// lifetime) is therefore proportional to the rider's real average speed. At
-// month playback speeds (1 h/s) a 15-minute ride would sweep in ~0.25 s,
-// hence the floor. REAL_RIDE_MAX_POOL throttles spawns at high speeds;
-// REAL_RIDE_MAX_DUR_SECS bounds the backward scan used to re-seed in-flight
-// rides on scrub.
-// ---------------------------------------------------------------------------
-const REAL_RIDE_LIFE_S_PER_HOUR = 16;
-const REAL_RIDE_LIFE_FLOOR_S = 1.5;
-const REAL_RIDE_LIFE_MAX_S = 20;
-const REAL_RIDE_MAX_POOL = 6000;
-const REAL_RIDE_MAX_DUR_SECS = 7200;
-const REAL_RIDE_SEED_CAP = 1500;
-
-// ---------------------------------------------------------------------------
-// Street-network route geometry for ride playback (routes_payload from
-// Python's RouteData). Each unique OD polyline is arc-length parameterized
-// once (cumulative distance table) so a ride at progress t is placed with a
-// binary search + one lerp. Rides only ever follow street polylines — an OD
-// pair without one simply doesn't spawn (no crow-flight fallbacks).
-// ---------------------------------------------------------------------------
-
-const routeGeomCache = new WeakMap();
-
-/** Build (and memoize per payload object) arc-length tables for all paths.
- *
- * The memo is incremental on purpose: the parquet sidecar loader grows
- * ``route_paths`` / ``route_by_od`` **in place** as row groups stream in,
- * so a plain identity cache would go stale — rides would only ever see the
- * first row group until the payload object is replaced. We therefore track
- * how many paths were already built and append cumulative tables for the
- * new ones, rebuilding the (cheap) OD lookup whenever the path count
- * changes. Embedded payloads are never mutated, so they always hit the
- * fast path.
- */
-function routeGeomFor(payload) {
-  if (!payload || typeof payload !== 'object') return null;
-  const pathsRaw = payload.route_paths;
-  const byOdRaw = payload.route_by_od;
-  if (!Array.isArray(pathsRaw) || !pathsRaw.length || !byOdRaw || !Object.keys(byOdRaw).length) {
-    return null;
-  }
-  let geom = routeGeomCache.get(payload);
-  if (geom && geom.builtCount === pathsRaw.length) {
-    return geom.byOd.size ? geom : null;
-  }
-  if (!geom) {
-    geom = { paths: [], byOd: new Map(), builtCount: 0 };
-    routeGeomCache.set(payload, geom);
-  }
-  for (let i = geom.builtCount; i < pathsRaw.length; i += 1) {
-    const coords = pathsRaw[i];
-    const cum = [0];
-    let total = 0;
-    for (let j = 1; j < coords.length; j += 1) {
-      const dx = coords[j][0] - coords[j - 1][0];
-      const dy = coords[j][1] - coords[j - 1][1];
-      total += Math.sqrt(dx * dx + dy * dy);
-      cum.push(total);
-    }
-    geom.paths.push({ coords, cum, total: total || 1e-9 });
-  }
-  geom.builtCount = pathsRaw.length;
-  geom.byOd = new Map();
-  for (const [key, idx] of Object.entries(byOdRaw)) {
-    const p = geom.paths[idx];
-    if (p) geom.byOd.set(key, p);
-  }
-  return geom.byOd.size ? geom : null;
-}
-
-/** Look up the street polyline for an OD pair; null when none shipped. */
-function routeForOd(routeGeom, from, to) {
-  if (!routeGeom || !from || !to) return null;
-  return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
-}
-
-/** Position at normalized progress t ∈ [0, 1] along an arc-length path. */
-function positionAlongPath(path, t) {
-  const { coords, cum, total } = path;
-  const target = Math.max(0, Math.min(1, t)) * total;
-  let lo = 0;
-  let hi = cum.length - 1;
-  while (lo < hi - 1) {
-    const mid = (lo + hi) >> 1;
-    if (cum[mid] <= target) lo = mid;
-    else hi = mid;
-  }
-  const segLen = cum[hi] - cum[lo] || 1e-9;
-  const f = (target - cum[lo]) / segLen;
-  const a = coords[lo];
-  const b = coords[hi];
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-}
-
-/** Upper bound index for an ascending array: first index where arr[i] > x. */
-function upperBoundSorted(arr, x) {
-  let lo = 0;
-  let hi = arr.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (arr[mid] <= x) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
-}
-
-/**
- * Wall-clock label for a playback epoch-second. Python builds `t0` from
- * naive vendor timestamps, so formatting as UTC reproduces the original
- * local wall clock ("03-08 14:00").
- */
-function fmtPlayerTime(epochSec) {
-  const d = new Date(epochSec * 1000);
-  const p2 = (x) => String(x).padStart(2, '0');
-  return `${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
-}
-
-/**
- * Derive a real-ride origin/destination filter from the current selection.
- *
- * When a station, neighborhood polygon, or dendrogram branch is selected, the
- * real-ride player shows only the *actual observed trips* that start (or, for
- * row/dendro-dest selections, end) inside the selection. Returns `null` for
- * ambient mode (no selection) or selections without a usable station set.
- */
-function realRideFilterForSelection(store) {
-  const kind = store.selection_kind.get();
-  if (!kind) return null;
-  const hl = (store.highlights.get() || []).filter(Boolean).map((n) => String(n).trim());
-  if (kind === 'station') {
-    const focus = String(store.focus.get() || '').trim();
-    return focus ? { origins: new Set([focus]), dests: null } : null;
-  }
-  if (kind === 'street') {
-    // Street selection: no station set to filter trips by; all real rides
-    // keep animating while the street polyline glows.
-    return null;
-  }
-  if (!hl.length) return null;
-  if (kind === 'row_dendro') {
-    // Destination selection: keep real trips that *end* inside the set.
-    return { origins: null, dests: new Set(hl) };
-  }
-  if (kind === 'mat_cell' && hl.length >= 2) {
-    // Matrix-cell click: highlights are [origin, dest] — exact OD pair.
-    return { origins: new Set([hl[0]]), dests: new Set([hl[1]]) };
-  }
-  // col_dendro / cat_value / nbhd_cluster: selected stations are origins.
-  return { origins: new Set(hl), dests: null };
-}
-
-/** Stable string signature of a real-ride filter, for change detection. */
-function realFilterSig(f) {
-  if (!f) return '';
-  const o = f.origins ? Array.from(f.origins).sort().join(',') : '*';
-  const d = f.dests ? Array.from(f.dests).sort().join(',') : '*';
-  return `${o}=>${d}`;
-}
-
-/** True when the payload has the full rides wire shape (t/o/d/hours). */
-function isValidRidesPayload(p) {
-  return (
-    Boolean(p) &&
-    Array.isArray(p.t) && p.t.length > 0 &&
-    Array.isArray(p.o) && p.o.length === p.t.length &&
-    Array.isArray(p.d) && p.d.length === p.t.length &&
-    Number(p.hours) > 0
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Street-traffic overlays (route_edges / route_hotspots from the Python
 // RouteData payload). Every segment is drawn red; busier corridors get
 // higher opacity (sqrt-scaled, so drawn intensity tracks trip volume) and a
@@ -767,69 +579,6 @@ function render({ model, el }) {
     'background:#f5f6f8;border-bottom:1px solid #d0d3d8;' +
     'font:12px system-ui,sans-serif;color:#333;user-select:none;';
   root.appendChild(topbar);
-
-  // ---- Real-ride playback bar ------------------------------------------
-  // Hidden until a rides_payload ships. Layout: [play/pause] [time label]
-  // [hour scrubber across the month] [speed]. The scrubber steps by hour
-  // ("one hour at a time"); playback defaults to one simulated hour per
-  // real second (a full month in ~12 minutes). Appended before mapHolder
-  // (created below) so DOM order is [topbar, playerBar, mapHolder]; its
-  // height is subtracted from the canvas in prepareDeckProps.
-  const PLAYER_BAR_HEIGHT = 28;
-  let playerBarVisible = false;
-  const playerBar = document.createElement('div');
-  playerBar.style.cssText =
-    'flex:0 0 auto;display:none;align-items:center;gap:8px;box-sizing:border-box;' +
-    'height:' + PLAYER_BAR_HEIGHT + 'px;padding:0 10px;' +
-    'background:#eef0f3;border-bottom:1px solid #d0d3d8;' +
-    'font:11px system-ui,sans-serif;color:#333;user-select:none;';
-  root.appendChild(playerBar);
-
-  const playerPlayBtn = document.createElement('button');
-  playerPlayBtn.type = 'button';
-  playerPlayBtn.textContent = '\u25b6';
-  playerPlayBtn.title = 'Play the month of real rides (1 hour per second)';
-  playerPlayBtn.style.cssText =
-    'width:26px;height:20px;padding:0;border:1px solid #ccc;border-radius:3px;' +
-    'background:#fff;color:#444;font:12px system-ui,sans-serif;line-height:1;' +
-    'cursor:pointer;box-sizing:border-box;flex:0 0 auto;';
-  playerBar.appendChild(playerPlayBtn);
-
-  const playerTimeEl = document.createElement('span');
-  playerTimeEl.style.cssText =
-    'flex:0 0 84px;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap;';
-  playerTimeEl.textContent = '--';
-  playerBar.appendChild(playerTimeEl);
-
-  const playerScrub = document.createElement('input');
-  playerScrub.type = 'range';
-  playerScrub.min = '0';
-  playerScrub.max = '0';
-  playerScrub.value = '0';
-  playerScrub.step = '1';
-  playerScrub.disabled = true;
-  playerScrub.title = 'Scrub through the month, one hour at a time';
-  playerScrub.style.cssText = 'flex:1 1 auto;min-width:60px;cursor:pointer;margin:0;';
-  playerBar.appendChild(playerScrub);
-
-  const playerSpeedSel = document.createElement('select');
-  playerSpeedSel.title = 'Playback speed (1x = one simulated hour per real second)';
-  playerSpeedSel.style.cssText =
-    'flex:0 0 auto;font:11px system-ui,sans-serif;border:1px solid #ccc;' +
-    'border-radius:3px;background:#fff;color:#444;cursor:pointer;height:20px;';
-  for (const [label, mult] of [
-    ['0.5\u00d7', 0.5],
-    ['1\u00d7', 1],
-    ['2\u00d7', 2],
-    ['4\u00d7', 4],
-  ]) {
-    const opt = document.createElement('option');
-    opt.value = String(mult);
-    opt.textContent = label;
-    playerSpeedSel.appendChild(opt);
-  }
-  playerSpeedSel.value = '1';
-  playerBar.appendChild(playerSpeedSel);
 
   // makeColumn: a vertical stack section. `flex` is the CSS flex value so we
   // can keep the toggle column compact (`0 0 auto`) and let the slider
@@ -1480,215 +1229,7 @@ function render({ model, el }) {
     // fully arrived — the most common cause of "map never lights up".
     sidecar: null,
     sidecarError: null,
-    lastStep: null,
-    lastRealLayer: null,
-    lastTick: null,
-    lastBuild: null,
   });
-
-  // ---- Real-ride playback state (closure-scoped) -------------------------
-  // `simT` is the playhead in simulated seconds since the payload's t0;
-  // `spawnCursor` is the index of the next not-yet-spawned ride (payload
-  // `t` is ascending). Dots in `pool` age in real milliseconds so they stay
-  // visible at month playback speeds. The tick / spawn / scrub logic lives
-  // in the rides-loop section below.
-  const realPlayer = {
-    playing: false,
-    simT: 0,
-    speed: 1,
-    lastFrameTs: 0,
-    spawnCursor: 0,
-    pool: [],
-    // Set when the playhead moves (scrub / selection filter) before
-    // `realRidesCtx` is active yet; the next buildLayers pass seeds the
-    // in-flight rides once the context exists.
-    pendingSeed: false,
-  };
-  let realRidesFrame = 0;
-  let lastRealFilterSig = '';
-  // True when *we* auto-started playback because a station/neighborhood
-  // selection activated the real-ride filter; cleared if the user toggles
-  // the play button manually, so clearing the selection can stop the
-  // auto-started playback without touching a manual play.
-  let realAutoPlayed = false;
-  let realRidesCtx = {
-    active: false,
-    payload: null,
-    routeGeom: null,
-    posLookup: {},
-    palRgb: [],
-    stationCluster: null,
-    // Selection-derived origin/destination station filter (see
-    // realRideFilterForSelection); null = ambient, unfiltered playback.
-    filter: null,
-  };
-
-  // Cache of the most recent non-rides layer stack so the rides rAF can
-  // splice in a fresh rides layer without rebuilding everything else
-  // (which is what was destroying hover/click interactivity at 60fps).
-  let cachedNonRidesLayers = [];
-
-  /** One dot = one *actual observed trip*, routed over its street polyline. */
-  const spawnRealRide = (idx, ctx) => {
-    const p = ctx.payload;
-    const from = p.stations[p.o[idx]];
-    const to = p.stations[p.d[idx]];
-    // Selection filter (see realRideFilterForSelection): drop trips that
-    // don't touch the selected stations. Cheap check before the lookups.
-    const f = ctx.filter;
-    if (f) {
-      if (f.origins && !f.origins.has(from)) return null;
-      if (f.dests && !f.dests.has(to)) return null;
-    }
-    if (!from || !to || !ctx.posLookup[from] || !ctx.posLookup[to]) return null;
-    // No-crow-flight invariant: a ride only spawns when its OD pair has a
-    // pre-computed street polyline.
-    const path = routeForOd(ctx.routeGeom, from, to);
-    if (!path) return null;
-    const durSec = Math.max(1, Number(p.dur[idx]) || 60);
-    // Semi-accurate speed: on-screen traversal time is proportional to the
-    // ride's real duration (dur = ended_at - started_at), divided by
-    // playback speed, then clamped for legibility. See the REAL_RIDE_LIFE_*
-    // constants above.
-    const lifeSec = Math.max(
-      REAL_RIDE_LIFE_FLOOR_S,
-      Math.min(
-        REAL_RIDE_LIFE_MAX_S,
-        (REAL_RIDE_LIFE_S_PER_HOUR * (durSec / 3600)) / Math.max(0.1, realPlayer.speed),
-      ),
-    );
-    const cid = ctx.stationCluster ? ctx.stationCluster.get(from) : null;
-    return {
-      path,
-      bornMs: performance.now(),
-      lifeMs: lifeSec * 1000,
-      color: clusterRgbFromId(cid != null ? cid : 0, ctx.palRgb),
-      position: positionAlongPath(path, 0),
-    };
-  };
-
-  const clearRealRidePool = () => {
-    realPlayer.pool.length = 0;
-  };
-
-  // Advance the playhead and spawn the rides that started in the window
-  // just passed. Called from the animation tick (and from buildLayers'
-  // first-pass layer construction); the lastFrameTs guard makes a second
-  // call within the same frame a no-op (dt ~= 0).
-  const stepRealRides = (nowMs) => {
-    const ctx = realRidesCtx;
-    if (!ctx.active) return;
-    const p = ctx.payload;
-    const endT = (Number(p.hours) | 0) * 3600 - 1;
-    if (realPlayer.lastFrameTs > 0 && realPlayer.playing) {
-      const dtMs = Math.max(0, Math.min(120, nowMs - realPlayer.lastFrameTs));
-      const prevT = realPlayer.simT;
-      let nextT = prevT + (dtMs / 1000) * 3600 * realPlayer.speed;
-      if (nextT >= endT) {
-        nextT = endT;
-        realPlayer.playing = false;
-        stylePlayerPlayBtn();
-      }
-      realPlayer.simT = nextT;
-      // Spawn from the persistent cursor so rides starting at exactly the
-      // previous playhead (e.g. t=0 on the first frame) are not skipped.
-      const hi = Math.max(realPlayer.spawnCursor, upperBoundSorted(p.t, nextT));
-      for (let i = realPlayer.spawnCursor; i < hi; i += 1) {
-        if (realPlayer.pool.length >= REAL_RIDE_MAX_POOL) break;
-        const dot = spawnRealRide(i, ctx);
-        if (dot) realPlayer.pool.push(dot);
-      }
-      realPlayer.spawnCursor = hi;
-      updatePlayerUi();
-      __dbg.lastStep = {
-        dtMs: Math.round(nowMs - realPlayer.lastFrameTs),
-        prevT: Math.round(prevT),
-        nextT: Math.round(nextT),
-        cursor: hi,
-        pool: realPlayer.pool.length,
-        payloadT: p.t.length,
-        simPlaying: realPlayer.playing,
-      };
-    }
-    realPlayer.lastFrameTs = nowMs;
-  };
-
-  // Re-seed the rides in flight at the current playhead (used on scrub so
-  // an hour doesn't render empty). Walks back over the payload's durations,
-  // which Python clamps to <= 2 h, and caps the seed count.
-  const seedActiveRealRides = () => {
-    const ctx = realRidesCtx;
-    if (!ctx.active) return;
-    const p = ctx.payload;
-    const hi = upperBoundSorted(p.t, realPlayer.simT);
-    let seeded = 0;
-    for (let i = hi - 1; i >= 0 && seeded < REAL_RIDE_SEED_CAP; i -= 1) {
-      if (p.t[i] < realPlayer.simT - REAL_RIDE_MAX_DUR_SECS) break;
-      const dur = Math.max(1, Number(p.dur[i]) || 60);
-      if (realPlayer.simT >= p.t[i] + dur) continue;
-      const dot = spawnRealRide(i, ctx);
-      if (!dot) continue;
-      // Backdate the birth so the dot appears mid-path, where the trip
-      // actually is at this playhead.
-      dot.bornMs = performance.now() - ((realPlayer.simT - p.t[i]) / dur) * dot.lifeMs;
-      realPlayer.pool.push(dot);
-      seeded += 1;
-    }
-  };
-
-  /** Build the real-rides ScatterplotLayer using the cached `realRidesCtx`. */
-  const makeRealRidesLayer = () => {
-    const ctx = realRidesCtx;
-    if (!ctx.active) return null;
-    const now = performance.now();
-    stepRealRides(now);
-    // Age the pool (compacted in place): drop finished dots, advance the
-    // rest along their street polyline. Dots keep aging while paused so the
-    // scene drains instead of freezing mid-road.
-    const pool = realPlayer.pool;
-    let w = 0;
-    for (let i = 0; i < pool.length; i += 1) {
-      const dot = pool[i];
-      const u = (now - dot.bornMs) / dot.lifeMs;
-      if (u >= 1) continue;
-      const pos = positionAlongPath(dot.path, u);
-      dot.position[0] = pos[0];
-      dot.position[1] = pos[1];
-      pool[w] = dot;
-      w += 1;
-    }
-    pool.length = w;
-    realRidesFrame += 1;
-    if (!pool.length) {
-      __dbg.lastRealLayer = { t: Math.round(now), pool: 0, note: 'empty' };
-      return null;
-    }
-    __dbg.lastRealLayer = {
-      t: Math.round(now),
-      pool: pool.length,
-      firstPos: pool[0] ? pool[0].position.map((v) => Math.round(v * 1e4) / 1e4) : null,
-    };
-    return new ScatterplotLayer({
-      id: 'real-rides',
-      data: pool,
-      pickable: false,
-      radiusUnits: 'pixels',
-      radiusMinPixels: 1.0,
-      radiusMaxPixels: 3.0,
-      getRadius: 1.7,
-      getPosition: (d) => d.position,
-      getFillColor: (d) => [d.color[0], d.color[1], d.color[2], 235],
-      stroked: true,
-      lineWidthUnits: 'pixels',
-      lineWidthMinPixels: 0.6,
-      getLineWidth: 0.9,
-      getLineColor: [30, 34, 42, 190],
-      updateTriggers: {
-        getPosition: realRidesFrame,
-        getFillColor: realRidesFrame,
-      },
-    });
-  };
 
   const buildLayers = () => {
     const stations = store.stations.get() || [];
@@ -1813,108 +1354,6 @@ function render({ model, el }) {
       Boolean(store.show_routes.get()) &&
       spatialMix < 0.02 &&
       (hasRoutePaths || hasRouteEdges);
-
-    // ---- Real-ride playback inputs (rides_payload from Python) ----------
-    // Street geometry is meaningless in the UMAP morph and real rides must
-    // follow real streets, so playback activates only in geographic mode
-    // with OD routes shipped. The playhead itself lives in `realPlayer` and
-    // survives re-renders; only this cached input snapshot is rebuilt.
-    // NB: `show_real_rides` is deliberately *not* part of this gate — it
-    // is the user's play/pause toggle, and requiring it here made the play
-    // button a chicken-and-egg dead end (the context it validated against
-    // only existed after the button had already been pressed). The rAF
-    // loop gates rendering on the toggle instead.
-    const ridesP = store.rides_payload.get() || {};
-    const odRouteGeom = hasRoutePaths ? routeGeomFor(routesPayload) : null;
-    const realActive =
-      spatialMix < 0.02 && Boolean(odRouteGeom) && isValidRidesPayload(ridesP);
-    if (realActive) {
-      const stationCluster = new Map();
-      for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
-      // Selection-derived origin/destination filter: while a station /
-      // neighborhood / dendrogram branch is selected, only real trips
-      // touching the selection render.
-      const selFilter = realRideFilterForSelection(store);
-      realRidesCtx = {
-        active: true,
-        payload: ridesP,
-        routeGeom: odRouteGeom,
-        posLookup,
-        palRgb,
-        stationCluster,
-        filter: selFilter,
-      };
-      const sig = realFilterSig(selFilter);
-      __dbg.lastBuild = {
-        t: Math.round(performance.now()),
-        realActive: true,
-        showReal: Boolean(store.show_real_rides.get()),
-        pool: realPlayer.pool.length,
-        cursor: realPlayer.spawnCursor,
-        poolT: ridesP.t.length,
-        simT: Math.round(realPlayer.simT),
-        playing: realPlayer.playing,
-      };
-      if (sig !== lastRealFilterSig) {
-        const wasFiltering = Boolean(lastRealFilterSig);
-        lastRealFilterSig = sig;
-        // Filter changed: dots in flight may belong to the old selection.
-        clearRealRidePool();
-        realPlayer.spawnCursor = upperBoundSorted(ridesP.t, realPlayer.simT);
-        if (selFilter) {
-          // Selection mode: real observed trips only. If playback isn't
-          // running, start it so the filtered rides are visible without a
-          // second click on the play button.
-          if (!realPlayer.playing) {
-            const endT = (Number(ridesP.hours) | 0) * 3600 - 1;
-            if (realPlayer.simT >= endT) {
-              realPlayer.simT = 0;
-              realPlayer.spawnCursor = 0;
-            }
-            realPlayer.playing = true;
-            realPlayer.lastFrameTs = 0;
-            realAutoPlayed = true;
-            store.show_real_rides.set(true);
-            model.set('show_real_rides', true);
-            model.save_changes();
-          }
-          seedActiveRealRides();
-        } else if (realAutoPlayed && wasFiltering) {
-          // Selection cleared: stop the auto-started playback (a manual
-          // play sets realAutoPlayed = false and is left alone).
-          realAutoPlayed = false;
-          realPlayer.playing = false;
-          store.show_real_rides.set(false);
-          model.set('show_real_rides', false);
-          model.save_changes();
-        } else if (realPlayer.playing || realPlayer.simT > 0) {
-          seedActiveRealRides();
-        }
-        stylePlayerPlayBtn();
-      }
-      if (realPlayer.pendingSeed) {
-        // A scrub happened before this context existed (player bar shows as
-        // soon as the payload lands); seed the in-flight window now.
-        realPlayer.pendingSeed = false;
-        clearRealRidePool();
-        realPlayer.spawnCursor = upperBoundSorted(ridesP.t, realPlayer.simT);
-        seedActiveRealRides();
-      }
-      // The play button can flip show_real_rides between renders; make
-      // sure the animation loop picks the new state up on this pass.
-      ensureRidesAnimating();
-    } else {
-      lastRealFilterSig = '';
-      realRidesCtx = {
-        active: false,
-        payload: null,
-        routeGeom: null,
-        posLookup: {},
-        palRgb: [],
-        stationCluster: null,
-        filter: null,
-      };
-    }
 
     // ---- Alpha-shape neighborhood polygons (rendered below stations) ----
     // We only morph vertices when spatial_mix > 0 to keep the common case fast.
@@ -2310,9 +1749,7 @@ function render({ model, el }) {
       ? makeRouteHighlightLayer(routesPayload, 1 - spatialMix, routeHighlight)
       : null;
 
-    // Non-rides layers in render order. We cache this so the rides rAF
-    // can append a fresh rides layer without redoing the work above.
-    const nonRides = [
+    return [
       basemapLayer(
         basemapAlpha,
         String(store.basemap_url.get() || ''),
@@ -2325,29 +1762,6 @@ function render({ model, el }) {
       lines,
       points,
     ];
-    cachedNonRidesLayers = nonRides;
-    const extraLayers = [];
-    if (realRidesCtx.active) {
-      const realLayer = makeRealRidesLayer();
-      if (realLayer) extraLayers.push(realLayer);
-    }
-    // Start (or keep) the rides animation loop as soon as its conditions
-    // are met: the show_real_rides / rides_payload subscriptions fire from
-    // syncFromModel *before* this first buildLayers pass sets
-    // realRidesCtx.active, so without this call the ride layer renders once
-    // as static dots and never animates. (ensureRidesAnimating is a no-op
-    // when a tick is already pending or nothing is enabled.)
-    ensureRidesAnimating();
-    if (extraLayers.length) {
-      // Insert just below the station points so dots overlay cluster
-      // colors but don't shadow station picking.
-      return [
-        ...nonRides.slice(0, -1),
-        ...extraLayers,
-        nonRides[nonRides.length - 1],
-      ];
-    }
-    return nonRides;
   };
 
   let pendingProps = null;
@@ -2358,13 +1772,9 @@ function render({ model, el }) {
     const h = Number(store.height.get() || 800);
     root.style.width = `${w}px`;
     root.style.height = `${h}px`;
-    // Canvas takes whatever's left after the toolbar (and the playback bar
-    // when a rides_payload ships); clamp to a sane minimum so very-short
-    // widgets still render *something*.
-    const canvasH = Math.max(
-      120,
-      h - TOPBAR_HEIGHT - (playerBarVisible ? PLAYER_BAR_HEIGHT : 0),
-    );
+    // Canvas takes whatever's left after the toolbar; clamp to a sane
+    // minimum so very-short widgets still render *something*.
+    const canvasH = Math.max(120, h - TOPBAR_HEIGHT);
     mapHolder.style.width = `${w}px`;
     mapHolder.style.height = `${canvasH}px`;
 
@@ -2482,161 +1892,8 @@ function render({ model, el }) {
     store.nbhd_opacity_mult,
     store.routes_payload,
     store.show_routes,
-    store.rides_payload,
-    store.show_real_rides,
     store.selection_kind,
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
-
-  // ---- Real-ride playback animation loop --------------------------------
-  // Standalone rAF that only swaps the animated rides layer in; all other
-  // layers come from the cached `cachedNonRidesLayers`. This bypasses
-  // computeStateFromInputs / prepareDeckProps / deck.redraw entirely
-  // each frame, which is what made hover/click feel jammed when rides
-  // were on (the main pipeline was being re-run 60×/sec).
-  let ridesRaf = 0;
-  const updatePlayerUi = () => {
-    // Fall back to the store payload: the scrub handler can call this
-    // before a render pass has populated realRidesCtx.
-    const p = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p)) return;
-    const hour = Math.max(
-      0,
-      Math.min((Number(p.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600)),
-    );
-    if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
-    playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + hour * 3600);
-  };
-  const stylePlayerPlayBtn = () => {
-    playerPlayBtn.textContent = realPlayer.playing ? '\u23f8' : '\u25b6';
-    playerPlayBtn.style.background = realPlayer.playing ? '#1f77b4' : '#fff';
-    playerPlayBtn.style.color = realPlayer.playing ? '#fff' : '#444';
-    playerPlayBtn.style.borderColor = realPlayer.playing ? '#1f77b4' : '#ccc';
-  };
-  const ridesTick = () => {
-    ridesRaf = 0;
-    if (!deck) return;
-    const realOn = store.show_real_rides.get() && realRidesCtx.active;
-    if (!realOn) return;
-    const extraLayers = [];
-    const realLayer = makeRealRidesLayer();
-    if (realLayer) extraLayers.push(realLayer);
-    if (extraLayers.length && cachedNonRidesLayers.length) {
-      // Splice the animated layer just below the station points (last cached
-      // layer) so dots overlay cluster colors but don't shadow station picking.
-      const layers = [
-        ...cachedNonRidesLayers.slice(0, -1),
-        ...extraLayers,
-        cachedNonRidesLayers[cachedNonRidesLayers.length - 1],
-      ];
-      deck.setProps({ layers });
-      __dbg.lastTick = {
-        t: Math.round(performance.now()),
-        realOn,
-        extra: extraLayers.map((l) => l.id),
-        total: layers.length,
-        cached: cachedNonRidesLayers.length,
-      };
-    } else {
-      __dbg.lastTick = {
-        t: Math.round(performance.now()),
-        realOn,
-        extra: extraLayers.length,
-        cached: cachedNonRidesLayers.length,
-        note: 'no setProps',
-      };
-    }
-    ridesRaf = requestAnimationFrame(ridesTick);
-  };
-  const ensureRidesAnimating = () => {
-    if (ridesRaf) return;
-    const realOn = store.show_real_rides.get() && realRidesCtx.active;
-    if (!realOn) return;
-    ridesRaf = requestAnimationFrame(ridesTick);
-  };
-  store.show_real_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
-
-  // ---- Real-ride player controls ----------------------------------------
-  // The playhead advances in simulated seconds while dots age in real ms,
-  // so the month plays back at "1 hour per second" by default (~12 min).
-  playerPlayBtn.addEventListener('click', () => {
-    // Validate from the store payload (not the render-cached ctx): the
-    // player bar appears as soon as the payload lands, which can be before
-    // (or between) buildLayers passes.
-    const p = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p)) return;
-    // Manual toggle: the user owns playback from here on, so clearing a
-    // selection must not auto-stop their playback afterwards.
-    realAutoPlayed = false;
-    realPlayer.playing = !realPlayer.playing;
-    if (realPlayer.playing) {
-      // Past the end of the month, restart from the beginning.
-      const endT = (Number(p.hours) | 0) * 3600 - 1;
-      if (realPlayer.simT >= endT) {
-        realPlayer.simT = 0;
-        realPlayer.spawnCursor = 0;
-        clearRealRidePool();
-      }
-      realPlayer.lastFrameTs = 0;
-      // The dot layer follows the play button; keep the traitlet in sync
-      // so Python remains the source of truth.
-      store.show_real_rides.set(true);
-      model.set('show_real_rides', true);
-      model.save_changes();
-      ensureRidesAnimating();
-    }
-    stylePlayerPlayBtn();
-  });
-  playerSpeedSel.addEventListener('change', () => {
-    realPlayer.speed = Math.max(0.1, parseFloat(playerSpeedSel.value) || 1);
-  });
-  playerScrub.addEventListener('input', () => {
-    const p = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p)) return;
-    realPlayer.simT = (Number(playerScrub.value) | 0) * 3600;
-    realPlayer.lastFrameTs = 0;
-    // Dots from the old window are stale; re-seed the rides in flight at
-    // the new playhead so the hour doesn't render empty.
-    clearRealRidePool();
-    realPlayer.spawnCursor = upperBoundSorted(p.t, realPlayer.simT);
-    if (realRidesCtx.active) {
-      seedActiveRealRides();
-    } else {
-      // Context not built yet (first render pass pending): seed on the
-      // next buildLayers instead of dropping the scrub.
-      realPlayer.pendingSeed = true;
-    }
-    updatePlayerUi();
-  });
-  // Show the playback bar whenever a usable rides_payload ships (Python:
-  // make_flow_widget(rides=...) or the parquet sidecar stream); reset the
-  // playhead whenever it changes. Subscribed last because its immediate
-  // callback invokes ensureRidesAnimating / stylePlayerPlayBtn, declared
-  // above.
-  store.rides_payload.subscribe(
-    (p) => {
-      const valid = isValidRidesPayload(p);
-      playerBar.style.display = valid ? '' : 'none';
-      playerBarVisible = Boolean(valid);
-      realPlayer.playing = false;
-      realPlayer.lastFrameTs = 0;
-      realPlayer.simT = 0;
-      realPlayer.spawnCursor = 0;
-      clearRealRidePool();
-      if (valid) {
-        playerScrub.max = String(Math.max(0, (Number(p.hours) | 0) - 1));
-        playerScrub.value = '0';
-        playerScrub.disabled = false;
-        playerTimeEl.textContent = fmtPlayerTime(Number(p.t0) || 0);
-      } else {
-        playerScrub.disabled = true;
-        playerTimeEl.textContent = '--';
-      }
-      stylePlayerPlayBtn();
-      ensureRidesAnimating();
-    },
-    { immediate: true },
-  );
-
   // ---- Parquet sidecar streaming ----------------------------------------
   // When `parquet_url` is set, the widget streams manifest.json +
   // routes/edges/hotspots parquet over HTTP (see parquet_loader.mjs)
@@ -2671,7 +1928,6 @@ function render({ model, el }) {
     parquetCancel = loadParquetSidecar(url, {
       onUpdate: (s) => {
         if (s.routes) store.routes_payload.set(s.routes);
-        if (s.rides) store.rides_payload.set(s.rides);
         if (s.edges || s.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
@@ -2729,18 +1985,16 @@ function render({ model, el }) {
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
     store.show_stations.set(Boolean(model.get('show_stations') ?? true));
-    // In sidecar mode the streamed parquet owns routes_payload /
-    // rides_payload: the Python traitlets stay empty, and copying them
-    // over would wipe the streamed routes/rides on *every* model change
+    // In sidecar mode the streamed parquet owns routes_payload: the Python
+    // traitlet stays empty, and copying it over would wipe the streamed
+    // routes on *every* model change (e.g. a clustergram click), killing
+    // the route overlays mid-session.
     // (e.g. a clustergram click), killing the overlays mid-session.
     if (!Boolean(store.parquet_url.get())) {
       const rp = model.get('routes_payload') || {};
       store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
-      const rl = model.get('rides_payload') || {};
-      store.rides_payload.set(rl && typeof rl === 'object' ? rl : {});
     }
     store.show_routes.set(Boolean(model.get('show_routes') ?? true));
-    store.show_real_rides.set(Boolean(model.get('show_real_rides') ?? false));
     const pqUrl = String(model.get('parquet_url') || '');
     if (pqUrl !== store.parquet_url.get()) {
       store.parquet_url.set(pqUrl);
@@ -2788,8 +2042,6 @@ function render({ model, el }) {
     'show_stations',
     'routes_payload',
     'show_routes',
-    'rides_payload',
-    'show_real_rides',
     'parquet_url',
     'basemap_url',
     'basemap_tile_size',
@@ -2805,7 +2057,6 @@ function render({ model, el }) {
   return () => {
     clearTimeout(hoverTimer);
     if (raf) cancelAnimationFrame(raf);
-    if (ridesRaf) cancelAnimationFrame(ridesRaf);
     if (parquetCancel) parquetCancel();
     if (deck) deck.finalize();
   };
