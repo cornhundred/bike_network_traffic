@@ -18,6 +18,7 @@ from bike_network_traffic.parquet_export import (  # noqa: E402
     overlay_tables,
     rides_table,
     routes_table,
+    streets_table,
 )
 from bike_network_traffic.rides import build_rides_payload  # noqa: E402
 from bike_network_traffic.routes import RouteData, estimate_routes  # noqa: E402
@@ -198,3 +199,76 @@ def test_export_month_without_rides(tmp_path) -> None:
     assert manifest["n_routes"] == _n_routable(rd)
     rp = pq.ParquetFile(out / "rides.parquet")
     assert rp.metadata.num_rows == 0
+
+
+def test_streets_table_and_export(tmp_path) -> None:
+    rd = _route_data()
+    tbl = streets_table(rd)
+    assert tbl is not None
+    assert tbl.schema.names == ["street", "station", "share"]
+    # Rows are sorted busiest street first; each street forms one contiguous
+    # run (the export relies on this to write one row group per street).
+    streets = tbl.column("street").to_pylist()
+    seen: set[str] = set()
+    prev = None
+    for s in streets:
+        if s != prev:
+            assert s not in seen, "street rows not contiguous"
+            seen.add(s)
+            prev = s
+    n_streets = len(set(streets))
+    out = tmp_path / "data"
+    manifest = export_month(
+        rd,
+        build_rides_payload(_trips(), _stations()),
+        "testcity",
+        2026,
+        3,
+        out,
+        compression="snappy",
+    )
+    assert (out / "streets.parquet").exists()
+    assert "streets.parquet" in manifest["files"]
+    assert manifest["files"]["streets.parquet"]["rows"] == tbl.num_rows
+    st = pq.ParquetFile(out / "streets.parquet")
+    assert st.metadata.num_rows == tbl.num_rows
+    assert st.metadata.num_row_groups == n_streets
+    long = tbl.to_pandas()
+    # Shares are fractions of each station's routed outbound trips: zero
+    # pairs are dropped, every cell lies in (0, 1], and column sums average
+    # the named streets per trip (>= 1 on the fully-named grid) — not 1.0.
+    assert (long["share"] > 0).all()
+    assert (long["share"] <= 1).all()
+    sums = long.groupby("station")["share"].sum()
+    assert (sums >= 1.0).all()
+    # Round-trip: pivoting the sparse sidecar and filling zeros reproduces
+    # the in-memory matrix exactly.
+    mat = rd.street_station_matrix()
+    wide = long.pivot(index="street", columns="station", values="share").fillna(0.0)
+    pd.testing.assert_frame_equal(
+        wide.reindex(index=mat.index, columns=mat.columns).fillna(0.0), mat
+    )
+
+
+def test_write_group_aligned_unsorted_runs(tmp_path) -> None:
+    # Regression: np.unique(..., return_index=True) reports first occurrences
+    # in *sorted-value* order. For contiguous-but-unsorted runs (the streets
+    # table is ordered busiest-first, not alphabetically) that scrambles the
+    # slices and duplicates rows on write — Boston's first export came out
+    # with 443M rows instead of 1.2M. Boundaries must come from value
+    # changes, and the round-trip must preserve rows, order, and grouping.
+    from bike_network_traffic.parquet_export import _write_group_aligned
+
+    tbl = pyarrow.table(
+        {
+            "street": ["zulu", "zulu", "alpha", "alpha", "mike"],
+            "v": [1, 2, 3, 4, 5],
+        }
+    )
+    path = tmp_path / "g.parquet"
+    _write_group_aligned(tbl, path, "snappy", "street")
+    back = pq.read_table(path)
+    assert back.num_rows == 5
+    assert back.column("street").to_pylist() == ["zulu", "zulu", "alpha", "alpha", "mike"]
+    assert back.column("v").to_pylist() == [1, 2, 3, 4, 5]
+    assert pq.ParquetFile(path).metadata.num_row_groups == 3

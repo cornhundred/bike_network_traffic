@@ -58,9 +58,7 @@ def _synthetic_dataset() -> tuple[Any, Any, Any]:
     import pandas as pd
 
     g = nx.MultiDiGraph()
-    nodes = {
-        (i, j): (-71.0 + 0.01 * j, 42.0 + 0.01 * i) for i in range(4) for j in range(4)
-    }
+    nodes = {(i, j): (-71.0 + 0.01 * j, 42.0 + 0.01 * i) for i in range(4) for j in range(4)}
     for (i, j), n in nodes.items():
         for di, dj in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
             if (i + di, j + dj) in nodes:
@@ -102,11 +100,7 @@ def _demo_matrix(stations: pd.DataFrame, trips: pd.DataFrame) -> Any:
     convention ``make_flow_widget`` expects (normally computed upstream by
     ``get_bike_data``; here derived directly so the synthetic path works).
     """
-    counts = (
-        trips.groupby(["start_station_name", "end_station_name"])
-        .size()
-        .unstack(fill_value=0)
-    )
+    counts = trips.groupby(["start_station_name", "end_station_name"]).size().unstack(fill_value=0)
     arr = counts.reindex(index=stations["station_name"], columns=stations["station_name"]).fillna(0)
     return (arr / arr.sum(axis=0).replace(0, 1)).astype(float)
 
@@ -114,16 +108,21 @@ def _demo_matrix(stations: pd.DataFrame, trips: pd.DataFrame) -> Any:
 def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> Path:
     """Write ``demo_widget.html`` into ``out`` streaming the sidecar dir.
 
-    Tiny page (map + clustergram, a few hundred KB): the widget's
-    ``parquet_url`` traitlet points the JS side at ``<sidecar_base>/manifest.json``
-    + parquet row groups over HTTP range requests instead of embedding the
-    routes/rides payloads as JSON. For real (non-synthetic) cities the
-    station table + transition matrix come from cached trip data
-    (``get_bike_data``); only routes/rides/edges/hotspots are streamed.
+    Tiny page (map + station clustergram + station x outbound-street
+    clustergram, a few hundred KB): the widget's ``parquet_url`` traitlet
+    points the JS side at ``<sidecar_base>/manifest.json`` + parquet row
+    groups over HTTP range requests instead of embedding the routes/rides
+    payloads as JSON. For real (non-synthetic) cities the station table +
+    transition matrix come from cached trip data (``get_bike_data``); only
+    routes/rides/edges/hotspots are streamed.
     """
     from bike_network_traffic import get_bike_data, make_station_clustergram
     from bike_network_traffic.embed import save_minimal_html
-    from bike_network_traffic.viz import link_flow_to_clustergram, make_flow_widget
+    from bike_network_traffic.viz import (
+        link_flow_to_clustergram,
+        make_flow_widget,
+        make_stacked_clustergram,
+    )
 
     if synthetic:
         trips, stations, _ = _synthetic_dataset()
@@ -138,7 +137,13 @@ def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> P
         )
         trips, stations, tp = ds.trips, ds.stations, ds.transition_prob
 
-    _, cgm, cluster_map = make_station_clustergram(tp, n_clusters=100)
+    # One Clustergram holding both matrices, switched with a client-side
+    # dropdown: station-to-station (default) and station-by-street (when
+    # the sidecar dir has a streets.parquet). Entity specs on each matrix
+    # let the map tell a street click from a station click.
+    od_mat, _, cluster_map = make_station_clustergram(tp, n_clusters=100)
+    streets_mat = _streets_matrix(out)
+    cgm = make_stacked_clustergram(od_mat, streets_mat)
     flow = make_flow_widget(
         stations,
         tp,
@@ -149,16 +154,21 @@ def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> P
     )
     link_flow_to_clustergram(flow, cgm)
 
-    from ipywidgets import Layout
+    from ipywidgets import HBox, Layout
 
     flow.layout = Layout(width="560px", height="700px")
     cgm.layout = Layout(width="720px", height="700px")
+    # Embed as one HBox view (map left, clustergram right). Passing both
+    # widgets as separate top-level views makes ipywidgets stack them in
+    # block-level divs (map above clustergram); the linked hover/click
+    # interactions only line up when the two panes sit side by side.
+    box = HBox([flow, cgm], layout=Layout(flex_flow="row nowrap"))
     demo = out / "demo_widget.html"
     # drop_defaults=False is load-bearing: anywidget stores the widget JS in
     # the synced `_esm` trait with the JS text as the trait's *default* value,
     # so ipywidgets' default drop_defaults=True serializes the state without
     # it — the page then loads the AMD loader but no widget JS (blank map).
-    save_minimal_html(flow, cgm, path=demo, drop_defaults=False)
+    save_minimal_html(box, path=demo, drop_defaults=False)
 
     # Prepend a comment explaining how to serve the page (file:// breaks
     # the fetch + tile origins, so the page must be served over http).
@@ -171,6 +181,45 @@ def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> P
         encoding="utf-8",
     )
     return demo
+
+
+def _streets_matrix(out: Path) -> Any | None:
+    """Clustered station x outbound-street share ``Matrix``, or None.
+
+    Pivots ``streets.parquet`` (long form, ``street``/``station``/``share``)
+    into the rows=streets, cols=stations matrix and clusters it, so the
+    column dendrogram groups stations (origins) by the streets their trips
+    ride and the row dendrogram groups streets by the stations they serve.
+    Returns ``None`` when the sidecar has no streets (nothing to show).
+    """
+    streets_path = out / "streets.parquet"
+    if not streets_path.exists():
+        return None
+    import celldega as dega
+    import pandas as pd
+
+    try:
+        long = pd.read_parquet(streets_path)
+    except Exception:  # pragma: no cover - corrupt/partial sidecar
+        return None
+    if long.empty:
+        return None
+    mat_df = long.pivot(index="street", columns="station", values="share").fillna(0.0)
+    order = long.groupby("street")["share"].sum().sort_values(ascending=False).index
+    mat_df = mat_df.reindex([s for s in order if s in mat_df.index])
+
+    mat = dega.clust.Matrix(
+        mat_df,
+        # Entity specs so the frontend (and linked widgets) know the row axis
+        # holds streets and the column axis stations — the map widget uses
+        # the synced `row_entity` trait / click payload to pick the street
+        # highlight branch instead of station flow semantics.
+        row_entity=("street", "name"),
+        col_entity=("station", "name"),
+    )
+    mat.cluster(force=True)
+    mat.make_viz()
+    return mat
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -213,9 +262,7 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.time()
 
-    have_sidecars = (args.out / "manifest.json").exists() and (
-        args.out / "routes.parquet"
-    ).exists()
+    have_sidecars = (args.out / "manifest.json").exists() and (args.out / "routes.parquet").exists()
     if have_sidecars and not args.force_rerun:
         print(f"[skip] sidecars already exist in {args.out} (--force-rerun to redo)")
         manifest = json.loads((args.out / "manifest.json").read_text(encoding="utf-8"))

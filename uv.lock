@@ -357,11 +357,15 @@ dev = [
     { name = "anndata" },
     { name = "build" },
     { name = "numpy" },
+    { name = "pyarrow" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "scanpy" },
     { name = "scipy" },
     { name = "twine" },
+]
+export = [
+    { name = "pyarrow" },
 ]
 notebooks = [
     { name = "anndata" },
@@ -381,7 +385,7 @@ requires-dist = [
     { name = "anndata", marker = "extra == 'notebooks'", specifier = ">=0.10" },
     { name = "anywidget", specifier = ">=0.9.0" },
     { name = "build", marker = "extra == 'dev'" },
-    { name = "celldega", specifier = "==0.25.0a1" },
+    { name = "celldega", specifier = "==0.30.0" },
     { name = "ipywidgets", specifier = ">=8.0.0" },
     { name = "jupyterlab", specifier = ">=4.0" },
     { name = "networkx", marker = "extra == 'routes'", specifier = ">=3.0" },
@@ -389,6 +393,8 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'notebooks'", specifier = ">=1.26" },
     { name = "osmnx", marker = "extra == 'routes'", specifier = ">=2.0" },
     { name = "pandas", specifier = ">=2.0" },
+    { name = "pyarrow", marker = "extra == 'dev'", specifier = ">=15" },
+    { name = "pyarrow", marker = "extra == 'export'", specifier = ">=15" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scanpy", marker = "extra == 'dev'", specifier = ">=1.10" },
@@ -399,7 +405,7 @@ requires-dist = [
     { name = "traitlets", specifier = ">=5.0" },
     { name = "twine", marker = "extra == 'dev'" },
 ]
-provides-extras = ["notebooks", "routes", "dev"]
+provides-extras = ["notebooks", "routes", "export", "dev"]
 
 [[package]]
 name = "bleach"
@@ -448,11 +454,12 @@ wheels = [
 
 [[package]]
 name = "celldega"
-version = "0.25.0a1"
+version = "0.30.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anndata" },
     { name = "anywidget" },
+    { name = "fsspec", extra = ["http"] },
     { name = "geopandas" },
     { name = "imagecodecs" },
     { name = "ipywidgets" },
@@ -476,9 +483,9 @@ dependencies = [
     { name = "zarr", version = "3.1.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "zarr", version = "3.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/fc/f7c602cae724f38f3e561a3118d78cf73d17e9f0dad2ab1ab13e53e692cf/celldega-0.25.0a1.tar.gz", hash = "sha256:5d29eec8c8407c1c2dd34b863a985648ee18b89cbd07f8d4f7c0c3d1e28c3f9d", size = 3496612, upload-time = "2026-08-28T19:20:51.059Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b0/f6/fc0b3f91bc15b083eb9db91d6ce3a86236df5cf3a692c8905b03fd6d7667/celldega-0.30.0.tar.gz", hash = "sha256:71eaccd653c36996e9b4d30d3269b1bc3c1e1243fff650cac80cb06b728efe73", size = 4366115, upload-time = "2026-12-15T21:11:16.046Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/11/59/b7378c47bf6f83ff1384f8599929474aa29d85d7b09d220963f487f713e8/celldega-0.25.0a1-py3-none-any.whl", hash = "sha256:ff09a2305314a1d9473fa9752735ddb602836778c03bedfc3e73f1b2fe4bd2b1", size = 3526739, upload-time = "2026-08-28T19:20:54.906Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/1d/6b405f22806b5baa148f0c594a344f479df0b34d5942b32beaea285217f1/celldega-0.30.0-py3-none-any.whl", hash = "sha256:d301444f977768884764e34e36799ee51538158028092d79b76dd5ecd656de96", size = 4355897, upload-time = "2026-12-15T21:11:14.487Z" },
 ]
 
 [[package]]

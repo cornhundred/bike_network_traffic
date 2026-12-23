@@ -259,6 +259,10 @@ def make_station_clustergram(
         meta_col=meta_col,
         row_attr=["station_cluster"],
         col_attr=["station_cluster"],
+        # Entity specs so the frontend (and linked widgets) know both axes
+        # hold stations, not the default gene/cell-cluster pair.
+        row_entity=("station", "name"),
+        col_entity=("station", "name"),
     )
     mat.cluster(force=True)
 
@@ -271,6 +275,32 @@ def make_station_clustergram(
 
     cgm = dega.viz.Clustergram(matrix=mat)
     return mat, cgm, cluster_map
+
+
+def make_stacked_clustergram(
+    od_mat: Any,
+    streets_mat: Any | None,
+    *,
+    od_name: str = "Station to station",
+    streets_name: str = "Station by street",
+) -> Any:
+    """One Clustergram holding both matrices, switched with a dropdown.
+
+    ``od_mat`` is the clustered station->station destination-probability
+    matrix; ``streets_mat`` (optional) is the clustered station x
+    outbound-street share matrix (rows=streets, cols=stations). Celldega
+    renders the dropdown client-side (``active_matrix`` trait) — no kernel
+    needed in exported HTML. Each matrix carries entity specs (station /
+    street) so linked widgets can tell a street click from a station click.
+    Returns ``None`` when there is nothing to show.
+    """
+    import celldega as dega
+
+    if streets_mat is None:
+        return dega.viz.Clustergram(matrix=od_mat)
+    return dega.viz.Clustergram(
+        matrix={od_name: od_mat, streets_name: streets_mat},
+    )
 
 
 def make_flow_widget(

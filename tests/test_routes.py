@@ -85,6 +85,50 @@ def test_route_data_top_helpers() -> None:
     assert set(top_i.columns) == {"lat", "lng", "volume"}
 
 
+def test_street_station_matrix_and_table() -> None:
+    rd = estimate_routes(_trips(), _stations(), graph=_grid_graph())
+    mat = rd.street_station_matrix()
+    assert mat is not None
+    # Rows = named streets, cols = stations (origins).
+    assert set(mat.columns) == {"A", "B"}
+    assert mat.index.name == "street"
+    # Both OD pairs ride the same 3-street corridor (routes carry undirected
+    # segment keys, so both directions share a street's name): every
+    # outbound trip uses every street -> each cell is a full share (1.0) and
+    # column sums average the streets per trip (3.0), not 1.0 — shares are
+    # fractions of the station's *outbound trips*.
+    assert (mat.values == 1.0).all()
+    assert mat.sum(axis=0).tolist() == [3.0, 3.0]
+
+    long = rd.streets_table()
+    assert list(long.columns) == ["street", "station", "share"]
+    # Long table is the exact flattening of the matrix.
+    assert len(long) == mat.size
+    wide = long.pivot(index="street", columns="station", values="share")
+    pd.testing.assert_frame_equal(wide.reindex(index=mat.index, columns=mat.columns), mat)
+
+
+def test_street_station_matrix_empty() -> None:
+    rd = RouteData()
+    assert rd.street_station_matrix() is None
+    assert rd.streets_table() is None
+    # Routes with no named segments (empty edge_names) also yield None.
+    rd2 = RouteData(
+        routes=[
+            {
+                "origin": "A",
+                "destination": "B",
+                "path": [[-71.0, 42.0], [-70.9, 42.1]],
+                "trips": 4,
+                "exact": True,
+                "edges": [(1, 2)],
+            }
+        ],
+        edge_names={(1, 2): ""},
+    )
+    assert rd2.street_station_matrix() is None
+
+
 def test_to_widget_payload() -> None:
     rd = estimate_routes(_trips(), _stations(), graph=_grid_graph())
     p = rd.to_widget_payload()

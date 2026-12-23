@@ -58,6 +58,7 @@ __all__ = [
     "overlay_tables",
     "rides_table",
     "routes_table",
+    "streets_table",
 ]
 
 log = logging.getLogger(__name__)
@@ -204,8 +205,10 @@ def overlay_tables(rd: RouteData) -> tuple[pa.Table, pa.Table]:
     too:
 
     - ``edges.parquet``: ``volume`` (double) + ``coords`` (flat
-      ``[lng, lat, ...]`` doubles of the simplified segment polyline),
-      sorted busiest-corridor first.
+      ``[lng, lat, ...]`` doubles of the simplified segment polyline) +
+      ``street`` (the segment's OSM name, ``""`` when unnamed — the widget
+      uses it to highlight a street picked in the station-by-street
+      clustergram), sorted busiest-corridor first.
     - ``hotspots.parquet``: ``volume``, ``lng``, ``lat``, busiest first.
     """
     import numpy as np
@@ -214,6 +217,7 @@ def overlay_tables(rd: RouteData) -> tuple[pa.Table, pa.Table]:
 
     edge_items = sorted((rd.edge_flow or {}).items(), key=lambda kv: -float(kv[1]))
     e_vol: list[float] = []
+    e_names: list[str] = []
     e_chunks: list[Any] = []
     e_offsets: list[int] = [0]
     total = 0
@@ -226,10 +230,12 @@ def overlay_tables(rd: RouteData) -> tuple[pa.Table, pa.Table]:
         total += arr.size
         e_offsets.append(total)
         e_vol.append(float(vol))
+        e_names.append(str((rd.edge_names or {}).get(key, "") or ""))
     edges_values = np.concatenate(e_chunks) if e_chunks else np.empty(0, dtype=np.float64)
     edges = pa.table(
         {
             "volume": pa.array(e_vol, type=pa.float64()),
+            "street": pa.array(e_names, type=pa.string()),
             "coords": pa.ListArray.from_arrays(
                 pa.array(e_offsets, type=pa.int64()), pa.array(edges_values, type=pa.float64())
             ),
@@ -257,11 +263,53 @@ def overlay_tables(rd: RouteData) -> tuple[pa.Table, pa.Table]:
     return edges, hotspots
 
 
-def _write_rides_day_aligned(tbl: pa.Table, path: Path, compression: str) -> None:
-    """Write the rides table with one row group per calendar day.
+def streets_table(rd: RouteData, max_streets: int = 500) -> pa.Table | None:
+    """Station x outbound-street share table (``street``, ``station``, ``share``).
 
-    Each ``write_table`` call flushes its own row group, so the scrubber can
-    range-fetch exactly the day(s) around the playhead.
+    Long form of ``RouteData.street_station_matrix``: one row per *nonzero*
+    (street, station) pair, sorted busiest street first. ``export_month``
+    writes **one row group per street** so a consumer can fetch a single
+    street's station column (or the busiest streets) without reading the
+    whole file. Zero-share pairs are dropped — most stations never send
+    trips down most streets, and the clustergram consumer pivots the long
+    form and fills zeros itself. Returns ``None`` when the routes have no
+    named streets (nothing to export).
+    """
+    import numpy as np
+
+    long = rd.streets_table(max_streets=max_streets)
+    if long is None:
+        return None
+    long = long[long["share"] > 0.0]
+    if long.empty:
+        return None
+    pa, _ = _require_pyarrow()
+    # Re-sort into busiest-street-first order; streets_table sorted by name.
+    street_totals = long.groupby("street")["share"].sum().sort_values(ascending=False)
+    street_order = {s: i for i, s in enumerate(street_totals.index)}
+    order = np.lexsort((-long["share"].to_numpy(), long["street"].map(street_order).to_numpy()))
+    return pa.table(
+        {
+            "street": pa.array(long["street"].to_numpy()[order]),
+            "station": pa.array(long["station"].to_numpy()[order]),
+            "share": pa.array(long["share"].to_numpy()[order], type=pa.float64()),
+        }
+    )
+
+
+def _write_group_aligned(tbl: pa.Table, path: Path, compression: str, group_col: str) -> None:
+    """Write ``tbl`` with one row group per contiguous run of ``group_col``.
+
+    Each ``write_table`` call flushes its own row group, so a consumer can
+    range-fetch exactly the group(s) it needs (a calendar day of rides, a
+    single street's station column). Rows are assumed *grouped* — each
+    distinct value forms one contiguous run — but the runs may be in any
+    order (the streets table is ordered busiest-first, not by name).
+    Boundaries therefore come from value changes, not from
+    ``np.unique(..., return_index=True)``: the latter reports first
+    occurrences in *sorted-value* order, which scrambles the slices (and
+    duplicates rows on write) whenever groups are contiguous but not
+    value-sorted.
     """
     import numpy as np
 
@@ -269,12 +317,18 @@ def _write_rides_day_aligned(tbl: pa.Table, path: Path, compression: str) -> Non
     if tbl.num_rows == 0:
         pq.write_table(tbl, path, compression=compression)
         return
-    days = tbl.column("day").to_numpy(zero_copy_only=False)
-    _, starts = np.unique(days, return_index=True)
-    ends = np.append(starts[1:], len(days))
+    groups = tbl.column(group_col).to_numpy(zero_copy_only=False)
+    cuts = np.flatnonzero(groups[1:] != groups[:-1]) + 1
+    starts = np.concatenate(([0], cuts))
+    ends = np.append(starts[1:], len(groups))
     with pq.ParquetWriter(path, tbl.schema, compression=compression) as writer:
         for lo, hi in zip(starts, ends, strict=True):
             writer.write_table(tbl.slice(int(lo), int(hi - lo)))
+
+
+def _write_rides_day_aligned(tbl: pa.Table, path: Path, compression: str) -> None:
+    """Write the rides table with one row group per calendar day."""
+    _write_group_aligned(tbl, path, compression, "day")
 
 
 def build_manifest(
@@ -428,6 +482,8 @@ def export_month(
             f"({hotspots_path.stat().st_size / 1e6:.1f} MB)"
         )
 
+    # Station x outbound-street share matrix, long form, one row group per
+    # street (busiest first). Optional: no named streets -> skipped entirely.
     if not (rides or {}).get("stations") and stations is not None and len(stations):
         rides = {**(rides or {}), "stations": [str(s) for s in stations["station_name"].unique()]}
 
@@ -446,6 +502,21 @@ def export_month(
             "bytes": int(hotspots_path.stat().st_size),
         },
     }
+
+    streets_tbl = streets_table(rd)
+    if streets_tbl is not None:
+        streets_path = out / "streets.parquet"
+        _write_group_aligned(streets_tbl, streets_path, compression, "street")
+        files["streets.parquet"] = {
+            "rows": int(streets_tbl.num_rows),
+            "bytes": int(streets_path.stat().st_size),
+        }
+        if progress:
+            print(
+                f"  streets.parquet: {streets_tbl.num_rows} (street, station) "
+                f"pairs ({streets_path.stat().st_size / 1e6:.1f} MB)"
+            )
+
     manifest = build_manifest(
         city=city,
         year=year,

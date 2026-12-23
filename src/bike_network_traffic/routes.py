@@ -93,8 +93,9 @@ _PATH_DEDUPE_DEG = 1e-6
 _PATH_DEV_DEG = 1e-5
 
 
-def _simplify_path(coords: list, *, dedupe_deg: float = _PATH_DEDUPE_DEG,
-                   dev_deg: float = _PATH_DEV_DEG) -> list:
+def _simplify_path(
+    coords: list, *, dedupe_deg: float = _PATH_DEDUPE_DEG, dev_deg: float = _PATH_DEV_DEG
+) -> list:
     """Shrink an OD polyline without visibly changing it.
 
     Removes duplicate points and points that sit within ``dev_deg`` of the
@@ -221,6 +222,94 @@ class RouteData:
             return []
         return [self.edge_names.get(key, "") for key in entry.get("edges", [])]
 
+    def street_station_matrix(self, max_streets: int = 500) -> pd.DataFrame | None:
+        """Station x outbound-street share matrix (sidecar for a Clustergram).
+
+        Rows are the ``max_streets`` busiest *named* streets and columns the
+        busiest ``2 * max_streets`` origin stations; cell ``[street,
+        station]`` is the fraction of that station's routed outbound trips
+        whose path travels along the street. A trip crossing k named
+        streets counts toward k cells (once per street, however many times
+        the route crosses it), so column sums average the number of named
+        streets per trip (>= 1) instead of summing to 1 — every cell lies
+        in [0, 1]. A station whose routes never touch a named street is
+        all-zero.
+
+        The wire orientation matches the station clustergram:
+        **columns cluster as origins, rows as destinations** — here rows are
+        the streets and columns the stations, so celldega's column dendrogram
+        groups stations (origins) and the row dendrogram groups streets.
+
+        Returns ``None`` when there are no routes or no named streets.
+        """
+        import pandas as pd
+
+        if not self.routes:
+            return None
+        # (street, origin) -> trip count of routes from origin using the
+        # street (a route crossing a street twice still counts its trips
+        # once for it). Unnamed segments ("") are dropped, matching
+        # top_streets(named_only=True). ``out_trips`` is each station's
+        # total routed outbound trips — the share denominator.
+        accum: dict[tuple[str, str], float] = {}
+        out_trips: dict[str, float] = {}
+        for r in self.routes:
+            trips = float(r.get("trips", 0) or 0)
+            if trips <= 0:
+                continue
+            origin = r.get("origin")
+            if origin is None:
+                continue
+            origin = str(origin)
+            out_trips[origin] = out_trips.get(origin, 0.0) + trips
+            seen = {name for key in r.get("edges", []) if (name := self.edge_names.get(key, ""))}
+            for name in seen:
+                accum[(name, origin)] = accum.get((name, origin), 0.0) + trips
+        if not accum:
+            return None
+        # Order + cap: busiest streets first, busiest origins first, so a
+        # huge city's sidecar stays bounded. The caps are enforced *here*
+        # (not just in the ordering) — otherwise the fill loop below grows
+        # the matrix past max_streets via .loc on unseen labels.
+        street_totals: dict[str, float] = {}
+        for (street, _origin), vol in accum.items():
+            street_totals[street] = street_totals.get(street, 0.0) + vol
+        street_order = sorted(street_totals, key=lambda s: -street_totals[s])[: int(max_streets)]
+        station_order = sorted(out_trips, key=lambda s: -out_trips[s])[: int(max_streets) * 2]
+        keep_streets = set(street_order)
+        keep_stations = set(station_order)
+        idx = pd.Index(street_order, name="street")
+        cols = pd.Index(station_order, name="station")
+        out = pd.DataFrame(0.0, index=idx, columns=cols)
+        for (street, origin), vol in accum.items():
+            if street in keep_streets and origin in keep_stations:
+                out.at[street, origin] = vol
+        # Share of each station's routed outbound trips: cell = (trips from
+        # the station whose route uses the street) / (station's total routed
+        # outbound trips). A trip crossing k named streets counts toward k
+        # cells, so column sums average the number of streets per trip
+        # (>= 1), not 1.0 — each cell stays in [0, 1].
+        denom = pd.Series(out_trips).reindex(cols)
+        return out.div(denom.where(denom > 0.0), axis=1).fillna(0.0)
+
+    def streets_table(self, max_streets: int = 500) -> pd.DataFrame | None:
+        """Long table for :meth:`street_station_matrix`: ``[street, station, share]``.
+
+        Rows are sorted by street name, then descending share; the parquet
+        export re-orders busiest-street-first so each street forms one
+        contiguous row group.
+        """
+        mat = self.street_station_matrix(max_streets=max_streets)
+        if mat is None:
+            return None
+        long = (
+            mat.stack(future_stack=True)
+            .rename("share")
+            .rename_axis(["street", "station"])
+            .reset_index()
+        )
+        return long.sort_values(["street", "share"], ascending=[True, False]).reset_index(drop=True)
+
     def to_widget_payload(
         self,
         *,
@@ -241,9 +330,12 @@ class RouteData:
           widget's street-following ride simulation never has to fall back
           to straight lines; pass an int to cap the busiest-N subset (the
           widget then hides uncovered OD pairs from the ride kernel),
-        - ``route_edges``: ``[{"path": [...], "volume": float}, ...]`` for
-          the aggregated street-traffic layer (top segments by volume,
-          clipped at ``max_edge_segments`` / ``edge_volume_coverage``),
+        - ``route_edges``: ``[{"path": [...], "volume": float, "street":
+          str}, ...]`` for the aggregated street-traffic layer (top segments
+          by volume, clipped at ``max_edge_segments`` /
+          ``edge_volume_coverage``). ``street`` is the segment's OSM name
+          (``""`` when unnamed) — the widget uses it to highlight the
+          polyline of a street picked in the station-by-street clustergram.
         - ``route_hotspots``: ``[{"lng", "lat", "volume"}, ...]`` for the
           intersection layer (top ``max_hotspots`` by volume).
         """
@@ -286,7 +378,13 @@ class RouteData:
             geom = self.edge_geometry.get(key)
             if not geom or len(geom) < 2:
                 continue
-            route_edges.append({"path": geom, "volume": float(vol)})
+            route_edges.append(
+                {
+                    "path": geom,
+                    "volume": float(vol),
+                    "street": str(self.edge_names.get(key, "") or ""),
+                }
+            )
             cum += float(vol)
 
         # --- Intersection hotspots ------------------------------------------
@@ -370,9 +468,7 @@ def _edge_allowed_bike(data: dict[str, Any]) -> bool:
     return True
 
 
-def _graph_from_local_file(
-    osm_file: str | Path, *, network_type: str
-) -> nx.MultiDiGraph:
+def _graph_from_local_file(osm_file: str | Path, *, network_type: str) -> nx.MultiDiGraph:
     """Build a graph from a local OSM extract, filtered to ``network_type``.
 
     Accepts ``.osm`` (OSM XML) or ``.pbf`` inputs. PBF extracts are
@@ -560,12 +656,8 @@ def snap_stations(
     if isinstance(node_ids[0], tuple):
         coords = np.array([[float(n[0]), float(n[1])] for n in node_ids], dtype=float)
     else:
-        xs = np.fromiter(
-            (graph.nodes[n]["x"] for n in node_ids), dtype=float, count=len(node_ids)
-        )
-        ys = np.fromiter(
-            (graph.nodes[n]["y"] for n in node_ids), dtype=float, count=len(node_ids)
-        )
+        xs = np.fromiter((graph.nodes[n]["x"] for n in node_ids), dtype=float, count=len(node_ids))
+        ys = np.fromiter((graph.nodes[n]["y"] for n in node_ids), dtype=float, count=len(node_ids))
         coords = np.column_stack([xs, ys])
 
     # Query in approximate meters: scale lng degrees by cos(lat) so KD-tree

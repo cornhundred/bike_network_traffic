@@ -148,6 +148,50 @@ function highlightsForNbhdCluster(clusterId, store) {
 }
 
 /**
+ * Derive a real-ride origin/destination filter from the current selection.
+ *
+ * When a station, neighborhood polygon, or dendrogram branch is selected, the
+ * real-ride player shows only the *actual observed trips* that start (or, for
+ * row/dendro-dest selections, end) inside the selection — the simulated
+ * markov swarm is suppressed by the caller while a filter is active. Returns
+ * `null` for ambient mode (no selection) or selections without a usable
+ * station set.
+ */
+function realRideFilterForSelection(store) {
+  const kind = store.selection_kind.get();
+  if (!kind) return null;
+  const hl = (store.highlights.get() || []).filter(Boolean).map((n) => String(n).trim());
+  if (kind === 'station') {
+    const focus = String(store.focus.get() || '').trim();
+    return focus ? { origins: new Set([focus]), dests: null } : null;
+  }
+  if (kind === 'street') {
+    // Street selection: no station set to filter trips by; all real rides
+    // keep animating while the street polyline glows.
+    return null;
+  }
+  if (!hl.length) return null;
+  if (kind === 'row_dendro') {
+    // Destination selection: keep real trips that *end* inside the set.
+    return { origins: null, dests: new Set(hl) };
+  }
+  if (kind === 'mat_cell' && hl.length >= 2) {
+    // Matrix-cell click: highlights are [origin, dest] — exact OD pair.
+    return { origins: new Set([hl[0]]), dests: new Set([hl[1]]) };
+  }
+  // col_dendro / cat_value / nbhd_cluster: selected stations are origins.
+  return { origins: new Set(hl), dests: null };
+}
+
+/** Stable string signature of a real-ride filter, for change detection. */
+function realFilterSig(f) {
+  if (!f) return '';
+  const o = f.origins ? Array.from(f.origins).sort().join(',') : '*';
+  const d = f.dests ? Array.from(f.dests).sort().join(',') : '*';
+  return `${o}=>${d}`;
+}
+
+/**
  * Ask the Clustergram for a normal row-axis + col-axis slice (same station on both axes).
  */
 function pushRowColMatrixSliceRequest(model, rowIndex, colIndex) {
@@ -178,6 +222,35 @@ function findAxisIndex(names, raw) {
     if (i >= 0) return i;
   }
   return -1;
+}
+
+/** Edge lines radiating from one station, from the precomputed index. */
+function bucketEdgesFor(idx, name) {
+  const bucket = idx[name] || { out: [], in: [] };
+  return [
+    ...(bucket.out || []).map((e) => ({
+      source_name: name,
+      target_name: e.name,
+      direction: 'out',
+      opacity: e.opacity,
+      weight: e.w,
+      geom_share: e.geom_share,
+      trips: e.trips,
+      source: e.source,
+      target: e.target,
+    })),
+    ...(bucket.in || []).map((e) => ({
+      source_name: e.name,
+      target_name: name,
+      direction: 'in',
+      opacity: e.opacity,
+      weight: e.w,
+      geom_share: e.geom_share,
+      trips: e.trips,
+      source: e.source,
+      target: e.target,
+    })),
+  ];
 }
 
 const sameList = (a, b) => {
@@ -824,6 +897,127 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
       return [c[0], c[1], c[2], alpha];
     },
   });
+}
+
+/**
+ * Resolve the current selection into station-name Sets for the route
+ * highlight. Selection kinds map to axes as follows (mirroring
+ * realRideFilterForSelection):
+ *   station      -> focus station is an origin
+ *   col_dendro / cat_value / nbhd_cluster -> highlights are origins
+ *   row_dendro   -> highlights are destinations
+ *   mat_cell     -> highlights are [origin, destination]; `exact` makes the
+ *                   highlight match only the single OD route between them
+ * Returns { origins, destinations, exact }.
+ */
+function buildRouteHighlight(kind, focus, highlights) {
+  if (!kind) return { origins: null, destinations: null, exact: false, streets: null };
+  const hl = (highlights || []).filter(Boolean).map((x) => String(x).trim());
+  if (kind === 'street') {
+    // Street-matrix selection: highlight the street's own polyline(s)
+    // (matched against route_edges[].street), not station OD routes.
+    return hl.length ? { origins: null, destinations: null, exact: false, streets: new Set(hl) }
+      : { origins: null, destinations: null, exact: false, streets: null };
+  }
+  if (kind === 'mat_cell') {
+    if (hl.length < 2) return { origins: null, destinations: null, exact: false, streets: null };
+    return { origins: new Set([hl[0]]), destinations: new Set([hl[1]]), exact: true, streets: null };
+  }
+  if (kind === 'row_dendro') {
+    return hl.length
+      ? { origins: null, destinations: new Set(hl), exact: false, streets: null }
+      : { origins: null, destinations: null, exact: false, streets: null };
+  }
+  // station / col_dendro / cat_value / nbhd_cluster: origins.
+  if (kind === 'station') {
+    const f = String(focus || '').trim();
+    return f
+      ? { origins: new Set([f]), destinations: null, exact: false, streets: null }
+      : { origins: null, destinations: null, exact: false, streets: null };
+  }
+  return hl.length
+    ? { origins: new Set(hl), destinations: null, exact: false, streets: null }
+    : { origins: null, destinations: null, exact: false, streets: null };
+}
+
+/**
+ * OD rows from routes_payload.route_by_od matching `routeHighlight`, each
+ * paired with its shared polyline:
+ *   exact  -> origin AND destination in the sets (single matrix-cell route)
+ *   else   -> origin in origins OR destination in destinations
+ * One row per matching OD key.
+ */
+function computeHighlightRows(payload, routeHighlight) {
+  const { origins, destinations, exact, streets } = routeHighlight || {};
+  if (streets && streets.size) {
+    // Street selection: one row per route_edges segment whose OSM name is
+    // in the selection. Sidecars exported before the street-name column
+    // simply yield nothing.
+    const edgeRows = (payload && payload.route_edges) || [];
+    if (!Array.isArray(edgeRows)) return [];
+    const rows = [];
+    for (const e of edgeRows) {
+      const s = String((e && e.street) || '').trim();
+      if (!s || !streets.has(s)) continue;
+      if (Array.isArray(e.path) && e.path.length > 1) rows.push({ od: s, path: e.path });
+    }
+    return rows;
+  }
+  if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
+  const byOd = payload && payload.route_by_od;
+  const paths = payload && payload.route_paths;
+  if (!byOd || !Array.isArray(paths)) return [];
+  const rows = [];
+  for (const [key, idx] of Object.entries(byOd)) {
+    const sep = key.indexOf(OD_KEY_SEP);
+    if (sep < 0) continue;
+    const o = key.slice(0, sep);
+    const d = key.slice(sep + OD_KEY_SEP.length);
+    const oHit = origins ? origins.has(o) : false;
+    const dHit = destinations ? destinations.has(d) : false;
+    const hit = exact ? (oHit && dHit) : (oHit || dHit);
+    if (!hit) continue;
+    const path = paths[idx];
+    if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path });
+  }
+  return rows;
+}
+
+/**
+ * Selection-driven route highlight: bright amber polylines (dark casing
+ * underneath) for every OD route matching the selection. `routeHighlight`
+ * is the {origins, destinations, exact} record from buildRouteHighlight.
+ * Returns null when nothing matches — the common case.
+ */
+function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
+  const alpha = Math.round(235 * Math.max(0, Math.min(1, geoAlpha)));
+  if (alpha <= 0) return null;
+  const data = computeHighlightRows(payload, routeHighlight);
+  if (!data.length) return null;
+  return [
+    new PathLayer({
+      id: 'bike-route-highlight-casing',
+      data,
+      pickable: false,
+      widthUnits: 'pixels',
+      widthMinPixels: 2,
+      widthMaxPixels: 12,
+      getPath: (d) => d.path,
+      getWidth: 6,
+      getColor: [13, 17, 23, Math.round(alpha * 0.45)],
+    }),
+    new PathLayer({
+      id: 'bike-route-highlight',
+      data,
+      pickable: false,
+      widthUnits: 'pixels',
+      widthMinPixels: 1.5,
+      widthMaxPixels: 10,
+      getPath: (d) => d.path,
+      getWidth: 3.5,
+      getColor: [255, 200, 60, alpha],
+    }),
+  ];
 }
 
 /** Busiest-intersection hotspots as volume-scaled dots. */
@@ -1779,6 +1973,90 @@ function render({ model, el }) {
     }
     const acoord = (n) => (n && idx[n]?.coord) || (n ? coordMap[n] : undefined);
 
+    // Entity of the clicked matrix's row axis. Celldega embeds it in every
+    // click_info payload (`row_entity` string / `row_entity_full` object)
+    // and *mirrors it back* on the Clustergram's synced `row_entity` trait
+    // (the matrix's own row entity; `row_entity_full` = row entity spec), so
+    // a street click in the station-by-street matrix is tellable from a
+    // station click in the station-to-station matrix — even in static HTML.
+    const rowEnt = String(
+      info.row_entity ||
+        v.row_entity ||
+        (info.row_entity_full && info.row_entity_full.entity) ||
+        (v.row_entity_full && v.row_entity_full.entity) ||
+        model.get('row_entity') ||
+        '',
+    ).toLowerCase();
+
+    // Structural fallback for payloads without entity info: a name that is
+    // not a station but matches a street in the streamed route geometry.
+    const isStationName = (n) => Boolean(n && (idx[n] || coordMap[n]));
+    let streetSet = null;
+    const knownStreets = () => {
+      if (streetSet) return streetSet;
+      streetSet = new Set();
+      const edgeRows = (store.routes_payload.get() || {}).route_edges || [];
+      for (const e of edgeRows) {
+        const s = String((e && e.street) || '').trim();
+        if (s) streetSet.add(s);
+      }
+      return streetSet;
+    };
+    const isStreetName = (n) => {
+      const s = String(n || '').trim();
+      return Boolean(s) && !isStationName(s) && knownStreets().has(s);
+    };
+
+    // ---- Street-matrix interactions ------------------------------------
+    // In the station-by-street matrix the row axis holds streets: a street
+    // click / dendrogram cut selects the street's polyline(s) on the map
+    // (kind 'street') instead of station flow semantics.
+    if (t === 'row_label' && (rowEnt === 'street' || isStreetName(v.name))) {
+      releasePinnedNbhd();
+      const name = String(v.name || '').trim();
+      const actionKey = `street:${name}`;
+      if (actionKey === lastActionKey && seq !== lastActionSeq) {
+        setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
+        lastActionKey = null;
+        lastActionSeq = seq;
+        log(store, 'street label toggle off', name);
+        return;
+      }
+      setDerivedState(store, { focus: '', highlights: [name], edges: [], kind: 'street' });
+      lastActionKey = actionKey;
+      lastActionSeq = seq;
+      log(store, 'street label', name);
+      return;
+    }
+
+    if (t === 'row_dendro') {
+      const rawNames = [
+        ...(Array.isArray(v.selected_names) ? v.selected_names : []),
+        ...(store.selected_rows.get() || []),
+      ]
+        .map((n) => String(n || '').trim())
+        .filter(Boolean);
+      const uniq = [...new Set(rawNames)];
+      const streetish =
+        rowEnt === 'street' ||
+        (uniq.length > 0 && uniq.every((n) => !isStationName(n)) && uniq.some(isStreetName));
+      if (streetish) {
+        releasePinnedNbhd();
+        if (v.is_unselecting || !uniq.length) {
+          setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
+          lastActionKey = null;
+          lastActionSeq = seq;
+          log(store, 'street dendro clear');
+          return;
+        }
+        setDerivedState(store, { focus: '', highlights: uniq, edges: [], kind: 'street' });
+        lastActionKey = `street:${uniq.slice().sort().join('|')}`;
+        lastActionSeq = seq;
+        log(store, 'street dendro', 'names', uniq.length);
+        return;
+      }
+    }
+
     if (t === 'row_label' || t === 'col_label') {
       releasePinnedNbhd();
       const name = stationFrom(v.name);
@@ -1886,28 +2164,34 @@ function render({ model, el }) {
       const outEdge = (idx[col]?.out || []).find((e) => e.name === row);
       const g = outEdge != null ? Number(outEdge.geom_share) : NaN;
       const geom = Number.isFinite(g) && g > 0 ? g : Math.sqrt(Math.max(0, p));
-      const edge = src && dst
-        ? [{
-          source_name: col,
-          target_name: row,
-          direction: 'direct',
-          opacity: Math.max(0.2, Math.min(0.98, p * 3)),
-          weight: p,
-          geom_share: geom,
-          trips: outEdge?.trips,
-          source: src,
-          target: dst,
-        }]
-        : [];
+      // Streets matrix cell: row is a street, col a station — no OD edge,
+      // the "path" is the street's own polyline(s), highlighted via kind.
+      const streetish = rowEnt === 'street' || (row && !isStationName(row) && isStreetName(row));
+      const edge =
+        streetish || !(src && dst)
+          ? []
+          : [
+              {
+                source_name: col,
+                target_name: row,
+                direction: 'direct',
+                opacity: Math.max(0.2, Math.min(0.98, p * 3)),
+                weight: p,
+                geom_share: geom,
+                trips: outEdge?.trips,
+                source: src,
+                target: dst,
+              },
+            ];
       setDerivedState(store, {
         focus: '',
-        highlights: [col, row].filter(Boolean),
+        highlights: streetish ? [row].filter(Boolean) : [col, row].filter(Boolean),
         edges: edge,
-        kind: 'mat_cell',
+        kind: streetish ? 'street' : 'mat_cell',
       });
       lastActionKey = actionKey;
       lastActionSeq = seq;
-      log(store, 'mat', col, '->', row, p);
+      log(store, 'mat', col, '->', row, p, streetish ? '(street)' : '');
       return;
     }
 
@@ -2075,8 +2359,29 @@ function render({ model, el }) {
     lastFrameTs: 0,
     spawnCursor: 0,
     pool: [],
+    // Set when the playhead moves (scrub / selection filter) before
+    // `realRidesCtx` is active yet; the next buildLayers pass seeds the
+    // in-flight rides once the context exists.
+    pendingSeed: false,
   };
   let realRidesFrame = 0;
+  let lastRealFilterSig = '';
+  // Selection-derived {origins, destinations, exact} record driving the
+  // route-highlight overlay (see buildRouteHighlight): a station/dendrogram
+  // click fills one side, a matrix cell fills both with exact=true.
+  let routeHighlight = { origins: null, destinations: null };
+  // True when *we* auto-started playback because a station/neighborhood
+  // selection activated the real-ride filter; cleared if the user toggles
+  // the play button manually, and used to restore ambient (simulated) rides
+  // when the selection is cleared again.
+  let realAutoPlayed = false;
+  /** True when the payload has the full rides wire shape (t/o/d/hours). */
+  const isValidRidesPayload = (p) =>
+    Boolean(p) &&
+    Array.isArray(p.t) && p.t.length > 0 &&
+    Array.isArray(p.o) && p.o.length === p.t.length &&
+    Array.isArray(p.d) && p.d.length === p.t.length &&
+    Number(p.hours) > 0;
   let realRidesCtx = {
     active: false,
     payload: null,
@@ -2084,6 +2389,13 @@ function render({ model, el }) {
     posLookup: {},
     palRgb: [],
     stationCluster: null,
+    // Selection-derived origin/destination station filter (see
+    // realRideFilterForSelection); null = ambient, unfiltered playback.
+    filter: null,
+    // True while a selection filter is active AND real rides can render —
+    // the simulated swarm is suppressed so selected views show only real
+    // observed trips.
+    suppressSim: false,
   };
 
   const ensureSampler = (transitionTopk, stationOutflow) => {
@@ -2179,13 +2491,41 @@ function render({ model, el }) {
   // ride stays visible at month playback speeds instead of flashing by.
   // Dots only spawn when the OD pair has a pre-computed street polyline —
   // same no-crow-flight invariant as the simulated swarm.
+  // Diagnostic tap for browser-side debugging: inspect `window.__bikeMapDbg`
+  // in devtools when rides misbehave (safe to remove once not needed).
+  const __dbg = (globalThis.__bikeMapDbg = globalThis.__bikeMapDbg || {
+    spawn: { attempts: 0, nullFilter: 0, nullPos: 0, nullPath: 0, spawned: 0 },
+    lastStep: null,
+    lastRealLayer: null,
+    lastSimLayer: null,
+    lastTick: null,
+    lastBuild: null,
+    // Parquet sidecar streaming progress: {loadedRoutes, totalRoutes, rides,
+    // edges, done}. sidecarError holds the first load failure, if any. A
+    // stalled loadedRoutes or a set sidecarError means the sidecar never
+    // fully arrived — the most common cause of "no rides / dead play bar".
+    sidecar: null,
+    sidecarError: null,
+  });
+
   const spawnRealRide = (idx, ctx) => {
     const p = ctx.payload;
     const from = p.stations[p.o[idx]];
     const to = p.stations[p.d[idx]];
-    if (!from || !to || !ctx.posLookup[from] || !ctx.posLookup[to]) return null;
+    // Selection filter (see realRideFilterForSelection): drop trips that
+    // don't touch the selected stations. Cheap check before the lookups.
+    const f = ctx.filter;
+    if (f) {
+      if (f.origins && !f.origins.has(from)) { __dbg.spawn.nullFilter += 1; return null; }
+      if (f.dests && !f.dests.has(to)) { __dbg.spawn.nullFilter += 1; return null; }
+    }
+    if (!from || !to || !ctx.posLookup[from] || !ctx.posLookup[to]) {
+      __dbg.spawn.nullPos += 1;
+      return null;
+    }
     const path = routeForOd(ctx.routeGeom, from, to);
-    if (!path) return null;
+    if (!path) { __dbg.spawn.nullPath += 1; return null; }
+    __dbg.spawn.spawned += 1;
     const durSec = Math.max(1, Number(p.dur[idx]) || 60);
     // Hold dots on screen for a visible slice of their trip: at 1s/hour a
     // 15-minute ride would sweep in ~0.25s, so clamp into [4, 10]s.
@@ -2236,6 +2576,16 @@ function render({ model, el }) {
       }
       realPlayer.spawnCursor = hi;
       updatePlayerUi();
+      __dbg.lastStep = {
+        dtMs: Math.round(nowMs - realPlayer.lastFrameTs),
+        prevT: Math.round(prevT),
+        nextT: Math.round(nextT),
+        cursor: hi,
+        spawnedWindow: hi - (hi - (hi - realPlayer.spawnCursor)),
+        pool: realPlayer.pool.length,
+        payloadT: p.t.length,
+        simPlaying: realPlayer.playing,
+      };
     }
     realPlayer.lastFrameTs = nowMs;
   };
@@ -2285,7 +2635,15 @@ function render({ model, el }) {
     }
     pool.length = w;
     realRidesFrame += 1;
-    if (!pool.length) return null;
+    if (!pool.length) {
+      __dbg.lastRealLayer = { t: Math.round(now), pool: 0, note: 'empty' };
+      return null;
+    }
+    __dbg.lastRealLayer = {
+      t: Math.round(now),
+      pool: pool.length,
+      firstPos: pool[0] ? pool[0].position.map((v) => Math.round(v * 1e4) / 1e4) : null,
+    };
     return new ScatterplotLayer({
       id: 'real-rides',
       data: pool,
@@ -2322,6 +2680,9 @@ function render({ model, el }) {
     const highlights = new Set(highlightArr);
     const edges = store.edges.get() || [];
     const selectionKind = store.selection_kind.get();
+    // Selection-driven route highlight station sets (recomputed every pass,
+    // since this runs on any selection/kind change via scheduleRender).
+    routeHighlight = buildRouteHighlight(selectionKind, focus, highlightArr);
     const stationNameSet = new Set(stations.map((d) => d.name));
     const overlap = highlightArr.filter((n) => stationNameSet.has(n));
     log(store, 'buildLayers', {
@@ -2438,20 +2799,22 @@ function render({ model, el }) {
     // follow real streets, so playback activates only in geographic mode
     // with routes shipped. The playhead itself lives in `realPlayer` and
     // survives re-renders; only this cached input snapshot is rebuilt.
+    // NB: `show_real_rides` is deliberately *not* part of this gate — it
+    // is the user's play/pause toggle, and requiring it here made the play
+    // button a chicken-and-egg dead end (the context it validated against
+    // only existed after the button had already been pressed). The rAF
+    // loops gate rendering on the toggle instead.
     const ridesP = store.rides_payload.get() || {};
     const realActive =
-      Boolean(store.show_real_rides.get()) &&
-      spatialMix < 0.02 &&
-      Boolean(routeGeom) &&
-      Array.isArray(ridesP.t) &&
-      ridesP.t.length > 0 &&
-      Array.isArray(ridesP.o) &&
-      ridesP.o.length === ridesP.t.length &&
-      Array.isArray(ridesP.d) &&
-      ridesP.d.length === ridesP.t.length;
+      spatialMix < 0.02 && Boolean(routeGeom) && isValidRidesPayload(ridesP);
     if (realActive) {
       const stationCluster = new Map();
       for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
+      // Selection-derived origin/destination filter: while a station /
+      // neighborhood / dendrogram branch is selected, only real trips
+      // touching the selection render, and the simulated swarm is muted
+      // (suppressSim) so selected views show observed rides only.
+      const selFilter = realRideFilterForSelection(store);
       realRidesCtx = {
         active: true,
         payload: ridesP,
@@ -2459,11 +2822,73 @@ function render({ model, el }) {
         posLookup,
         palRgb,
         stationCluster,
+        filter: selFilter,
+        suppressSim: Boolean(selFilter),
       };
+      const sig = realFilterSig(selFilter);
+      __dbg.lastBuild = {
+        t: Math.round(performance.now()),
+        realActive: true,
+        showReal: Boolean(store.show_real_rides.get()),
+        showRides: Boolean(store.show_rides.get()),
+        suppressSim: Boolean(selFilter),
+        pool: realPlayer.pool.length,
+        cursor: realPlayer.spawnCursor,
+        poolT: ridesP.t.length,
+        simT: Math.round(realPlayer.simT),
+        playing: realPlayer.playing,
+      };
+      if (sig !== lastRealFilterSig) {
+        const wasFiltering = Boolean(lastRealFilterSig);
+        lastRealFilterSig = sig;
+        // Filter changed: dots in flight may belong to the old selection.
+        clearRealRidePool();
+        realPlayer.spawnCursor = upperBoundSorted(ridesP.t, realPlayer.simT);
+        if (selFilter) {
+          // Selection mode: real observed trips only. If playback isn't
+          // running, start it so the filtered rides are visible without a
+          // second click on the play button (the simulated swarm is muted
+          // via suppressSim while the filter is active).
+          if (!realPlayer.playing) {
+            const endT = (Number(ridesP.hours) | 0) * 3600 - 1;
+            if (realPlayer.simT >= endT) {
+              realPlayer.simT = 0;
+              realPlayer.spawnCursor = 0;
+            }
+            realPlayer.playing = true;
+            realPlayer.lastFrameTs = 0;
+            realAutoPlayed = true;
+            store.show_real_rides.set(true);
+            model.set('show_real_rides', true);
+            model.save_changes();
+          }
+          seedActiveRealRides();
+        } else if (realAutoPlayed && wasFiltering) {
+          // Selection cleared: hand the map back to the ambient simulated
+          // swarm unless the user took over playback manually in the meantime.
+          realAutoPlayed = false;
+          realPlayer.playing = false;
+          store.show_real_rides.set(false);
+          model.set('show_real_rides', false);
+          model.save_changes();
+        } else if (realPlayer.playing || realPlayer.simT > 0) {
+          seedActiveRealRides();
+        }
+        stylePlayerPlayBtn();
+      }
+      if (realPlayer.pendingSeed) {
+        // A scrub happened before this context existed (player bar shows as
+        // soon as the payload lands); seed the in-flight window now.
+        realPlayer.pendingSeed = false;
+        clearRealRidePool();
+        realPlayer.spawnCursor = upperBoundSorted(ridesP.t, realPlayer.simT);
+        seedActiveRealRides();
+      }
       // The play button can flip show_real_rides between renders; make
       // sure the animation loop picks the new state up on this pass.
       ensureRidesAnimating();
     } else {
+      lastRealFilterSig = '';
       realRidesCtx = {
         active: false,
         payload: null,
@@ -2471,6 +2896,8 @@ function render({ model, el }) {
         posLookup: {},
         palRgb: [],
         stationCluster: null,
+        filter: null,
+        suppressSim: false,
       };
     }
 
@@ -2772,6 +3199,25 @@ function render({ model, el }) {
         const colNames = model.get('cg_col_names') || [];
         const rowIx = findAxisIndex(rowNames, n);
         const colIx = findAxisIndex(colNames, n);
+        // Streets-matrix map click: the row axis holds street names, so a
+        // name absent from the column axis (stations) is a street —
+        // highlight its polyline instead of asking for a missing cell.
+        if (rowIx >= 0 && colIx < 0) {
+          const name = String(rowNames[rowIx] || '').trim();
+          const actionKey = `street:${name}`;
+          if (actionKey === lastActionKey && linkInteractionSeq !== lastActionSeq) {
+            setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
+            lastActionKey = null;
+            log(store, 'street toggle off (map)', name);
+            return;
+          }
+          setDerivedState(store, { focus: '', highlights: [name], edges: [], kind: 'street' });
+          lastActionKey = actionKey;
+          lastActionSeq = linkInteractionSeq;
+          log(store, 'street (map)', name);
+          scheduleRender();
+          return;
+        }
         if (rowIx < 0 || colIx < 0) {
           log(store, 'map click: missing matrix axis index', n, 'row', rowIx, 'col', colIx);
           return;
@@ -2909,6 +3355,13 @@ function render({ model, el }) {
     const routeHotspotLayer = routesActive
       ? makeRouteHotspotLayer(routesPayload, 1 - spatialMix)
       : null;
+    // Selection-driven route highlight: amber polylines for every OD route
+    // touching the selected station set (tile click = one route, dendrogram
+    // click = the full set of routes inside the selection). Highlighting is
+    // meaningful only while the geographic layout + routes are visible.
+    const highlightLayers = routesActive && spatialMix < 0.5
+      ? makeRouteHighlightLayer(routesPayload, 1 - spatialMix, routeHighlight)
+      : null;
 
     // Non-rides layers in render order. We cache this so the rides rAF
     // can append a fresh rides layer without redoing the work above.
@@ -2921,12 +3374,13 @@ function render({ model, el }) {
       polygons,
       ...(routeStreetLayer ? [routeStreetLayer] : []),
       ...(routeHotspotLayer ? [routeHotspotLayer] : []),
+      ...(highlightLayers || []),
       lines,
       points,
     ];
     cachedNonRidesLayers = nonRides;
     const extraLayers = [];
-    if (ridesCtx.available) {
+    if (ridesCtx.available && !realRidesCtx.suppressSim) {
       const ridesLayer = makeRidesLayer();
       if (ridesLayer) extraLayers.push(ridesLayer);
     }
@@ -2934,6 +3388,15 @@ function render({ model, el }) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
     }
+    // Start (or keep) the rides animation loop as soon as its conditions
+    // are met. The show_rides / transition_topk / show_real_rides
+    // subscriptions fire from syncFromModel *before* this first buildLayers
+    // pass sets ridesCtx.available / realRidesCtx.active, so without this
+    // call the ride layers render once as static dots and never animate —
+    // forever in embedded-payload mode, and in sidecar mode until/unless
+    // rides.parquet happens to finish loading. (ensureRidesAnimating is a
+    // no-op when a tick is already pending or nothing is enabled.)
+    ensureRidesAnimating();
     if (extraLayers.length) {
       // Insert just below the station points so dots overlay cluster
       // colors but don't shadow station picking.
@@ -3101,8 +3564,10 @@ function render({ model, el }) {
   // two can run side by side for real-vs-simulated comparison.
   let ridesRaf = 0;
   const updatePlayerUi = () => {
-    const p = realRidesCtx.payload;
-    if (!p) return;
+    // Fall back to the store payload: the scrub handler can call this
+    // before a render pass has populated realRidesCtx.
+    const p = realRidesCtx.payload || store.rides_payload.get();
+    if (!isValidRidesPayload(p)) return;
     const hour = Math.max(
       0,
       Math.min((Number(p.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600)),
@@ -3119,7 +3584,10 @@ function render({ model, el }) {
   const ridesTick = () => {
     ridesRaf = 0;
     if (!deck) return;
-    const simOn = store.show_rides.get() && ridesCtx.available;
+    // While a selection filter is active the simulated swarm is muted so
+    // the view shows only the real observed trips (see realRidesCtx).
+    const simOn =
+      store.show_rides.get() && ridesCtx.available && !realRidesCtx.suppressSim;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!simOn && !realOn) return;
     const extraLayers = [];
@@ -3140,6 +3608,23 @@ function render({ model, el }) {
         cachedNonRidesLayers[cachedNonRidesLayers.length - 1],
       ];
       deck.setProps({ layers });
+      __dbg.lastTick = {
+        t: Math.round(performance.now()),
+        simOn,
+        realOn,
+        extra: extraLayers.map((l) => l.id),
+        total: layers.length,
+        cached: cachedNonRidesLayers.length,
+      };
+    } else {
+      __dbg.lastTick = {
+        t: Math.round(performance.now()),
+        simOn,
+        realOn,
+        extra: extraLayers.length,
+        cached: cachedNonRidesLayers.length,
+        note: 'no setProps',
+      };
     }
     ridesRaf = requestAnimationFrame(ridesTick);
   };
@@ -3148,6 +3633,7 @@ function render({ model, el }) {
     const simOn =
       store.show_rides.get() &&
       ridesCtx.available &&
+      !realRidesCtx.suppressSim &&
       Object.keys(store.transition_topk.get() || {}).length > 0;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!simOn && !realOn) return;
@@ -3161,8 +3647,14 @@ function render({ model, el }) {
   // The playhead advances in simulated seconds while dots age in real ms,
   // so the month plays back at "1 hour per second" by default (~12 min).
   playerPlayBtn.addEventListener('click', () => {
-    const p = realRidesCtx.payload;
-    if (!p) return;
+    // Validate from the store payload (not the render-cached ctx): the
+    // player bar appears as soon as the payload lands, which can be before
+    // (or between) buildLayers passes.
+    const p = realRidesCtx.payload || store.rides_payload.get();
+    if (!isValidRidesPayload(p)) return;
+    // Manual toggle: the user owns playback from here on, so clearing a
+    // selection must not auto-stop their playback afterwards.
+    realAutoPlayed = false;
     realPlayer.playing = !realPlayer.playing;
     if (realPlayer.playing) {
       // Past the end of the month, restart from the beginning.
@@ -3186,15 +3678,21 @@ function render({ model, el }) {
     realPlayer.speed = Math.max(0.1, parseFloat(playerSpeedSel.value) || 1);
   });
   playerScrub.addEventListener('input', () => {
-    const p = realRidesCtx.payload;
-    if (!p) return;
+    const p = realRidesCtx.payload || store.rides_payload.get();
+    if (!isValidRidesPayload(p)) return;
     realPlayer.simT = (Number(playerScrub.value) | 0) * 3600;
     realPlayer.lastFrameTs = 0;
     // Dots from the old window are stale; re-seed the rides in flight at
     // the new playhead so the hour doesn't render empty.
     clearRealRidePool();
     realPlayer.spawnCursor = upperBoundSorted(p.t, realPlayer.simT);
-    seedActiveRealRides();
+    if (realRidesCtx.active) {
+      seedActiveRealRides();
+    } else {
+      // Context not built yet (first render pass pending): seed on the
+      // next buildLayers instead of dropping the scrub.
+      realPlayer.pendingSeed = true;
+    }
     updatePlayerUi();
   });
   // Show the playback bar whenever a usable rides_payload ships (Python:
@@ -3260,6 +3758,13 @@ function render({ model, el }) {
             ...(s.hotspots || {}),
           });
         }
+        __dbg.sidecar = {
+          loadedRoutes: s.loadedRoutes,
+          totalRoutes: s.totalRoutes,
+          rides: s.rides ? s.rides.t.length : 0,
+          edges: s.edges ? s.edges.route_edges.length : 0,
+          done: s.loadedRoutes >= s.totalRoutes && Boolean(s.rides),
+        };
         log(store, 'parquet sidecar update', {
           routes: s.loadedRoutes,
           total: s.totalRoutes,
@@ -3267,7 +3772,10 @@ function render({ model, el }) {
         });
         scheduleRender();
       },
-      onError: (err) => log(store, 'parquet sidecar error', String(err)),
+      onError: (err) => {
+        __dbg.sidecarError = String(err);
+        log(store, 'parquet sidecar error', String(err));
+      },
     });
   };
 
@@ -3310,11 +3818,18 @@ function render({ model, el }) {
     store.transition_topk.set(tk && typeof tk === 'object' ? tk : {});
     const so = model.get('station_outflow') || {};
     store.station_outflow.set(so && typeof so === 'object' ? so : {});
-    const rp = model.get('routes_payload') || {};
-    store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
+    // In sidecar mode the streamed parquet owns these two payloads: the
+    // Python traitlets stay empty, and copying them over would wipe the
+    // streamed routes/rides on *every* model change (e.g. a clustergram
+    // click), killing playback and the route overlays mid-session.
+    const sidecarOwnsPayloads = Boolean(store.parquet_url.get());
+    if (!sidecarOwnsPayloads) {
+      const rp = model.get('routes_payload') || {};
+      store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
+      const rl = model.get('rides_payload') || {};
+      store.rides_payload.set(rl && typeof rl === 'object' ? rl : {});
+    }
     store.show_routes.set(Boolean(model.get('show_routes') ?? true));
-    const rl = model.get('rides_payload') || {};
-    store.rides_payload.set(rl && typeof rl === 'object' ? rl : {});
     store.show_real_rides.set(Boolean(model.get('show_real_rides') ?? false));
     const pqUrl = String(model.get('parquet_url') || '');
     if (pqUrl !== store.parquet_url.get()) {

@@ -85,12 +85,19 @@ export async function readParquetRows(url, byteLength, { rowStart = 0, rowEnd, c
   return { out, metadata };
 }
 
-/** Reshape a flat ``[lng, lat, lng, lat, ...]`` values column + offsets into paths. */
+/**
+ * Reshape a flat ``[lng, lat, lng, lat, ...]`` values column + offsets into
+ * paths. ``offsets`` index into the flat values array in *numbers* (not
+ * points): row ``i`` spans ``values[offsets[i] .. offsets[i + 1] - 1]``.
+ * Both the {values, offsets} hyparquet form and the per-row form built by
+ * ``listParts`` produce this layout. Pairs are taken as
+ * ``[values[k], values[k + 1]]``.
+ */
 function reshapeCoords(values, offsets, n) {
   const paths = [];
   for (let i = 0; i < n; i += 1) {
     const path = [];
-    for (let k = offsets[i] * 2; k < offsets[i + 1] * 2; k += 2) {
+    for (let k = offsets[i]; k + 1 < offsets[i + 1]; k += 2) {
       path.push([values[k], values[k + 1]]);
     }
     paths.push(path);
@@ -99,15 +106,33 @@ function reshapeCoords(values, offsets, n) {
 }
 
 // hyparquet represents nested list columns either as flat {values, offsets}
-// or as per-row arrays depending on depth; accept both.
+// or as per-row arrays depending on depth; accept both. Per-row lists carry
+// each row's values as a flat array ([lng, lat, lng, lat, ...] for
+// coordinates), so they are flattened across rows into one flat numbers
+// buffer with offsets marking each row's start — downstream reshapeCoords
+// then rebuilds [lng, lat] pairs (leaving rows flat makes positionAlongPath
+// / PathLayer reads of coords[i][0] yield NaN and the dots vanish).
 function listParts(col) {
   if (!col) return { flat: [], offsets: [0], perRow: false };
-  if (Array.isArray(col)) return { flat: col, offsets: null, perRow: true };
+  const flatten = (rows) => {
+    const flat = [];
+    const offs = [0];
+    for (const v of rows) {
+      if (Array.isArray(v)) {
+        for (const x of v) flat.push(x);
+      } else if (v != null) {
+        flat.push(v);
+      }
+      offs.push(flat.length);
+    }
+    return { flat, offsets: offs, perRow: false };
+  };
+  if (Array.isArray(col)) return flatten(col);
   if (Array.isArray(col.values) && Array.isArray(col.offsets)) {
     return { flat: col.values, offsets: col.offsets, perRow: false };
   }
   const inner = col.list ?? col.element ?? col.values ?? null;
-  if (Array.isArray(inner)) return { flat: inner, offsets: null, perRow: true };
+  if (Array.isArray(inner)) return flatten(inner);
   return { flat: [], offsets: [0], perRow: false };
 }
 
@@ -127,7 +152,7 @@ export function routesPayloadFromColumns(cols) {
       path = flat[i];
     } else {
       path = [];
-      for (let k = offsets[i] * 2; k < offsets[i + 1] * 2; k += 2) {
+      for (let k = offsets[i]; k + 1 < offsets[i + 1]; k += 2) {
         path.push([flat[k], flat[k + 1]]);
       }
     }
@@ -236,7 +261,13 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
             ? flat[i]
             : reshapeCoords(flat, offsets, out.volume.length)[i];
           if (!Array.isArray(path) || path.length < 2) continue;
-          edges.push({ path, volume: Number(out.volume[i]) || 0 });
+          edges.push({
+            path,
+            volume: Number(out.volume[i]) || 0,
+            // Optional: sidecars exported before the street-name column
+            // simply highlight nothing when a street is picked.
+            street: out.street ? String(out.street[i] ?? "") : "",
+          });
         }
         state.edges = { route_edges: edges };
         emit();

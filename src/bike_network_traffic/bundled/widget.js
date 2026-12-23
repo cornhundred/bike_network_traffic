@@ -53888,7 +53888,7 @@ function reshapeCoords(values, offsets, n2) {
   const paths = [];
   for (let i2 = 0; i2 < n2; i2 += 1) {
     const path = [];
-    for (let k2 = offsets[i2] * 2; k2 < offsets[i2 + 1] * 2; k2 += 2) {
+    for (let k2 = offsets[i2]; k2 + 1 < offsets[i2 + 1]; k2 += 2) {
       path.push([values[k2], values[k2 + 1]]);
     }
     paths.push(path);
@@ -53897,12 +53897,25 @@ function reshapeCoords(values, offsets, n2) {
 }
 function listParts(col) {
   if (!col) return { flat: [], offsets: [0], perRow: false };
-  if (Array.isArray(col)) return { flat: col, offsets: null, perRow: true };
+  const flatten3 = (rows) => {
+    const flat = [];
+    const offs = [0];
+    for (const v2 of rows) {
+      if (Array.isArray(v2)) {
+        for (const x2 of v2) flat.push(x2);
+      } else if (v2 != null) {
+        flat.push(v2);
+      }
+      offs.push(flat.length);
+    }
+    return { flat, offsets: offs, perRow: false };
+  };
+  if (Array.isArray(col)) return flatten3(col);
   if (Array.isArray(col.values) && Array.isArray(col.offsets)) {
     return { flat: col.values, offsets: col.offsets, perRow: false };
   }
   const inner = col.list ?? col.element ?? col.values ?? null;
-  if (Array.isArray(inner)) return { flat: inner, offsets: null, perRow: true };
+  if (Array.isArray(inner)) return flatten3(inner);
   return { flat: [], offsets: [0], perRow: false };
 }
 function routesPayloadFromColumns(cols) {
@@ -53916,7 +53929,7 @@ function routesPayloadFromColumns(cols) {
       path = flat[i2];
     } else {
       path = [];
-      for (let k2 = offsets[i2] * 2; k2 < offsets[i2 + 1] * 2; k2 += 2) {
+      for (let k2 = offsets[i2]; k2 + 1 < offsets[i2 + 1]; k2 += 2) {
         path.push([flat[k2], flat[k2 + 1]]);
       }
     }
@@ -54000,7 +54013,13 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
         for (let i2 = 0; i2 < out.volume.length; i2 += 1) {
           const path = perRow ? flat[i2] : reshapeCoords(flat, offsets, out.volume.length)[i2];
           if (!Array.isArray(path) || path.length < 2) continue;
-          edges.push({ path, volume: Number(out.volume[i2]) || 0 });
+          edges.push({
+            path,
+            volume: Number(out.volume[i2]) || 0,
+            // Optional: sidecars exported before the street-name column
+            // simply highlight nothing when a street is picked.
+            street: out.street ? String(out.street[i2] ?? "") : ""
+          });
         }
         state.edges = { route_edges: edges };
         emit();
@@ -54158,6 +54177,32 @@ function highlightsForNbhdCluster(clusterId, store) {
     }
   }
   return h2;
+}
+function realRideFilterForSelection(store) {
+  const kind = store.selection_kind.get();
+  if (!kind) return null;
+  const hl = (store.highlights.get() || []).filter(Boolean).map((n2) => String(n2).trim());
+  if (kind === "station") {
+    const focus = String(store.focus.get() || "").trim();
+    return focus ? { origins: /* @__PURE__ */ new Set([focus]), dests: null } : null;
+  }
+  if (kind === "street") {
+    return null;
+  }
+  if (!hl.length) return null;
+  if (kind === "row_dendro") {
+    return { origins: null, dests: new Set(hl) };
+  }
+  if (kind === "mat_cell" && hl.length >= 2) {
+    return { origins: /* @__PURE__ */ new Set([hl[0]]), dests: /* @__PURE__ */ new Set([hl[1]]) };
+  }
+  return { origins: new Set(hl), dests: null };
+}
+function realFilterSig(f2) {
+  if (!f2) return "";
+  const o2 = f2.origins ? Array.from(f2.origins).sort().join(",") : "*";
+  const d2 = f2.dests ? Array.from(f2.dests).sort().join(",") : "*";
+  return `${o2}=>${d2}`;
 }
 function pushRowColMatrixSliceRequest(model, rowIndex2, colIndex) {
   if (!model?.set) return;
@@ -54660,6 +54705,87 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
       return [c2[0], c2[1], c2[2], alpha];
     }
   });
+}
+function buildRouteHighlight(kind, focus, highlights) {
+  if (!kind) return { origins: null, destinations: null, exact: false, streets: null };
+  const hl = (highlights || []).filter(Boolean).map((x2) => String(x2).trim());
+  if (kind === "street") {
+    return hl.length ? { origins: null, destinations: null, exact: false, streets: new Set(hl) } : { origins: null, destinations: null, exact: false, streets: null };
+  }
+  if (kind === "mat_cell") {
+    if (hl.length < 2) return { origins: null, destinations: null, exact: false, streets: null };
+    return { origins: /* @__PURE__ */ new Set([hl[0]]), destinations: /* @__PURE__ */ new Set([hl[1]]), exact: true, streets: null };
+  }
+  if (kind === "row_dendro") {
+    return hl.length ? { origins: null, destinations: new Set(hl), exact: false, streets: null } : { origins: null, destinations: null, exact: false, streets: null };
+  }
+  if (kind === "station") {
+    const f2 = String(focus || "").trim();
+    return f2 ? { origins: /* @__PURE__ */ new Set([f2]), destinations: null, exact: false, streets: null } : { origins: null, destinations: null, exact: false, streets: null };
+  }
+  return hl.length ? { origins: new Set(hl), destinations: null, exact: false, streets: null } : { origins: null, destinations: null, exact: false, streets: null };
+}
+function computeHighlightRows(payload, routeHighlight) {
+  const { origins, destinations, exact, streets } = routeHighlight || {};
+  if (streets && streets.size) {
+    const edgeRows = payload && payload.route_edges || [];
+    if (!Array.isArray(edgeRows)) return [];
+    const rows2 = [];
+    for (const e2 of edgeRows) {
+      const s2 = String(e2 && e2.street || "").trim();
+      if (!s2 || !streets.has(s2)) continue;
+      if (Array.isArray(e2.path) && e2.path.length > 1) rows2.push({ od: s2, path: e2.path });
+    }
+    return rows2;
+  }
+  if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
+  const byOd = payload && payload.route_by_od;
+  const paths = payload && payload.route_paths;
+  if (!byOd || !Array.isArray(paths)) return [];
+  const rows = [];
+  for (const [key, idx] of Object.entries(byOd)) {
+    const sep = key.indexOf(OD_KEY_SEP);
+    if (sep < 0) continue;
+    const o2 = key.slice(0, sep);
+    const d2 = key.slice(sep + OD_KEY_SEP.length);
+    const oHit = origins ? origins.has(o2) : false;
+    const dHit = destinations ? destinations.has(d2) : false;
+    const hit = exact ? oHit && dHit : oHit || dHit;
+    if (!hit) continue;
+    const path = paths[idx];
+    if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path });
+  }
+  return rows;
+}
+function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
+  const alpha = Math.round(235 * Math.max(0, Math.min(1, geoAlpha)));
+  if (alpha <= 0) return null;
+  const data = computeHighlightRows(payload, routeHighlight);
+  if (!data.length) return null;
+  return [
+    new path_layer_default({
+      id: "bike-route-highlight-casing",
+      data,
+      pickable: false,
+      widthUnits: "pixels",
+      widthMinPixels: 2,
+      widthMaxPixels: 12,
+      getPath: (d2) => d2.path,
+      getWidth: 6,
+      getColor: [13, 17, 23, Math.round(alpha * 0.45)]
+    }),
+    new path_layer_default({
+      id: "bike-route-highlight",
+      data,
+      pickable: false,
+      widthUnits: "pixels",
+      widthMinPixels: 1.5,
+      widthMaxPixels: 10,
+      getPath: (d2) => d2.path,
+      getWidth: 3.5,
+      getColor: [255, 200, 60, alpha]
+    })
+  ];
 }
 function makeRouteHotspotLayer(payload, geoAlpha) {
   const spots = payload && payload.route_hotspots;
@@ -55370,6 +55496,65 @@ function render({ model, el }) {
       }
     }
     const acoord = (n2) => n2 && idx[n2]?.coord || (n2 ? coordMap[n2] : void 0);
+    const rowEnt = String(
+      info.row_entity || v2.row_entity || info.row_entity_full && info.row_entity_full.entity || v2.row_entity_full && v2.row_entity_full.entity || model.get("row_entity") || ""
+    ).toLowerCase();
+    const isStationName = (n2) => Boolean(n2 && (idx[n2] || coordMap[n2]));
+    let streetSet = null;
+    const knownStreets = () => {
+      if (streetSet) return streetSet;
+      streetSet = /* @__PURE__ */ new Set();
+      const edgeRows = (store.routes_payload.get() || {}).route_edges || [];
+      for (const e2 of edgeRows) {
+        const s2 = String(e2 && e2.street || "").trim();
+        if (s2) streetSet.add(s2);
+      }
+      return streetSet;
+    };
+    const isStreetName = (n2) => {
+      const s2 = String(n2 || "").trim();
+      return Boolean(s2) && !isStationName(s2) && knownStreets().has(s2);
+    };
+    if (t2 === "row_label" && (rowEnt === "street" || isStreetName(v2.name))) {
+      releasePinnedNbhd();
+      const name2 = String(v2.name || "").trim();
+      const actionKey = `street:${name2}`;
+      if (actionKey === lastActionKey && seq !== lastActionSeq) {
+        setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
+        lastActionKey = null;
+        lastActionSeq = seq;
+        log3(store, "street label toggle off", name2);
+        return;
+      }
+      setDerivedState(store, { focus: "", highlights: [name2], edges: [], kind: "street" });
+      lastActionKey = actionKey;
+      lastActionSeq = seq;
+      log3(store, "street label", name2);
+      return;
+    }
+    if (t2 === "row_dendro") {
+      const rawNames = [
+        ...Array.isArray(v2.selected_names) ? v2.selected_names : [],
+        ...store.selected_rows.get() || []
+      ].map((n2) => String(n2 || "").trim()).filter(Boolean);
+      const uniq = [...new Set(rawNames)];
+      const streetish = rowEnt === "street" || uniq.length > 0 && uniq.every((n2) => !isStationName(n2)) && uniq.some(isStreetName);
+      if (streetish) {
+        releasePinnedNbhd();
+        if (v2.is_unselecting || !uniq.length) {
+          setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
+          lastActionKey = null;
+          lastActionSeq = seq;
+          log3(store, "street dendro clear");
+          return;
+        }
+        setDerivedState(store, { focus: "", highlights: uniq, edges: [], kind: "street" });
+        lastActionKey = `street:${uniq.slice().sort().join("|")}`;
+        lastActionSeq = seq;
+        log3(store, "street dendro", "names", uniq.length);
+        return;
+      }
+    }
     if (t2 === "row_label" || t2 === "col_label") {
       releasePinnedNbhd();
       const name2 = stationFrom(v2.name);
@@ -55476,26 +55661,29 @@ function render({ model, el }) {
       const outEdge = (idx[col]?.out || []).find((e2) => e2.name === row);
       const g2 = outEdge != null ? Number(outEdge.geom_share) : NaN;
       const geom = Number.isFinite(g2) && g2 > 0 ? g2 : Math.sqrt(Math.max(0, p2));
-      const edge = src && dst ? [{
-        source_name: col,
-        target_name: row,
-        direction: "direct",
-        opacity: Math.max(0.2, Math.min(0.98, p2 * 3)),
-        weight: p2,
-        geom_share: geom,
-        trips: outEdge?.trips,
-        source: src,
-        target: dst
-      }] : [];
+      const streetish = rowEnt === "street" || row && !isStationName(row) && isStreetName(row);
+      const edge = streetish || !(src && dst) ? [] : [
+        {
+          source_name: col,
+          target_name: row,
+          direction: "direct",
+          opacity: Math.max(0.2, Math.min(0.98, p2 * 3)),
+          weight: p2,
+          geom_share: geom,
+          trips: outEdge?.trips,
+          source: src,
+          target: dst
+        }
+      ];
       setDerivedState(store, {
         focus: "",
-        highlights: [col, row].filter(Boolean),
+        highlights: streetish ? [row].filter(Boolean) : [col, row].filter(Boolean),
         edges: edge,
-        kind: "mat_cell"
+        kind: streetish ? "street" : "mat_cell"
       });
       lastActionKey = actionKey;
       lastActionSeq = seq;
-      log3(store, "mat", col, "->", row, p2);
+      log3(store, "mat", col, "->", row, p2, streetish ? "(street)" : "");
       return;
     }
     if (t2 === "row_dendro" || t2 === "col_dendro") {
@@ -55629,16 +55817,31 @@ function render({ model, el }) {
     speed: 1,
     lastFrameTs: 0,
     spawnCursor: 0,
-    pool: []
+    pool: [],
+    // Set when the playhead moves (scrub / selection filter) before
+    // `realRidesCtx` is active yet; the next buildLayers pass seeds the
+    // in-flight rides once the context exists.
+    pendingSeed: false
   };
   let realRidesFrame = 0;
+  let lastRealFilterSig = "";
+  let routeHighlight = { origins: null, destinations: null };
+  let realAutoPlayed = false;
+  const isValidRidesPayload = (p2) => Boolean(p2) && Array.isArray(p2.t) && p2.t.length > 0 && Array.isArray(p2.o) && p2.o.length === p2.t.length && Array.isArray(p2.d) && p2.d.length === p2.t.length && Number(p2.hours) > 0;
   let realRidesCtx = {
     active: false,
     payload: null,
     routeGeom: null,
     posLookup: {},
     palRgb: [],
-    stationCluster: null
+    stationCluster: null,
+    // Selection-derived origin/destination station filter (see
+    // realRideFilterForSelection); null = ambient, unfiltered playback.
+    filter: null,
+    // True while a selection filter is active AND real rides can render —
+    // the simulated swarm is suppressed so selected views show only real
+    // observed trips.
+    suppressSim: false
   };
   const ensureSampler = (transitionTopk, stationOutflow) => {
     const tkKeys = transitionTopk ? Object.keys(transitionTopk) : [];
@@ -55713,13 +55916,45 @@ function render({ model, el }) {
       }
     });
   };
+  const __dbg = globalThis.__bikeMapDbg = globalThis.__bikeMapDbg || {
+    spawn: { attempts: 0, nullFilter: 0, nullPos: 0, nullPath: 0, spawned: 0 },
+    lastStep: null,
+    lastRealLayer: null,
+    lastSimLayer: null,
+    lastTick: null,
+    lastBuild: null,
+    // Parquet sidecar streaming progress: {loadedRoutes, totalRoutes, rides,
+    // edges, done}. sidecarError holds the first load failure, if any. A
+    // stalled loadedRoutes or a set sidecarError means the sidecar never
+    // fully arrived — the most common cause of "no rides / dead play bar".
+    sidecar: null,
+    sidecarError: null
+  };
   const spawnRealRide = (idx, ctx2) => {
     const p2 = ctx2.payload;
     const from = p2.stations[p2.o[idx]];
     const to = p2.stations[p2.d[idx]];
-    if (!from || !to || !ctx2.posLookup[from] || !ctx2.posLookup[to]) return null;
+    const f2 = ctx2.filter;
+    if (f2) {
+      if (f2.origins && !f2.origins.has(from)) {
+        __dbg.spawn.nullFilter += 1;
+        return null;
+      }
+      if (f2.dests && !f2.dests.has(to)) {
+        __dbg.spawn.nullFilter += 1;
+        return null;
+      }
+    }
+    if (!from || !to || !ctx2.posLookup[from] || !ctx2.posLookup[to]) {
+      __dbg.spawn.nullPos += 1;
+      return null;
+    }
     const path = routeForOd(ctx2.routeGeom, from, to);
-    if (!path) return null;
+    if (!path) {
+      __dbg.spawn.nullPath += 1;
+      return null;
+    }
+    __dbg.spawn.spawned += 1;
     const durSec = Math.max(1, Number(p2.dur[idx]) || 60);
     const lifeSec = Math.max(
       REAL_RIDE_LIFE_MIN_S,
@@ -55760,6 +55995,16 @@ function render({ model, el }) {
       }
       realPlayer.spawnCursor = hi;
       updatePlayerUi();
+      __dbg.lastStep = {
+        dtMs: Math.round(nowMs - realPlayer.lastFrameTs),
+        prevT: Math.round(prevT),
+        nextT: Math.round(nextT),
+        cursor: hi,
+        spawnedWindow: hi - (hi - (hi - realPlayer.spawnCursor)),
+        pool: realPlayer.pool.length,
+        payloadT: p2.t.length,
+        simPlaying: realPlayer.playing
+      };
     }
     realPlayer.lastFrameTs = nowMs;
   };
@@ -55799,7 +56044,15 @@ function render({ model, el }) {
     }
     pool.length = w2;
     realRidesFrame += 1;
-    if (!pool.length) return null;
+    if (!pool.length) {
+      __dbg.lastRealLayer = { t: Math.round(now), pool: 0, note: "empty" };
+      return null;
+    }
+    __dbg.lastRealLayer = {
+      t: Math.round(now),
+      pool: pool.length,
+      firstPos: pool[0] ? pool[0].position.map((v2) => Math.round(v2 * 1e4) / 1e4) : null
+    };
     return new scatterplot_layer_default({
       id: "real-rides",
       data: pool,
@@ -55831,6 +56084,7 @@ function render({ model, el }) {
     const highlights = new Set(highlightArr);
     const edges = store.edges.get() || [];
     const selectionKind = store.selection_kind.get();
+    routeHighlight = buildRouteHighlight(selectionKind, focus, highlightArr);
     const stationNameSet = new Set(stations.map((d2) => d2.name));
     const overlap = highlightArr.filter((n3) => stationNameSet.has(n3));
     log3(store, "buildLayers", {
@@ -55913,27 +56167,83 @@ function render({ model, el }) {
     const routeGeom = routesActive ? routeGeomFor(routesPayload) : null;
     const useRoutes = Boolean(routeGeom);
     const ridesP = store.rides_payload.get() || {};
-    const realActive = Boolean(store.show_real_rides.get()) && spatialMix < 0.02 && Boolean(routeGeom) && Array.isArray(ridesP.t) && ridesP.t.length > 0 && Array.isArray(ridesP.o) && ridesP.o.length === ridesP.t.length && Array.isArray(ridesP.d) && ridesP.d.length === ridesP.t.length;
+    const realActive = spatialMix < 0.02 && Boolean(routeGeom) && isValidRidesPayload(ridesP);
     if (realActive) {
       const stationCluster = /* @__PURE__ */ new Map();
       for (const s2 of stations) stationCluster.set(s2.name, Number(s2.cluster_id) || 0);
+      const selFilter = realRideFilterForSelection(store);
       realRidesCtx = {
         active: true,
         payload: ridesP,
         routeGeom,
         posLookup,
         palRgb,
-        stationCluster
+        stationCluster,
+        filter: selFilter,
+        suppressSim: Boolean(selFilter)
       };
+      const sig = realFilterSig(selFilter);
+      __dbg.lastBuild = {
+        t: Math.round(performance.now()),
+        realActive: true,
+        showReal: Boolean(store.show_real_rides.get()),
+        showRides: Boolean(store.show_rides.get()),
+        suppressSim: Boolean(selFilter),
+        pool: realPlayer.pool.length,
+        cursor: realPlayer.spawnCursor,
+        poolT: ridesP.t.length,
+        simT: Math.round(realPlayer.simT),
+        playing: realPlayer.playing
+      };
+      if (sig !== lastRealFilterSig) {
+        const wasFiltering = Boolean(lastRealFilterSig);
+        lastRealFilterSig = sig;
+        clearRealRidePool();
+        realPlayer.spawnCursor = upperBoundSorted(ridesP.t, realPlayer.simT);
+        if (selFilter) {
+          if (!realPlayer.playing) {
+            const endT = (Number(ridesP.hours) | 0) * 3600 - 1;
+            if (realPlayer.simT >= endT) {
+              realPlayer.simT = 0;
+              realPlayer.spawnCursor = 0;
+            }
+            realPlayer.playing = true;
+            realPlayer.lastFrameTs = 0;
+            realAutoPlayed = true;
+            store.show_real_rides.set(true);
+            model.set("show_real_rides", true);
+            model.save_changes();
+          }
+          seedActiveRealRides();
+        } else if (realAutoPlayed && wasFiltering) {
+          realAutoPlayed = false;
+          realPlayer.playing = false;
+          store.show_real_rides.set(false);
+          model.set("show_real_rides", false);
+          model.save_changes();
+        } else if (realPlayer.playing || realPlayer.simT > 0) {
+          seedActiveRealRides();
+        }
+        stylePlayerPlayBtn();
+      }
+      if (realPlayer.pendingSeed) {
+        realPlayer.pendingSeed = false;
+        clearRealRidePool();
+        realPlayer.spawnCursor = upperBoundSorted(ridesP.t, realPlayer.simT);
+        seedActiveRealRides();
+      }
       ensureRidesAnimating();
     } else {
+      lastRealFilterSig = "";
       realRidesCtx = {
         active: false,
         payload: null,
         routeGeom: null,
         posLookup: {},
         palRgb: [],
-        stationCluster: null
+        stationCluster: null,
+        filter: null,
+        suppressSim: false
       };
     }
     const cp = store.cluster_polygons.get() || {};
@@ -56179,6 +56489,22 @@ function render({ model, el }) {
         const colNames = model.get("cg_col_names") || [];
         const rowIx = findAxisIndex(rowNames, n3);
         const colIx = findAxisIndex(colNames, n3);
+        if (rowIx >= 0 && colIx < 0) {
+          const name2 = String(rowNames[rowIx] || "").trim();
+          const actionKey = `street:${name2}`;
+          if (actionKey === lastActionKey && linkInteractionSeq !== lastActionSeq) {
+            setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
+            lastActionKey = null;
+            log3(store, "street toggle off (map)", name2);
+            return;
+          }
+          setDerivedState(store, { focus: "", highlights: [name2], edges: [], kind: "street" });
+          lastActionKey = actionKey;
+          lastActionSeq = linkInteractionSeq;
+          log3(store, "street (map)", name2);
+          scheduleRender();
+          return;
+        }
         if (rowIx < 0 || colIx < 0) {
           log3(store, "map click: missing matrix axis index", n3, "row", rowIx, "col", colIx);
           return;
@@ -56272,6 +56598,7 @@ function render({ model, el }) {
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
     const routeStreetLayer = routesActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
     const routeHotspotLayer = routesActive ? makeRouteHotspotLayer(routesPayload, 1 - spatialMix) : null;
+    const highlightLayers = routesActive && spatialMix < 0.5 ? makeRouteHighlightLayer(routesPayload, 1 - spatialMix, routeHighlight) : null;
     const nonRides = [
       basemapLayer(
         basemapAlpha,
@@ -56281,12 +56608,13 @@ function render({ model, el }) {
       polygons,
       ...routeStreetLayer ? [routeStreetLayer] : [],
       ...routeHotspotLayer ? [routeHotspotLayer] : [],
+      ...highlightLayers || [],
       lines,
       points
     ];
     cachedNonRidesLayers = nonRides;
     const extraLayers = [];
-    if (ridesCtx.available) {
+    if (ridesCtx.available && !realRidesCtx.suppressSim) {
       const ridesLayer = makeRidesLayer();
       if (ridesLayer) extraLayers.push(ridesLayer);
     }
@@ -56294,6 +56622,7 @@ function render({ model, el }) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
     }
+    ensureRidesAnimating();
     if (extraLayers.length) {
       return [
         ...nonRides.slice(0, -1),
@@ -56422,8 +56751,8 @@ function render({ model, el }) {
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
   let ridesRaf = 0;
   const updatePlayerUi = () => {
-    const p2 = realRidesCtx.payload;
-    if (!p2) return;
+    const p2 = realRidesCtx.payload || store.rides_payload.get();
+    if (!isValidRidesPayload(p2)) return;
     const hour = Math.max(
       0,
       Math.min((Number(p2.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600))
@@ -56440,7 +56769,7 @@ function render({ model, el }) {
   const ridesTick = () => {
     ridesRaf = 0;
     if (!deck) return;
-    const simOn = store.show_rides.get() && ridesCtx.available;
+    const simOn = store.show_rides.get() && ridesCtx.available && !realRidesCtx.suppressSim;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!simOn && !realOn) return;
     const extraLayers = [];
@@ -56459,12 +56788,29 @@ function render({ model, el }) {
         cachedNonRidesLayers[cachedNonRidesLayers.length - 1]
       ];
       deck.setProps({ layers });
+      __dbg.lastTick = {
+        t: Math.round(performance.now()),
+        simOn,
+        realOn,
+        extra: extraLayers.map((l2) => l2.id),
+        total: layers.length,
+        cached: cachedNonRidesLayers.length
+      };
+    } else {
+      __dbg.lastTick = {
+        t: Math.round(performance.now()),
+        simOn,
+        realOn,
+        extra: extraLayers.length,
+        cached: cachedNonRidesLayers.length,
+        note: "no setProps"
+      };
     }
     ridesRaf = requestAnimationFrame(ridesTick);
   };
   const ensureRidesAnimating = () => {
     if (ridesRaf) return;
-    const simOn = store.show_rides.get() && ridesCtx.available && Object.keys(store.transition_topk.get() || {}).length > 0;
+    const simOn = store.show_rides.get() && ridesCtx.available && !realRidesCtx.suppressSim && Object.keys(store.transition_topk.get() || {}).length > 0;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!simOn && !realOn) return;
     ridesRaf = requestAnimationFrame(ridesTick);
@@ -56473,8 +56819,9 @@ function render({ model, el }) {
   store.transition_topk.subscribe(() => ensureRidesAnimating(), { immediate: false });
   store.show_real_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
   playerPlayBtn.addEventListener("click", () => {
-    const p2 = realRidesCtx.payload;
-    if (!p2) return;
+    const p2 = realRidesCtx.payload || store.rides_payload.get();
+    if (!isValidRidesPayload(p2)) return;
+    realAutoPlayed = false;
     realPlayer.playing = !realPlayer.playing;
     if (realPlayer.playing) {
       const endT = (Number(p2.hours) | 0) * 3600 - 1;
@@ -56495,13 +56842,17 @@ function render({ model, el }) {
     realPlayer.speed = Math.max(0.1, parseFloat(playerSpeedSel.value) || 1);
   });
   playerScrub.addEventListener("input", () => {
-    const p2 = realRidesCtx.payload;
-    if (!p2) return;
+    const p2 = realRidesCtx.payload || store.rides_payload.get();
+    if (!isValidRidesPayload(p2)) return;
     realPlayer.simT = (Number(playerScrub.value) | 0) * 3600;
     realPlayer.lastFrameTs = 0;
     clearRealRidePool();
     realPlayer.spawnCursor = upperBoundSorted(p2.t, realPlayer.simT);
-    seedActiveRealRides();
+    if (realRidesCtx.active) {
+      seedActiveRealRides();
+    } else {
+      realPlayer.pendingSeed = true;
+    }
     updatePlayerUi();
   });
   store.rides_payload.subscribe(
@@ -56548,6 +56899,13 @@ function render({ model, el }) {
             ...s2.hotspots || {}
           });
         }
+        __dbg.sidecar = {
+          loadedRoutes: s2.loadedRoutes,
+          totalRoutes: s2.totalRoutes,
+          rides: s2.rides ? s2.rides.t.length : 0,
+          edges: s2.edges ? s2.edges.route_edges.length : 0,
+          done: s2.loadedRoutes >= s2.totalRoutes && Boolean(s2.rides)
+        };
         log3(store, "parquet sidecar update", {
           routes: s2.loadedRoutes,
           total: s2.totalRoutes,
@@ -56555,7 +56913,10 @@ function render({ model, el }) {
         });
         scheduleRender();
       },
-      onError: (err2) => log3(store, "parquet sidecar error", String(err2))
+      onError: (err2) => {
+        __dbg.sidecarError = String(err2);
+        log3(store, "parquet sidecar error", String(err2));
+      }
     });
   };
   const syncFromModel = () => {
@@ -56595,11 +56956,14 @@ function render({ model, el }) {
     store.transition_topk.set(tk && typeof tk === "object" ? tk : {});
     const so = model.get("station_outflow") || {};
     store.station_outflow.set(so && typeof so === "object" ? so : {});
-    const rp = model.get("routes_payload") || {};
-    store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
+    const sidecarOwnsPayloads = Boolean(store.parquet_url.get());
+    if (!sidecarOwnsPayloads) {
+      const rp = model.get("routes_payload") || {};
+      store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
+      const rl = model.get("rides_payload") || {};
+      store.rides_payload.set(rl && typeof rl === "object" ? rl : {});
+    }
     store.show_routes.set(Boolean(model.get("show_routes") ?? true));
-    const rl = model.get("rides_payload") || {};
-    store.rides_payload.set(rl && typeof rl === "object" ? rl : {});
     store.show_real_rides.set(Boolean(model.get("show_real_rides") ?? false));
     const pqUrl = String(model.get("parquet_url") || "");
     if (pqUrl !== store.parquet_url.get()) {

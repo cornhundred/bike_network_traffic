@@ -1,0 +1,16 @@
+{
+  "name": "bike-network-traffic",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Bike-share network analysis and visualization",
+  "scripts": {
+    "start": "python3 start_dev_server.py",
+    "serve": "python3 -m http.server 8765",
+    "build": "npm --prefix js run build",
+    "build:widget": "npm --prefix js run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yourusername/bike_network_traffic.git"
+  }
+}
