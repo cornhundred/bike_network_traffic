@@ -50,10 +50,16 @@ await new Promise((resolve, reject) => {
       snapshots.push({
         routes: s.routes ? s.routes.route_paths.length : 0,
         loaded: s.loadedRoutes,
+        rides: s.rides ? s.rides.t.length : 0,
         edges: s.edges ? s.edges.route_edges.length : 0,
         hotspots: s.hotspots ? s.hotspots.route_hotspots.length : 0,
       });
-      if (s.loadedRoutes >= s.totalRoutes && s.edges && s.hotspots) {
+      if (
+        s.loadedRoutes >= s.totalRoutes &&
+        s.rides &&
+        s.edges &&
+        s.hotspots
+      ) {
         clearTimeout(timer);
         cancel();
         resolve();
@@ -73,6 +79,7 @@ console.log(
   `first routes at ${firstRoutesAt}ms, full load in ${totalMs}ms`,
 );
 if (last.routes !== manifest.n_routes) throw new Error(`routes incomplete: ${last.routes} != ${manifest.n_routes}`);
+if (last.rides !== manifest.files["rides.parquet"].rows) throw new Error("rides incomplete");
 if (last.edges !== manifest.files["edges.parquet"].rows) throw new Error("edges incomplete");
 if (last.hotspots !== manifest.files["hotspots.parquet"].rows) throw new Error("hotspots incomplete");
 // Monotonic route progress (busiest-first streaming).

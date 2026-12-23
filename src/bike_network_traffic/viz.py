@@ -434,9 +434,10 @@ def make_flow_widget(
     if routes is not None:
         flow.routes_payload = routes.to_widget_payload()
 
-    # Real-ride playback table (optional). Deprecated / inert: ``rides=True``
-    # still builds it from the trips table and a dict ships as-is, but the
-    # front-end no longer renders ride dots, so it is ignored. See
+    # Real-ride playback table (optional). ``rides=True`` builds it from the
+    # trips table and a dict ships as-is; the front-end plays the observed
+    # trips back across the month's hours (play/pause + scrubber + speed),
+    # each dot following its pre-computed street polyline. See
     # rides.build_rides_payload for the wire format.
     if rides is not None:
         if rides is True:
