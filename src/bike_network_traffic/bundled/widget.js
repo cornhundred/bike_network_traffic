@@ -6721,12 +6721,12 @@ var Resource = class {
   /**
    * Create a new Resource. Called from Subclass
    */
-  constructor(device, props, defaultProps15) {
+  constructor(device, props, defaultProps14) {
     if (!device) {
       throw new Error("no device");
     }
     this._device = device;
-    this.props = selectivelyMerge(props, defaultProps15);
+    this.props = selectivelyMerge(props, defaultProps14);
     const id = this.props.id !== "undefined" ? this.props.id : uid(this[Symbol.toStringTag]);
     this.props.id = id;
     this.id = id;
@@ -6819,8 +6819,8 @@ var Resource = class {
     stats.get(`${name2}s Active`).incrementCount();
   }
 };
-function selectivelyMerge(props, defaultProps15) {
-  const mergedProps = { ...defaultProps15 };
+function selectivelyMerge(props, defaultProps14) {
+  const mergedProps = { ...defaultProps14 };
   for (const key in props) {
     if (props[key] !== void 0) {
       mergedProps[key] = props[key];
@@ -7608,8 +7608,8 @@ var Texture = class _Texture extends Resource {
   /** "Time" of last update. Monotonically increasing timestamp */
   updateTimestamp;
   /** Do not use directly. Create with device.createTexture() */
-  constructor(device, props, defaultProps15 = _Texture.defaultProps) {
-    super(device, props, defaultProps15);
+  constructor(device, props, defaultProps14 = _Texture.defaultProps) {
+    super(device, props, defaultProps14);
     this.dimension = this.props.dimension;
     this.format = this.props.format;
     this.width = this.props.width;
@@ -36483,7 +36483,7 @@ var TYPE_DEFINITIONS = {
 };
 function parsePropTypes(propDefs) {
   const propTypes = {};
-  const defaultProps15 = {};
+  const defaultProps14 = {};
   const deprecatedProps = {};
   for (const [propName, propDef] of Object.entries(propDefs)) {
     const deprecated = propDef?.deprecatedFor;
@@ -36492,10 +36492,10 @@ function parsePropTypes(propDefs) {
     } else {
       const propType = parsePropType(propName, propDef);
       propTypes[propName] = propType;
-      defaultProps15[propName] = propType.value;
+      defaultProps14[propName] = propType.value;
     }
   }
-  return { propTypes, defaultProps: defaultProps15, deprecatedProps };
+  return { propTypes, defaultProps: defaultProps14, deprecatedProps };
 }
 function parsePropType(name2, propDef) {
   switch (getTypeOf2(propDef)) {
@@ -36571,11 +36571,11 @@ function getPropsPrototype(componentClass, extensions) {
       }
     }
   }
-  const defaultProps15 = getOwnProperty(componentClass, cacheKey);
-  if (!defaultProps15) {
+  const defaultProps14 = getOwnProperty(componentClass, cacheKey);
+  if (!defaultProps14) {
     return componentClass[cacheKey] = createPropsPrototypeAndTypes(componentClass, extensions || []);
   }
-  return defaultProps15;
+  return defaultProps14;
 }
 function createPropsPrototypeAndTypes(componentClass, extensions) {
   const parent = componentClass.prototype;
@@ -36586,30 +36586,30 @@ function createPropsPrototypeAndTypes(componentClass, extensions) {
   const parentDefaultProps = getPropsPrototype(parentClass);
   const componentDefaultProps = getOwnProperty(componentClass, "defaultProps") || {};
   const componentPropDefs = parsePropTypes(componentDefaultProps);
-  const defaultProps15 = Object.assign(/* @__PURE__ */ Object.create(null), parentDefaultProps, componentPropDefs.defaultProps);
+  const defaultProps14 = Object.assign(/* @__PURE__ */ Object.create(null), parentDefaultProps, componentPropDefs.defaultProps);
   const propTypes = Object.assign(/* @__PURE__ */ Object.create(null), parentDefaultProps?.[PROP_TYPES_SYMBOL], componentPropDefs.propTypes);
   const deprecatedProps = Object.assign(/* @__PURE__ */ Object.create(null), parentDefaultProps?.[DEPRECATED_PROPS_SYMBOL], componentPropDefs.deprecatedProps);
   for (const extension of extensions) {
     const extensionDefaultProps = getPropsPrototype(extension.constructor);
     if (extensionDefaultProps) {
-      Object.assign(defaultProps15, extensionDefaultProps);
+      Object.assign(defaultProps14, extensionDefaultProps);
       Object.assign(propTypes, extensionDefaultProps[PROP_TYPES_SYMBOL]);
       Object.assign(deprecatedProps, extensionDefaultProps[DEPRECATED_PROPS_SYMBOL]);
     }
   }
-  createPropsPrototype(defaultProps15, componentClass);
-  addAsyncPropsToPropPrototype(defaultProps15, propTypes);
-  addDeprecatedPropsToPropPrototype(defaultProps15, deprecatedProps);
-  defaultProps15[PROP_TYPES_SYMBOL] = propTypes;
-  defaultProps15[DEPRECATED_PROPS_SYMBOL] = deprecatedProps;
+  createPropsPrototype(defaultProps14, componentClass);
+  addAsyncPropsToPropPrototype(defaultProps14, propTypes);
+  addDeprecatedPropsToPropPrototype(defaultProps14, deprecatedProps);
+  defaultProps14[PROP_TYPES_SYMBOL] = propTypes;
+  defaultProps14[DEPRECATED_PROPS_SYMBOL] = deprecatedProps;
   if (extensions.length === 0 && !hasOwnProperty(componentClass, "_propTypes")) {
     componentClass._propTypes = propTypes;
   }
-  return defaultProps15;
+  return defaultProps14;
 }
-function createPropsPrototype(defaultProps15, componentClass) {
+function createPropsPrototype(defaultProps14, componentClass) {
   const id = getComponentName(componentClass);
-  Object.defineProperties(defaultProps15, {
+  Object.defineProperties(defaultProps14, {
     // `id` is treated specially because layer might need to override it
     id: {
       writable: true,
@@ -36617,9 +36617,9 @@ function createPropsPrototype(defaultProps15, componentClass) {
     }
   });
 }
-function addDeprecatedPropsToPropPrototype(defaultProps15, deprecatedProps) {
+function addDeprecatedPropsToPropPrototype(defaultProps14, deprecatedProps) {
   for (const propName in deprecatedProps) {
-    Object.defineProperty(defaultProps15, propName, {
+    Object.defineProperty(defaultProps14, propName, {
       enumerable: false,
       set(newValue) {
         const nameStr = `${this.id}: ${propName}`;
@@ -36633,7 +36633,7 @@ function addDeprecatedPropsToPropPrototype(defaultProps15, deprecatedProps) {
     });
   }
 }
-function addAsyncPropsToPropPrototype(defaultProps15, propTypes) {
+function addAsyncPropsToPropPrototype(defaultProps14, propTypes) {
   const defaultValues = {};
   const descriptors = {};
   for (const propName in propTypes) {
@@ -36644,9 +36644,9 @@ function addAsyncPropsToPropPrototype(defaultProps15, propTypes) {
       descriptors[name2] = getDescriptorForAsyncProp(name2);
     }
   }
-  defaultProps15[ASYNC_DEFAULTS_SYMBOL] = defaultValues;
-  defaultProps15[ASYNC_ORIGINAL_SYMBOL] = {};
-  Object.defineProperties(defaultProps15, descriptors);
+  defaultProps14[ASYNC_DEFAULTS_SYMBOL] = defaultValues;
+  defaultProps14[ASYNC_ORIGINAL_SYMBOL] = {};
+  Object.defineProperties(defaultProps14, descriptors);
 }
 function getDescriptorForAsyncProp(name2) {
   return {
@@ -39246,202 +39246,6 @@ IconLayer.defaultProps = defaultProps4;
 IconLayer.layerName = "IconLayer";
 var icon_layer_default = IconLayer;
 
-// node_modules/@deck.gl/layers/dist/line-layer/line-layer-vertex.glsl.js
-var line_layer_vertex_glsl_default = `#version 300 es
-#define SHADER_NAME line-layer-vertex-shader
-in vec3 positions;
-in vec3 instanceSourcePositions;
-in vec3 instanceTargetPositions;
-in vec3 instanceSourcePositions64Low;
-in vec3 instanceTargetPositions64Low;
-in vec4 instanceColors;
-in vec3 instancePickingColors;
-in float instanceWidths;
-uniform float opacity;
-uniform float widthScale;
-uniform float widthMinPixels;
-uniform float widthMaxPixels;
-uniform float useShortestPath;
-uniform int widthUnits;
-out vec4 vColor;
-out vec2 uv;
-vec2 getExtrusionOffset(vec2 line_clipspace, float offset_direction, float width) {
-vec2 dir_screenspace = normalize(line_clipspace * project_uViewportSize);
-dir_screenspace = vec2(-dir_screenspace.y, dir_screenspace.x);
-return dir_screenspace * offset_direction * width / 2.0;
-}
-vec3 splitLine(vec3 a, vec3 b, float x) {
-float t = (x - a.x) / (b.x - a.x);
-return vec3(x, mix(a.yz, b.yz, t));
-}
-void main(void) {
-geometry.worldPosition = instanceSourcePositions;
-geometry.worldPositionAlt = instanceTargetPositions;
-vec3 source_world = instanceSourcePositions;
-vec3 target_world = instanceTargetPositions;
-vec3 source_world_64low = instanceSourcePositions64Low;
-vec3 target_world_64low = instanceTargetPositions64Low;
-if (useShortestPath > 0.5 || useShortestPath < -0.5) {
-source_world.x = mod(source_world.x + 180., 360.0) - 180.;
-target_world.x = mod(target_world.x + 180., 360.0) - 180.;
-float deltaLng = target_world.x - source_world.x;
-if (deltaLng * useShortestPath > 180.) {
-source_world.x += 360. * useShortestPath;
-source_world = splitLine(source_world, target_world, 180. * useShortestPath);
-source_world_64low = vec3(0.0);
-} else if (deltaLng * useShortestPath < -180.) {
-target_world.x += 360. * useShortestPath;
-target_world = splitLine(source_world, target_world, 180. * useShortestPath);
-target_world_64low = vec3(0.0);
-} else if (useShortestPath < 0.) {
-gl_Position = vec4(0.);
-return;
-}
-}
-vec4 source_commonspace;
-vec4 target_commonspace;
-vec4 source = project_position_to_clipspace(source_world, source_world_64low, vec3(0.), source_commonspace);
-vec4 target = project_position_to_clipspace(target_world, target_world_64low, vec3(0.), target_commonspace);
-float segmentIndex = positions.x;
-vec4 p = mix(source, target, segmentIndex);
-geometry.position = mix(source_commonspace, target_commonspace, segmentIndex);
-uv = positions.xy;
-geometry.uv = uv;
-geometry.pickingColor = instancePickingColors;
-float widthPixels = clamp(
-project_size_to_pixel(instanceWidths * widthScale, widthUnits),
-widthMinPixels, widthMaxPixels
-);
-vec3 offset = vec3(
-getExtrusionOffset(target.xy - source.xy, positions.y, widthPixels),
-0.0);
-DECKGL_FILTER_SIZE(offset, geometry);
-DECKGL_FILTER_GL_POSITION(p, geometry);
-gl_Position = p + vec4(project_pixel_size_to_clipspace(offset.xy), 0.0, 0.0);
-vColor = vec4(instanceColors.rgb, instanceColors.a * opacity);
-DECKGL_FILTER_COLOR(vColor, geometry);
-}
-`;
-
-// node_modules/@deck.gl/layers/dist/line-layer/line-layer-fragment.glsl.js
-var line_layer_fragment_glsl_default = `#version 300 es
-#define SHADER_NAME line-layer-fragment-shader
-precision highp float;
-in vec4 vColor;
-in vec2 uv;
-out vec4 fragColor;
-void main(void) {
-geometry.uv = uv;
-fragColor = vColor;
-DECKGL_FILTER_COLOR(fragColor, geometry);
-}
-`;
-
-// node_modules/@deck.gl/layers/dist/line-layer/line-layer.js
-var DEFAULT_COLOR2 = [0, 0, 0, 255];
-var defaultProps5 = {
-  getSourcePosition: { type: "accessor", value: (x2) => x2.sourcePosition },
-  getTargetPosition: { type: "accessor", value: (x2) => x2.targetPosition },
-  getColor: { type: "accessor", value: DEFAULT_COLOR2 },
-  getWidth: { type: "accessor", value: 1 },
-  widthUnits: "pixels",
-  widthScale: { type: "number", value: 1, min: 0 },
-  widthMinPixels: { type: "number", value: 0, min: 0 },
-  widthMaxPixels: { type: "number", value: Number.MAX_SAFE_INTEGER, min: 0 }
-};
-var LineLayer = class extends layer_default {
-  getBounds() {
-    return this.getAttributeManager()?.getBounds([
-      "instanceSourcePositions",
-      "instanceTargetPositions"
-    ]);
-  }
-  getShaders() {
-    return super.getShaders({ vs: line_layer_vertex_glsl_default, fs: line_layer_fragment_glsl_default, modules: [project32_default, picking_default] });
-  }
-  // This layer has its own wrapLongitude logic
-  get wrapLongitude() {
-    return false;
-  }
-  initializeState() {
-    const attributeManager = this.getAttributeManager();
-    attributeManager.addInstanced({
-      instanceSourcePositions: {
-        size: 3,
-        type: "float64",
-        fp64: this.use64bitPositions(),
-        transition: true,
-        accessor: "getSourcePosition"
-      },
-      instanceTargetPositions: {
-        size: 3,
-        type: "float64",
-        fp64: this.use64bitPositions(),
-        transition: true,
-        accessor: "getTargetPosition"
-      },
-      instanceColors: {
-        size: this.props.colorFormat.length,
-        type: "unorm8",
-        transition: true,
-        accessor: "getColor",
-        defaultValue: [0, 0, 0, 255]
-      },
-      instanceWidths: {
-        size: 1,
-        transition: true,
-        accessor: "getWidth",
-        defaultValue: 1
-      }
-    });
-  }
-  updateState(params) {
-    super.updateState(params);
-    if (params.changeFlags.extensionsChanged) {
-      this.state.model?.destroy();
-      this.state.model = this._getModel();
-      this.getAttributeManager().invalidateAll();
-    }
-  }
-  draw({ uniforms }) {
-    const { widthUnits, widthScale, widthMinPixels, widthMaxPixels, wrapLongitude } = this.props;
-    const model = this.state.model;
-    model.setUniforms(uniforms);
-    model.setUniforms({
-      widthUnits: UNIT[widthUnits],
-      widthScale,
-      widthMinPixels,
-      widthMaxPixels,
-      useShortestPath: wrapLongitude ? 1 : 0
-    });
-    model.draw(this.context.renderPass);
-    if (wrapLongitude) {
-      model.setUniforms({
-        useShortestPath: -1
-      });
-      model.draw(this.context.renderPass);
-    }
-  }
-  _getModel() {
-    const positions = [0, -1, 0, 0, 1, 0, 1, -1, 0, 1, 1, 0];
-    return new Model(this.context.device, {
-      ...this.getShaders(),
-      id: this.props.id,
-      bufferLayout: this.getAttributeManager().getBufferLayouts(),
-      geometry: new Geometry({
-        topology: "triangle-strip",
-        attributes: {
-          positions: { size: 3, value: new Float32Array(positions) }
-        }
-      }),
-      isInstanced: true
-    });
-  }
-};
-LineLayer.layerName = "LineLayer";
-LineLayer.defaultProps = defaultProps5;
-var line_layer_default = LineLayer;
-
 // node_modules/@deck.gl/layers/dist/scatterplot-layer/scatterplot-layer-vertex.glsl.js
 var scatterplot_layer_vertex_glsl_default = `#version 300 es
 #define SHADER_NAME scatterplot-layer-vertex-shader
@@ -39551,8 +39355,8 @@ DECKGL_FILTER_COLOR(fragColor, geometry);
 `;
 
 // node_modules/@deck.gl/layers/dist/scatterplot-layer/scatterplot-layer.js
-var DEFAULT_COLOR3 = [0, 0, 0, 255];
-var defaultProps6 = {
+var DEFAULT_COLOR2 = [0, 0, 0, 255];
+var defaultProps5 = {
   radiusUnits: "meters",
   radiusScale: { type: "number", min: 0, value: 1 },
   radiusMinPixels: { type: "number", min: 0, value: 0 },
@@ -39569,8 +39373,8 @@ var defaultProps6 = {
   antialiasing: true,
   getPosition: { type: "accessor", value: (x2) => x2.position },
   getRadius: { type: "accessor", value: 1 },
-  getFillColor: { type: "accessor", value: DEFAULT_COLOR3 },
-  getLineColor: { type: "accessor", value: DEFAULT_COLOR3 },
+  getFillColor: { type: "accessor", value: DEFAULT_COLOR2 },
+  getLineColor: { type: "accessor", value: DEFAULT_COLOR2 },
   getLineWidth: { type: "accessor", value: 1 },
   // deprecated
   strokeWidth: { deprecatedFor: "getLineWidth" },
@@ -39662,7 +39466,7 @@ var ScatterplotLayer = class extends layer_default {
     });
   }
 };
-ScatterplotLayer.defaultProps = defaultProps6;
+ScatterplotLayer.defaultProps = defaultProps5;
 ScatterplotLayer.layerName = "ScatterplotLayer";
 var scatterplot_layer_default = ScatterplotLayer;
 
@@ -40425,8 +40229,8 @@ DECKGL_FILTER_COLOR(fragColor, geometry);
 `;
 
 // node_modules/@deck.gl/layers/dist/path-layer/path-layer.js
-var DEFAULT_COLOR4 = [0, 0, 0, 255];
-var defaultProps7 = {
+var DEFAULT_COLOR3 = [0, 0, 0, 255];
+var defaultProps6 = {
   widthUnits: "meters",
   widthScale: { type: "number", min: 0, value: 1 },
   widthMinPixels: { type: "number", min: 0, value: 0 },
@@ -40437,7 +40241,7 @@ var defaultProps7 = {
   billboard: false,
   _pathType: null,
   getPath: { type: "accessor", value: (object) => object.path },
-  getColor: { type: "accessor", value: DEFAULT_COLOR4 },
+  getColor: { type: "accessor", value: DEFAULT_COLOR3 },
   getWidth: { type: "accessor", value: 1 },
   // deprecated props
   rounded: { deprecatedFor: ["jointRounded", "capRounded"] }
@@ -40505,7 +40309,7 @@ var PathLayer = class extends layer_default {
         type: "unorm8",
         accessor: "getColor",
         transition: ATTRIBUTE_TRANSITION,
-        defaultValue: DEFAULT_COLOR4
+        defaultValue: DEFAULT_COLOR3
       },
       instancePickingColors: {
         size: 4,
@@ -40655,7 +40459,7 @@ var PathLayer = class extends layer_default {
     attribute.value = pathTesselator.get("segmentTypes");
   }
 };
-PathLayer.defaultProps = defaultProps7;
+PathLayer.defaultProps = defaultProps6;
 PathLayer.layerName = "PathLayer";
 var path_layer_default = PathLayer;
 
@@ -41108,8 +40912,8 @@ DECKGL_FILTER_COLOR(fragColor, geometry);
 `;
 
 // node_modules/@deck.gl/layers/dist/solid-polygon-layer/solid-polygon-layer.js
-var DEFAULT_COLOR5 = [0, 0, 0, 255];
-var defaultProps8 = {
+var DEFAULT_COLOR4 = [0, 0, 0, 255];
+var defaultProps7 = {
   filled: true,
   extruded: false,
   wireframe: false,
@@ -41119,8 +40923,8 @@ var defaultProps8 = {
   elevationScale: { type: "number", min: 0, value: 1 },
   getPolygon: { type: "accessor", value: (f2) => f2.polygon },
   getElevation: { type: "accessor", value: 1e3 },
-  getFillColor: { type: "accessor", value: DEFAULT_COLOR5 },
-  getLineColor: { type: "accessor", value: DEFAULT_COLOR5 },
+  getFillColor: { type: "accessor", value: DEFAULT_COLOR4 },
+  getLineColor: { type: "accessor", value: DEFAULT_COLOR4 },
   material: true
 };
 var ATTRIBUTE_TRANSITION2 = {
@@ -41217,7 +41021,7 @@ var SolidPolygonLayer = class extends layer_default {
         stepMode: "dynamic",
         transition: ATTRIBUTE_TRANSITION2,
         accessor: "getFillColor",
-        defaultValue: DEFAULT_COLOR5
+        defaultValue: DEFAULT_COLOR4
       },
       lineColors: {
         size: this.props.colorFormat.length,
@@ -41225,7 +41029,7 @@ var SolidPolygonLayer = class extends layer_default {
         stepMode: "dynamic",
         transition: ATTRIBUTE_TRANSITION2,
         accessor: "getLineColor",
-        defaultValue: DEFAULT_COLOR5
+        defaultValue: DEFAULT_COLOR4
       },
       pickingColors: {
         size: 4,
@@ -41411,7 +41215,7 @@ var SolidPolygonLayer = class extends layer_default {
     attribute.value = this.state.polygonTesselator.get("vertexValid");
   }
 };
-SolidPolygonLayer.defaultProps = defaultProps8;
+SolidPolygonLayer.defaultProps = defaultProps7;
 SolidPolygonLayer.layerName = "SolidPolygonLayer";
 var solid_polygon_layer_default = SolidPolygonLayer;
 
@@ -41452,7 +41256,7 @@ function replaceInRange({ data, getIndex, dataRange, replace }) {
 // node_modules/@deck.gl/layers/dist/polygon-layer/polygon-layer.js
 var defaultLineColor = [0, 0, 0, 255];
 var defaultFillColor = [0, 0, 0, 255];
-var defaultProps9 = {
+var defaultProps8 = {
   stroked: true,
   filled: true,
   extruded: false,
@@ -41609,7 +41413,7 @@ var PolygonLayer = class extends composite_layer_default {
   }
 };
 PolygonLayer.layerName = "PolygonLayer";
-PolygonLayer.defaultProps = defaultProps9;
+PolygonLayer.defaultProps = defaultProps8;
 var polygon_layer_default = PolygonLayer;
 
 // node_modules/@deck.gl/layers/dist/geojson-layer/geojson-binary.js
@@ -41697,7 +41501,7 @@ DECKGL_FILTER_COLOR(fragColor, geometry);
 // node_modules/@deck.gl/layers/dist/text-layer/multi-icon-layer/multi-icon-layer.js
 var DEFAULT_BUFFER2 = 192 / 256;
 var EMPTY_ARRAY3 = [];
-var defaultProps10 = {
+var defaultProps9 = {
   getIconOffsets: { type: "accessor", value: (x2) => x2.offsets },
   alphaCutoff: 1e-3,
   smoothing: 0.1,
@@ -41773,7 +41577,7 @@ var MultiIconLayer = class extends icon_layer_default {
     return icons ? Array.from(icons).flatMap((icon) => super.getInstanceIconFrame(icon)) : EMPTY_ARRAY3;
   }
 };
-MultiIconLayer.defaultProps = defaultProps10;
+MultiIconLayer.defaultProps = defaultProps9;
 MultiIconLayer.layerName = "MultiIconLayer";
 var multi_icon_layer_default = MultiIconLayer;
 
@@ -42395,7 +42199,7 @@ DECKGL_FILTER_COLOR(fragColor, geometry);
 `;
 
 // node_modules/@deck.gl/layers/dist/text-layer/text-background-layer/text-background-layer.js
-var defaultProps11 = {
+var defaultProps10 = {
   billboard: true,
   sizeScale: 1,
   sizeUnits: "pixels",
@@ -42511,7 +42315,7 @@ var TextBackgroundLayer = class extends layer_default {
     });
   }
 };
-TextBackgroundLayer.defaultProps = defaultProps11;
+TextBackgroundLayer.defaultProps = defaultProps10;
 TextBackgroundLayer.layerName = "TextBackgroundLayer";
 var text_background_layer_default = TextBackgroundLayer;
 
@@ -42526,9 +42330,9 @@ var ALIGNMENT_BASELINE = {
   center: 0,
   bottom: -1
 };
-var DEFAULT_COLOR6 = [0, 0, 0, 255];
+var DEFAULT_COLOR5 = [0, 0, 0, 255];
 var DEFAULT_LINE_HEIGHT = 1;
-var defaultProps12 = {
+var defaultProps11 = {
   billboard: true,
   sizeScale: 1,
   sizeUnits: "pixels",
@@ -42536,7 +42340,7 @@ var defaultProps12 = {
   sizeMaxPixels: Number.MAX_SAFE_INTEGER,
   background: false,
   getBackgroundColor: { type: "accessor", value: [255, 255, 255, 255] },
-  getBorderColor: { type: "accessor", value: DEFAULT_COLOR6 },
+  getBorderColor: { type: "accessor", value: DEFAULT_COLOR5 },
   getBorderWidth: { type: "accessor", value: 0 },
   backgroundPadding: { type: "array", value: [0, 0, 0, 0] },
   characterSet: { type: "object", value: DEFAULT_FONT_SETTINGS.characterSet },
@@ -42544,14 +42348,14 @@ var defaultProps12 = {
   fontWeight: DEFAULT_FONT_SETTINGS.fontWeight,
   lineHeight: DEFAULT_LINE_HEIGHT,
   outlineWidth: { type: "number", value: 0, min: 0 },
-  outlineColor: { type: "color", value: DEFAULT_COLOR6 },
+  outlineColor: { type: "color", value: DEFAULT_COLOR5 },
   fontSettings: { type: "object", value: {}, compare: 1 },
   // auto wrapping options
   wordBreak: "break-word",
   maxWidth: { type: "number", value: -1 },
   getText: { type: "accessor", value: (x2) => x2.text },
   getPosition: { type: "accessor", value: (x2) => x2.position },
-  getColor: { type: "accessor", value: DEFAULT_COLOR6 },
+  getColor: { type: "accessor", value: DEFAULT_COLOR5 },
   getSize: { type: "accessor", value: 32 },
   getAngle: { type: "accessor", value: 0 },
   getTextAnchor: { type: "accessor", value: "middle" },
@@ -42814,7 +42618,7 @@ var TextLayer = class extends composite_layer_default {
     setFontAtlasCacheLimit(limit);
   }
 };
-TextLayer.defaultProps = defaultProps12;
+TextLayer.defaultProps = defaultProps11;
 TextLayer.layerName = "TextLayer";
 var text_layer_default = TextLayer;
 
@@ -43170,7 +42974,7 @@ function createLayerPropsFromBinary(geojsonBinary, encodePickingColor) {
 
 // node_modules/@deck.gl/layers/dist/geojson-layer/geojson-layer.js
 var FEATURE_TYPES = ["points", "linestrings", "polygons"];
-var defaultProps13 = {
+var defaultProps12 = {
   ...getDefaultProps(POINT_LAYER.circle),
   ...getDefaultProps(POINT_LAYER.icon),
   ...getDefaultProps(POINT_LAYER.text),
@@ -43367,7 +43171,7 @@ var GeoJsonLayer = class extends composite_layer_default {
   }
 };
 GeoJsonLayer.layerName = "GeoJsonLayer";
-GeoJsonLayer.defaultProps = defaultProps13;
+GeoJsonLayer.defaultProps = defaultProps12;
 var geojson_layer_default = GeoJsonLayer;
 
 // node_modules/@deck.gl/geo-layers/dist/tileset-2d/tile-2d-header.js
@@ -45033,7 +44837,7 @@ function getPlaceholderInChildren(tile) {
 }
 
 // node_modules/@deck.gl/geo-layers/dist/tile-layer/tile-layer.js
-var defaultProps14 = {
+var defaultProps13 = {
   TilesetClass: Tileset2D,
   data: { type: "data", value: [] },
   dataComparator: urlType.equal,
@@ -45211,7 +45015,7 @@ var TileLayer = class extends composite_layer_default {
     return this.state.tileset.isTileVisible(tile, cullRect);
   }
 };
-TileLayer.defaultProps = defaultProps14;
+TileLayer.defaultProps = defaultProps13;
 TileLayer.layerName = "TileLayer";
 var tile_layer_default = TileLayer;
 
@@ -54168,6 +53972,13 @@ var createStore = () => ({
   // Empty payload hides the playback bar; show_real_rides toggles the dots.
   rides_payload: Observable({}),
   show_real_rides: Observable(false),
+  // Per-origin top-K transition probabilities (Python
+  // viz.compute_transition_topk): {origin: [[dest, P(dest|origin)], ...]},
+  // sorted descending, truncated at k=50. Colors the selection route
+  // highlights so a station click shows its strongest *real* routes (with
+  // their probability distribution) instead of crow-flies lines. Synced from
+  // the `transition_topk` traitlet; empty when the matrix is unavailable.
+  transition_topk: Observable({}),
   // Parquet sidecar streaming (parquet_loader.mjs): when non-empty, the
   // widget fetches manifest.json + routes/rides/edges/hotspots parquet over
   // HTTP instead of relying on the embedded JSON payloads above. Decoded row
@@ -54398,6 +54209,50 @@ var REAL_RIDE_MAX_DUR_SECS = 7200;
 var REAL_RIDE_SEED_CAP = 1500;
 var REAL_RIDE_DOT_ZOOM_OUT = 8.5;
 var REAL_RIDE_DOT_ZOOM_IN = 10;
+var ROUTE_SIDE_OFFSET_M = 10;
+function offsetPathRight(coords, meters) {
+  if (!Array.isArray(coords) || coords.length < 2 || !(meters > 0)) return coords;
+  const M_PER_DEG = 111320;
+  const n2 = coords.length;
+  const out = new Array(n2);
+  for (let i2 = 0; i2 < n2; i2 += 1) {
+    const lng = coords[i2][0];
+    const lat = coords[i2][1];
+    const cosLat = Math.cos(lat * Math.PI / 180) || 1;
+    let ex = 0;
+    let ey = 0;
+    if (i2 > 0) {
+      const dx = (lng - coords[i2 - 1][0]) * M_PER_DEG * cosLat;
+      const dy = (lat - coords[i2 - 1][1]) * M_PER_DEG;
+      const len4 = Math.hypot(dx, dy);
+      if (len4 > 0) {
+        ex += dx / len4;
+        ey += dy / len4;
+      }
+    }
+    if (i2 < n2 - 1) {
+      const dx = (coords[i2 + 1][0] - lng) * M_PER_DEG * cosLat;
+      const dy = (coords[i2 + 1][1] - lat) * M_PER_DEG;
+      const len4 = Math.hypot(dx, dy);
+      if (len4 > 0) {
+        ex += dx / len4;
+        ey += dy / len4;
+      }
+    }
+    const elen = Math.hypot(ex, ey);
+    if (elen === 0) {
+      out[i2] = [lng, lat];
+      continue;
+    }
+    ex /= elen;
+    ey /= elen;
+    out[i2] = [
+      lng + meters * ey / (M_PER_DEG * cosLat),
+      lat - meters * ex / M_PER_DEG
+    ];
+  }
+  return out;
+}
 var routeGeomCache = /* @__PURE__ */ new WeakMap();
 function routeGeomFor(payload) {
   if (!payload || typeof payload !== "object") return null;
@@ -54415,7 +54270,7 @@ function routeGeomFor(payload) {
     routeGeomCache.set(payload, geom);
   }
   for (let i2 = geom.builtCount; i2 < pathsRaw.length; i2 += 1) {
-    const coords = pathsRaw[i2];
+    const coords = offsetPathRight(pathsRaw[i2], ROUTE_SIDE_OFFSET_M);
     const cum = [0];
     let total = 0;
     for (let j2 = 1; j2 < coords.length; j2 += 1) {
@@ -54540,12 +54395,48 @@ function buildRouteHighlight(kind, focus, highlights) {
   }
   if (kind === "station") {
     const f2 = String(focus || "").trim();
-    return f2 ? { origins: /* @__PURE__ */ new Set([f2]), destinations: null, exact: false, streets: null } : { origins: null, destinations: null, exact: false, streets: null };
+    return f2 ? { origins: /* @__PURE__ */ new Set([f2]), destinations: null, exact: false, streets: null, focus: f2 } : { origins: null, destinations: null, exact: false, streets: null };
   }
   return hl.length ? { origins: new Set(hl), destinations: null, exact: false, streets: null } : { origins: null, destinations: null, exact: false, streets: null };
 }
-function computeHighlightRows(payload, routeHighlight) {
-  const { origins, destinations, exact, streets } = routeHighlight || {};
+var MAX_HIGHLIGHT_ROWS = 1500;
+var PROB_RGB_LO = [64, 130, 255];
+var PROB_RGB_HI = [255, 190, 60];
+var probRgb = (t2) => [
+  Math.round(PROB_RGB_LO[0] + (PROB_RGB_HI[0] - PROB_RGB_LO[0]) * t2),
+  Math.round(PROB_RGB_LO[1] + (PROB_RGB_HI[1] - PROB_RGB_LO[1]) * t2),
+  Math.round(PROB_RGB_LO[2] + (PROB_RGB_HI[2] - PROB_RGB_LO[2]) * t2)
+];
+var _topkMapCache = { src: null, map: null };
+function topkMap(topk) {
+  if (_topkMapCache.src === topk) return _topkMapCache.map;
+  const map3 = /* @__PURE__ */ new Map();
+  for (const [origin, pairs] of Object.entries(topk || {})) {
+    const inner = /* @__PURE__ */ new Map();
+    for (const pr of pairs || []) inner.set(String(pr[0]), Number(pr[1]) || 0);
+    map3.set(origin, inner);
+  }
+  _topkMapCache = { src: topk, map: map3 };
+  return map3;
+}
+var _topkDestCache = { src: null, map: null };
+function topkDestIndex(topk) {
+  if (_topkDestCache.src === topk) return _topkDestCache.map;
+  const map3 = /* @__PURE__ */ new Map();
+  for (const [origin, pairs] of Object.entries(topk || {})) {
+    for (const pr of pairs || []) {
+      const dest = String(pr[0]);
+      let arr = map3.get(dest);
+      if (!arr) map3.set(dest, arr = []);
+      arr.push([origin, Number(pr[1]) || 0]);
+    }
+  }
+  _topkDestCache = { src: topk, map: map3 };
+  return map3;
+}
+function computeHighlightRows(payload, routeHighlight, topk) {
+  const { origins, destinations, exact, streets, focus } = routeHighlight || {};
+  const hasTopk = Boolean(topk) && Object.keys(topk).length > 0;
   if (streets && streets.size) {
     const edgeRows = payload && payload.route_edges || [];
     if (!Array.isArray(edgeRows)) return [];
@@ -54553,14 +54444,35 @@ function computeHighlightRows(payload, routeHighlight) {
     for (const e2 of edgeRows) {
       const s2 = String(e2 && e2.street || "").trim();
       if (!s2 || !streets.has(s2)) continue;
-      if (Array.isArray(e2.path) && e2.path.length > 1) rows2.push({ od: s2, path: e2.path });
+      if (Array.isArray(e2.path) && e2.path.length > 1) rows2.push({ od: s2, path: e2.path, p: null });
     }
     return rows2;
   }
-  if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
   const byOd = payload && payload.route_by_od;
   const paths = payload && payload.route_paths;
   if (!byOd || !Array.isArray(paths)) return [];
+  if (focus && hasTopk) {
+    const rows2 = [];
+    const seen = /* @__PURE__ */ new Set();
+    const addRow = (o2, d2, w2) => {
+      const key = `${o2}${OD_KEY_SEP}${d2}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const idx = byOd[key];
+      if (idx == null) return;
+      const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
+      if (Array.isArray(path) && path.length > 1) rows2.push({ od: key, path, p: w2 });
+    };
+    for (const entry of topk[focus] || []) {
+      addRow(focus, String(entry[0]), Number(entry[1]) || 0);
+    }
+    for (const entry of topkDestIndex(topk).get(focus) || []) {
+      addRow(String(entry[0]), focus, Number(entry[1]) || 0);
+    }
+    if (rows2.length) return rows2.slice(0, MAX_HIGHLIGHT_ROWS);
+  }
+  if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
+  const tmap = hasTopk ? topkMap(topk) : null;
   const rows = [];
   for (const [key, idx] of Object.entries(byOd)) {
     const sep = key.indexOf(OD_KEY_SEP);
@@ -54571,16 +54483,34 @@ function computeHighlightRows(payload, routeHighlight) {
     const dHit = destinations ? destinations.has(d2) : false;
     const hit = exact ? oHit && dHit : oHit || dHit;
     if (!hit) continue;
-    const path = paths[idx];
-    if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path });
+    const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
+    if (!Array.isArray(path) || path.length < 2) continue;
+    let p2 = null;
+    if (tmap) {
+      const inner = tmap.get(o2);
+      if (inner) {
+        const pw = inner.get(d2);
+        if (pw != null) p2 = pw;
+      }
+    }
+    rows.push({ od: key, path, p: p2 });
+    if (rows.length >= MAX_HIGHLIGHT_ROWS) break;
   }
   return rows;
 }
-function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
+function makeRouteHighlightLayers(data, geoAlpha) {
   const alpha = Math.round(235 * Math.max(0, Math.min(1, geoAlpha)));
-  if (alpha <= 0) return null;
-  const data = computeHighlightRows(payload, routeHighlight);
-  if (!data.length) return null;
+  if (alpha <= 0 || !data || !data.length) return null;
+  let pmax = 0;
+  let hasP = false;
+  for (const d2 of data) {
+    if (d2.p != null) {
+      hasP = true;
+      if (d2.p > pmax) pmax = d2.p;
+    }
+  }
+  const inv = pmax > 0 ? 1 / pmax : 0;
+  const tFor = (d2) => hasP && d2.p != null ? Math.sqrt(Math.max(0, Math.min(1, d2.p * inv))) : null;
   return [
     new path_layer_default({
       id: "bike-route-highlight-casing",
@@ -54601,34 +54531,18 @@ function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
       widthMinPixels: 1.5,
       widthMaxPixels: 10,
       getPath: (d2) => d2.path,
-      getWidth: 3.5,
-      getColor: [255, 200, 60, alpha]
+      getWidth: (d2) => {
+        const t2 = tFor(d2);
+        return t2 == null ? 3.5 : 2 + 2.5 * t2;
+      },
+      getColor: (d2) => {
+        const t2 = tFor(d2);
+        if (t2 == null) return [255, 200, 60, alpha];
+        const [r2, g2, b2] = probRgb(t2);
+        return [r2, g2, b2, alpha];
+      }
     })
   ];
-}
-function makeRouteHotspotLayer(payload, geoAlpha) {
-  const spots = payload && payload.route_hotspots;
-  if (!Array.isArray(spots) || !spots.length) return null;
-  const fade = Math.max(0, Math.min(1, geoAlpha));
-  if (fade <= 0) return null;
-  let vmax = 0;
-  for (const s2 of spots) vmax = Math.max(vmax, Number(s2.volume) || 0);
-  if (vmax <= 0) return null;
-  const invVmax = 1 / vmax;
-  return new scatterplot_layer_default({
-    id: "bike-route-hotspots",
-    data: spots,
-    pickable: false,
-    radiusUnits: "pixels",
-    radiusMinPixels: 1.5,
-    radiusMaxPixels: 14,
-    getPosition: (d2) => [Number(d2.lng), Number(d2.lat)],
-    getRadius: (d2) => 2 + 9 * Math.sqrt((Number(d2.volume) || 0) * invVmax),
-    getFillColor: (d2) => {
-      const a2 = Math.round((40 + 175 * Math.sqrt((Number(d2.volume) || 0) * invVmax)) * fade);
-      return [ROUTE_RED_RGB[0], ROUTE_RED_RGB[1], ROUTE_RED_RGB[2], a2];
-    }
-  });
 }
 function fitViewState(stations) {
   if (!stations.length) return { longitude: -73.98, latitude: 40.75, zoom: 10.5, pitch: 0, bearing: 0 };
@@ -55256,6 +55170,7 @@ function render({ model, el }) {
   let realRidesFrame = 0;
   let lastRealFilterSig = "";
   let realAutoPlayed = false;
+  let realAutoStartedOnLoad = false;
   let realRidesCtx = {
     active: false,
     payload: null,
@@ -55403,11 +55318,10 @@ function render({ model, el }) {
       getRadius: 1.7,
       getPosition: (d2) => d2.position,
       getFillColor: (d2) => [d2.color[0], d2.color[1], d2.color[2], Math.round(235 * zoomFade)],
-      stroked: true,
-      lineWidthUnits: "pixels",
-      lineWidthMinPixels: 0.6,
-      getLineWidth: 0.9,
-      getLineColor: [30, 34, 42, Math.round(190 * zoomFade)],
+      // No dark casing: each dot is a solid fill in its origin station's
+      // neighborhood color (assigned at spawn via clusterRgbFromId), so the
+      // whole dot reads as the origin's cluster rather than a black-ringed
+      // speck on top of the red street lines.
       updateTriggers: {
         getPosition: realRidesFrame,
         getFillColor: realRidesFrame
@@ -55419,7 +55333,6 @@ function render({ model, el }) {
     const focus = store.focus.get();
     const highlightArr = store.highlights.get() || [];
     const highlights = new Set(highlightArr);
-    const edges = store.edges.get() || [];
     const selectionKind = store.selection_kind.get();
     routeHighlight = buildRouteHighlight(selectionKind, focus, highlightArr);
     const stationNameSet = new Set(stations.map((d2) => d2.name));
@@ -55430,7 +55343,7 @@ function render({ model, el }) {
       overlap: overlap.length,
       sample: overlap.slice(0, 5),
       stations: stations.length,
-      edges: edges.length,
+      edges: (store.edges.get() || []).length,
       version: renderVersion
     });
     const hasSel = Boolean(focus) || highlights.size > 0;
@@ -55520,6 +55433,17 @@ function render({ model, el }) {
         filter: selFilter
       };
       const sig = realFilterSig(selFilter);
+      if (!realAutoStartedOnLoad && !selFilter) {
+        realAutoStartedOnLoad = true;
+        if (!realPlayer.playing) {
+          realPlayer.playing = true;
+          realPlayer.lastFrameTs = 0;
+          store.show_real_rides.set(true);
+          model.set("show_real_rides", true);
+          model.save_changes();
+        }
+        ensureRidesAnimating();
+      }
       __dbg.lastBuild = {
         t: Math.round(performance.now()),
         realActive: true,
@@ -55853,46 +55777,14 @@ function render({ model, el }) {
         log3(store, "map click -> row_col request", n3, rowIx, colIx);
       }
     });
-    const lineWidthFor = (d2) => {
-      if (d2.direction === "direct") {
-        const g3 = Number(d2.geom_share);
-        const x2 = Number.isFinite(g3) ? Math.min(1, Math.max(0, g3)) : 0;
-        return 4 + 14 * x2;
-      }
-      const g2 = Number(d2.geom_share);
-      if (Number.isFinite(g2) && g2 > 0) {
-        const x2 = Math.min(1, g2);
-        return 4 + 22 * x2 ** 0.92;
-      }
-      return 2.5;
-    };
-    const lines = new line_layer_default({
-      id: "bike-flow-lines",
-      data: edges,
-      widthUnits: "pixels",
-      getSourcePosition: (d2) => posLookup[d2.source_name] || d2.source,
-      getTargetPosition: (d2) => posLookup[d2.target_name] || d2.target,
-      getWidth: lineWidthFor,
-      updateTriggers: {
-        getWidth: [styleKey, renderVersion],
-        getSourcePosition: [spatialMix, renderVersion],
-        getTargetPosition: [spatialMix, renderVersion]
-      },
-      getColor: (d2) => {
-        const a2 = Math.round(Math.max(0, Math.min(1, Number(d2.opacity) || 0)) * 255);
-        if (d2.direction === "in") return [70, 150, 255, a2];
-        if (d2.direction === "out") return [255, 70, 70, a2];
-        return [24, 28, 36, Math.max(220, a2)];
-      }
-    });
     const basemapOpacity = Math.max(
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
     );
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
     const routeStreetLayer = routesActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
-    const routeHotspotLayer = routesActive ? makeRouteHotspotLayer(routesPayload, 1 - spatialMix) : null;
-    const highlightLayers = routesActive && spatialMix < 0.5 ? makeRouteHighlightLayer(routesPayload, 1 - spatialMix, routeHighlight) : null;
+    const highlightData = routesActive && spatialMix < 0.5 ? computeHighlightRows(routesPayload, routeHighlight, store.transition_topk.get()) : [];
+    const highlightLayers = makeRouteHighlightLayers(highlightData, 1 - spatialMix);
     const nonRides = [
       basemapLayer(
         basemapAlpha,
@@ -55901,9 +55793,7 @@ function render({ model, el }) {
       ),
       polygons,
       ...routeStreetLayer ? [routeStreetLayer] : [],
-      ...routeHotspotLayer ? [routeHotspotLayer] : [],
       ...highlightLayers || [],
-      lines,
       points
     ];
     cachedNonRidesLayers = nonRides;
@@ -56239,6 +56129,8 @@ function render({ model, el }) {
     }
     store.show_routes.set(Boolean(model.get("show_routes") ?? true));
     store.show_real_rides.set(Boolean(model.get("show_real_rides") ?? false));
+    const tk = model.get("transition_topk") || {};
+    store.transition_topk.set(tk && typeof tk === "object" ? tk : {});
     const pqUrl = String(model.get("parquet_url") || "");
     if (pqUrl !== store.parquet_url.get()) {
       store.parquet_url.set(pqUrl);
@@ -56286,6 +56178,7 @@ function render({ model, el }) {
     "show_routes",
     "rides_payload",
     "show_real_rides",
+    "transition_topk",
     "parquet_url",
     "basemap_url",
     "basemap_tile_size",

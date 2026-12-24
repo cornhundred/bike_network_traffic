@@ -1,7 +1,6 @@
 import {
   BitmapLayer,
   Deck,
-  LineLayer,
   PathLayer,
   PolygonLayer,
   ScatterplotLayer,
@@ -91,6 +90,13 @@ const createStore = () => ({
   // Empty payload hides the playback bar; show_real_rides toggles the dots.
   rides_payload: Observable({}),
   show_real_rides: Observable(false),
+  // Per-origin top-K transition probabilities (Python
+  // viz.compute_transition_topk): {origin: [[dest, P(dest|origin)], ...]},
+  // sorted descending, truncated at k=50. Colors the selection route
+  // highlights so a station click shows its strongest *real* routes (with
+  // their probability distribution) instead of crow-flies lines. Synced from
+  // the `transition_topk` traitlet; empty when the matrix is unavailable.
+  transition_topk: Observable({}),
   // Parquet sidecar streaming (parquet_loader.mjs): when non-empty, the
   // widget fetches manifest.json + routes/rides/edges/hotspots parquet over
   // HTTP instead of relying on the embedded JSON payloads above. Decoded row
@@ -322,7 +328,9 @@ function clusterFillColor(clusterId, paletteRgb) {
   return clusterFillWithAlpha(clusterId, 228, paletteRgb);
 }
 
-/** Same endpoints as LineLayer getColor: out red, in blue. */
+/** Red/blue out-vs-in pair used by the hub + neighbor flow emphasis (these
+ * were the crow-flies LineLayer's endpoints; the layer itself was removed —
+ * station clicks show real street routes instead). */
 const FLOW_OUT_RGB = [255, 70, 70];
 const FLOW_IN_RGB = [70, 150, 255];
 
@@ -391,6 +399,67 @@ const REAL_RIDE_DOT_ZOOM_IN = 10.0;
 // pair without one simply doesn't spawn (no crow-flight fallbacks).
 // ---------------------------------------------------------------------------
 
+/**
+ * Lateral "keep right" offset for directed route polylines. Shifts every
+ * vertex to the right of its local travel direction by `ROUTE_SIDE_OFFSET_M`
+ * meters, so opposing OD flows (A->B vs B->A) separate onto opposite sides of
+ * a shared street instead of drawing on top of each other — directionality
+ * becomes readable at street-level zoom. Computed in a local equirectangular
+ * metric frame (meters-per-degree scaled by cos(lat)) and converted back to
+ * [lng, lat]; each vertex uses the averaged incoming/outgoing unit direction
+ * so the polyline stays connected through corners. Returns the input unchanged
+ * when it is too short or the offset is non-positive. Pure (no mutation), so
+ * the source payload's route_paths are left intact.
+ */
+const ROUTE_SIDE_OFFSET_M = 10;
+
+function offsetPathRight(coords, meters) {
+  if (!Array.isArray(coords) || coords.length < 2 || !(meters > 0)) return coords;
+  const M_PER_DEG = 111320; // meters per degree of latitude (approx, spherical)
+  const n = coords.length;
+  const out = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const lng = coords[i][0];
+    const lat = coords[i][1];
+    const cosLat = Math.cos((lat * Math.PI) / 180) || 1;
+    // Unit travel direction (east, north), averaged over the adjacent segments.
+    let ex = 0;
+    let ey = 0;
+    if (i > 0) {
+      const dx = (lng - coords[i - 1][0]) * M_PER_DEG * cosLat;
+      const dy = (lat - coords[i - 1][1]) * M_PER_DEG;
+      const len = Math.hypot(dx, dy);
+      if (len > 0) {
+        ex += dx / len;
+        ey += dy / len;
+      }
+    }
+    if (i < n - 1) {
+      const dx = (coords[i + 1][0] - lng) * M_PER_DEG * cosLat;
+      const dy = (coords[i + 1][1] - lat) * M_PER_DEG;
+      const len = Math.hypot(dx, dy);
+      if (len > 0) {
+        ex += dx / len;
+        ey += dy / len;
+      }
+    }
+    const elen = Math.hypot(ex, ey);
+    if (elen === 0) {
+      out[i] = [lng, lat];
+      continue;
+    }
+    ex /= elen;
+    ey /= elen;
+    // Right of travel (east, north) is (north, -east) = (ey, -ex); convert the
+    // meter offset back to degrees of longitude / latitude.
+    out[i] = [
+      lng + (meters * ey) / (M_PER_DEG * cosLat),
+      lat - (meters * ex) / M_PER_DEG,
+    ];
+  }
+  return out;
+}
+
 const routeGeomCache = new WeakMap();
 
 /** Build (and memoize per payload object) arc-length tables for all paths.
@@ -420,7 +489,7 @@ function routeGeomFor(payload) {
     routeGeomCache.set(payload, geom);
   }
   for (let i = geom.builtCount; i < pathsRaw.length; i += 1) {
-    const coords = pathsRaw[i];
+    const coords = offsetPathRight(pathsRaw[i], ROUTE_SIDE_OFFSET_M);
     const cum = [0];
     let total = 0;
     for (let j = 1; j < coords.length; j += 1) {
@@ -610,7 +679,7 @@ function buildRouteHighlight(kind, focus, highlights) {
   if (kind === 'station') {
     const f = String(focus || '').trim();
     return f
-      ? { origins: new Set([f]), destinations: null, exact: false, streets: null }
+      ? { origins: new Set([f]), destinations: null, exact: false, streets: null, focus: f }
       : { origins: null, destinations: null, exact: false, streets: null };
   }
   return hl.length
@@ -618,15 +687,77 @@ function buildRouteHighlight(kind, focus, highlights) {
     : { origins: null, destinations: null, exact: false, streets: null };
 }
 
+// ---------------------------------------------------------------------------
+// Transition-probability helpers (wire format from Python
+// viz.compute_transition_topk: {origin: [[dest, P(dest|origin)], ...]}).
+// ---------------------------------------------------------------------------
+
+/** Max highlight rows drawn for one selection (dendrogram-click safety cap). */
+const MAX_HIGHLIGHT_ROWS = 1500;
+
+/** Probability color ramp for route highlights: cool blue (rare OD) -> warm
+ * amber (strong OD). Distinct from the always-on red street layer and from
+ * the old in/out flow-line colors. */
+const PROB_RGB_LO = [64, 130, 255];
+const PROB_RGB_HI = [255, 190, 60];
+const probRgb = (t) => [
+  Math.round(PROB_RGB_LO[0] + (PROB_RGB_HI[0] - PROB_RGB_LO[0]) * t),
+  Math.round(PROB_RGB_LO[1] + (PROB_RGB_HI[1] - PROB_RGB_LO[1]) * t),
+  Math.round(PROB_RGB_LO[2] + (PROB_RGB_HI[2] - PROB_RGB_LO[2]) * t),
+];
+
+/** Memoized origin -> Map(dest -> P) index of transition_topk (per-OD
+ * probability lookups for dendrogram-style selections). */
+let _topkMapCache = { src: null, map: null };
+function topkMap(topk) {
+  if (_topkMapCache.src === topk) return _topkMapCache.map;
+  const map = new Map();
+  for (const [origin, pairs] of Object.entries(topk || {})) {
+    const inner = new Map();
+    for (const pr of pairs || []) inner.set(String(pr[0]), Number(pr[1]) || 0);
+    map.set(origin, inner);
+  }
+  _topkMapCache = { src: topk, map };
+  return map;
+}
+
+/** Memoized dest -> [[origin, P], ...] index — the transpose of topkMap, so
+ * a station click can also show the real routes flowing *into* it (each
+ * colored by P(station | origin) from that origin's distribution). */
+let _topkDestCache = { src: null, map: null };
+function topkDestIndex(topk) {
+  if (_topkDestCache.src === topk) return _topkDestCache.map;
+  const map = new Map();
+  for (const [origin, pairs] of Object.entries(topk || {})) {
+    for (const pr of pairs || []) {
+      const dest = String(pr[0]);
+      let arr = map.get(dest);
+      if (!arr) map.set(dest, (arr = []));
+      arr.push([origin, Number(pr[1]) || 0]);
+    }
+  }
+  _topkDestCache = { src: topk, map };
+  return map;
+}
+
 /**
  * OD rows from routes_payload.route_by_od matching `routeHighlight`, each
- * paired with its shared polyline:
+ * paired with its shared polyline and (when `topk` provides them) the
+ * transition probability of that OD:
+ *   station (with transition_topk) -> the station's strongest *real* routes
+ *       only: outgoing top-K destinations (topk[focus]) plus the incoming
+ *       routes of every origin whose top-K lists the focus, each weighted by
+ *       P(dest|origin). This is the station-click filter: real routes with
+ *       the clustergram's probability distribution, replacing both the
+ *       crow-flies lines and the "every OD touching the station" flood.
  *   exact  -> origin AND destination in the sets (single matrix-cell route)
- *   else   -> origin in origins OR destination in destinations
+ *   else   -> origin in origins OR destination in destinations; probability
+ *       looked up per OD when available, null otherwise.
  * One row per matching OD key.
  */
-function computeHighlightRows(payload, routeHighlight) {
-  const { origins, destinations, exact, streets } = routeHighlight || {};
+function computeHighlightRows(payload, routeHighlight, topk) {
+  const { origins, destinations, exact, streets, focus } = routeHighlight || {};
+  const hasTopk = Boolean(topk) && Object.keys(topk).length > 0;
   if (streets && streets.size) {
     // Street selection: one row per route_edges segment whose OSM name is
     // in the selection. Sidecars exported before the street-name column
@@ -637,14 +768,40 @@ function computeHighlightRows(payload, routeHighlight) {
     for (const e of edgeRows) {
       const s = String((e && e.street) || '').trim();
       if (!s || !streets.has(s)) continue;
-      if (Array.isArray(e.path) && e.path.length > 1) rows.push({ od: s, path: e.path });
+      if (Array.isArray(e.path) && e.path.length > 1) rows.push({ od: s, path: e.path, p: null });
     }
     return rows;
   }
-  if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
   const byOd = payload && payload.route_by_od;
   const paths = payload && payload.route_paths;
   if (!byOd || !Array.isArray(paths)) return [];
+
+  if (focus && hasTopk) {
+    // Station click: strongest real routes in + out of the focus station.
+    const rows = [];
+    const seen = new Set();
+    const addRow = (o, d, w) => {
+      const key = `${o}${OD_KEY_SEP}${d}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      const idx = byOd[key];
+      if (idx == null) return; // unroutable OD (see AGENTS.md gotchas)
+      const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
+      if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path, p: w });
+    };
+    for (const entry of topk[focus] || []) {
+      addRow(focus, String(entry[0]), Number(entry[1]) || 0);
+    }
+    for (const entry of topkDestIndex(topk).get(focus) || []) {
+      addRow(String(entry[0]), focus, Number(entry[1]) || 0);
+    }
+    if (rows.length) return rows.slice(0, MAX_HIGHLIGHT_ROWS);
+    // Focus missing from topk (sparsified away / no trips): fall through to
+    // set matching below so the highlight still shows something.
+  }
+
+  if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
+  const tmap = hasTopk ? topkMap(topk) : null;
   const rows = [];
   for (const [key, idx] of Object.entries(byOd)) {
     const sep = key.indexOf(OD_KEY_SEP);
@@ -655,23 +812,45 @@ function computeHighlightRows(payload, routeHighlight) {
     const dHit = destinations ? destinations.has(d) : false;
     const hit = exact ? (oHit && dHit) : (oHit || dHit);
     if (!hit) continue;
-    const path = paths[idx];
-    if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path });
+    const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
+    if (!Array.isArray(path) || path.length < 2) continue;
+    let p = null;
+    if (tmap) {
+      const inner = tmap.get(o);
+      if (inner) {
+        const pw = inner.get(d);
+        if (pw != null) p = pw;
+      }
+    }
+    rows.push({ od: key, path, p });
+    if (rows.length >= MAX_HIGHLIGHT_ROWS) break;
   }
   return rows;
 }
 
 /**
- * Selection-driven route highlight: bright amber polylines (dark casing
- * underneath) for every OD route matching the selection. `routeHighlight`
- * is the {origins, destinations, exact} record from buildRouteHighlight.
- * Returns null when nothing matches — the common case.
+ * Selection-driven route highlight: probability-colored polylines (dark
+ * casing underneath) for the OD rows from computeHighlightRows. Rows carry
+ * `p` (transition probability) when transition_topk is available: color and
+ * width ramp blue (rare) -> amber (strong), sqrt-scaled against the
+ * selection's max probability so the skewed distribution stays readable.
+ * Rows without a probability keep the legacy amber highlight. Returns null
+ * when there are no rows — the common case.
  */
-function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
+function makeRouteHighlightLayers(data, geoAlpha) {
   const alpha = Math.round(235 * Math.max(0, Math.min(1, geoAlpha)));
-  if (alpha <= 0) return null;
-  const data = computeHighlightRows(payload, routeHighlight);
-  if (!data.length) return null;
+  if (alpha <= 0 || !data || !data.length) return null;
+  let pmax = 0;
+  let hasP = false;
+  for (const d of data) {
+    if (d.p != null) {
+      hasP = true;
+      if (d.p > pmax) pmax = d.p;
+    }
+  }
+  const inv = pmax > 0 ? 1 / pmax : 0;
+  const tFor = (d) =>
+    hasP && d.p != null ? Math.sqrt(Math.max(0, Math.min(1, d.p * inv))) : null;
   return [
     new PathLayer({
       id: 'bike-route-highlight-casing',
@@ -692,36 +871,18 @@ function makeRouteHighlightLayer(payload, geoAlpha, routeHighlight) {
       widthMinPixels: 1.5,
       widthMaxPixels: 10,
       getPath: (d) => d.path,
-      getWidth: 3.5,
-      getColor: [255, 200, 60, alpha],
+      getWidth: (d) => {
+        const t = tFor(d);
+        return t == null ? 3.5 : 2 + 2.5 * t;
+      },
+      getColor: (d) => {
+        const t = tFor(d);
+        if (t == null) return [255, 200, 60, alpha];
+        const [r, g, b] = probRgb(t);
+        return [r, g, b, alpha];
+      },
     }),
   ];
-}
-
-/** Busiest-intersection hotspots as volume-scaled red dots. */
-function makeRouteHotspotLayer(payload, geoAlpha) {
-  const spots = payload && payload.route_hotspots;
-  if (!Array.isArray(spots) || !spots.length) return null;
-  const fade = Math.max(0, Math.min(1, geoAlpha));
-  if (fade <= 0) return null;
-  let vmax = 0;
-  for (const s of spots) vmax = Math.max(vmax, Number(s.volume) || 0);
-  if (vmax <= 0) return null;
-  const invVmax = 1 / vmax;
-  return new ScatterplotLayer({
-    id: 'bike-route-hotspots',
-    data: spots,
-    pickable: false,
-    radiusUnits: 'pixels',
-    radiusMinPixels: 1.5,
-    radiusMaxPixels: 14,
-    getPosition: (d) => [Number(d.lng), Number(d.lat)],
-    getRadius: (d) => 2 + 9 * Math.sqrt((Number(d.volume) || 0) * invVmax),
-    getFillColor: (d) => {
-      const a = Math.round((40 + 175 * Math.sqrt((Number(d.volume) || 0) * invVmax)) * fade);
-      return [ROUTE_RED_RGB[0], ROUTE_RED_RGB[1], ROUTE_RED_RGB[2], a];
-    },
-  });
 }
 
 function fitViewState(stations) {
@@ -1520,6 +1681,10 @@ function render({ model, el }) {
   // the play button manually, so clearing the selection can stop the
   // auto-started playback without touching a manual play.
   let realAutoPlayed = false;
+  // Set once ambient playback auto-starts on page load (see the realActive
+  // block in buildLayers), so it fires a single time and a later manual
+  // pause isn't overridden by a re-render.
+  let realAutoStartedOnLoad = false;
   let realRidesCtx = {
     active: false,
     payload: null,
@@ -1705,11 +1870,10 @@ function render({ model, el }) {
       getRadius: 1.7,
       getPosition: (d) => d.position,
       getFillColor: (d) => [d.color[0], d.color[1], d.color[2], Math.round(235 * zoomFade)],
-      stroked: true,
-      lineWidthUnits: 'pixels',
-      lineWidthMinPixels: 0.6,
-      getLineWidth: 0.9,
-      getLineColor: [30, 34, 42, Math.round(190 * zoomFade)],
+      // No dark casing: each dot is a solid fill in its origin station's
+      // neighborhood color (assigned at spawn via clusterRgbFromId), so the
+      // whole dot reads as the origin's cluster rather than a black-ringed
+      // speck on top of the red street lines.
       updateTriggers: {
         getPosition: realRidesFrame,
         getFillColor: realRidesFrame,
@@ -1722,7 +1886,6 @@ function render({ model, el }) {
     const focus = store.focus.get();
     const highlightArr = store.highlights.get() || [];
     const highlights = new Set(highlightArr);
-    const edges = store.edges.get() || [];
     const selectionKind = store.selection_kind.get();
     // Selection-driven route highlight station sets (recomputed every pass,
     // since this runs on any selection/kind change via scheduleRender).
@@ -1735,7 +1898,7 @@ function render({ model, el }) {
       overlap: overlap.length,
       sample: overlap.slice(0, 5),
       stations: stations.length,
-      edges: edges.length,
+      edges: (store.edges.get() || []).length,
       version: renderVersion,
     });
     const hasSel = Boolean(focus) || highlights.size > 0;
@@ -1872,6 +2035,22 @@ function render({ model, el }) {
         filter: selFilter,
       };
       const sig = realFilterSig(selFilter);
+      // Auto-start ambient playback the first time the rides payload is ready
+      // (page load), so the month of real rides animates without a play click.
+      // Fires once (realAutoStartedOnLoad); a selection present at load defers
+      // to the selection-driven autoplay below, and a later manual pause is
+      // respected because the flag blocks any restart.
+      if (!realAutoStartedOnLoad && !selFilter) {
+        realAutoStartedOnLoad = true;
+        if (!realPlayer.playing) {
+          realPlayer.playing = true;
+          realPlayer.lastFrameTs = 0;
+          store.show_real_rides.set(true);
+          model.set('show_real_rides', true);
+          model.save_changes();
+        }
+        ensureRidesAnimating();
+      }
       __dbg.lastBuild = {
         t: Math.round(performance.now()),
         realActive: true,
@@ -2275,44 +2454,6 @@ function render({ model, el }) {
       },
     });
 
-    // geom_share in [0,1]; scale like matrix emphasis (stronger than before, pixel units).
-    const lineWidthFor = (d) => {
-      if (d.direction === 'direct') {
-        const g = Number(d.geom_share);
-        const x = Number.isFinite(g) ? Math.min(1, Math.max(0, g)) : 0;
-        return 4 + 14 * x;
-      }
-      const g = Number(d.geom_share);
-      if (Number.isFinite(g) && g > 0) {
-        const x = Math.min(1, g);
-        return 4 + 22 * x ** 0.92;
-      }
-      return 2.5;
-    };
-
-    const lines = new LineLayer({
-      id: 'bike-flow-lines',
-      data: edges,
-      widthUnits: 'pixels',
-      getSourcePosition: (d) => posLookup[d.source_name] || d.source,
-      getTargetPosition: (d) => posLookup[d.target_name] || d.target,
-      getWidth: lineWidthFor,
-      updateTriggers: {
-        getWidth: [styleKey, renderVersion],
-        getSourcePosition: [spatialMix, renderVersion],
-        getTargetPosition: [spatialMix, renderVersion],
-      },
-      getColor: (d) => {
-        const a = Math.round(Math.max(0, Math.min(1, Number(d.opacity) || 0)) * 255);
-        if (d.direction === 'in') return [70, 150, 255, a];
-        if (d.direction === 'out') return [255, 70, 70, a];
-        // 'direct' = matrix-cell click linking two stations. Use a near-black
-        // line so it reads against both the map and the highlighted NBHDs;
-        // bump its minimum opacity so even small probabilities stay visible.
-        return [24, 28, 36, Math.max(220, a)];
-      },
-    });
-
     const basemapOpacity = Math.max(
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0),
@@ -2320,22 +2461,24 @@ function render({ model, el }) {
     // The Map slider controls geographic context at spatial_mix=0; as the
     // layout morphs into UMAP, the basemap still fades out completely.
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
-    // Street-traffic polylines + intersection hotspots, drawn between the
-    // neighborhood polygons and the station-flow lines. Both are null when
-    // routes are off or the layout is morphed toward UMAP.
+    // Street-traffic polylines, drawn between the neighborhood polygons and
+    // the selection highlights. Null when routes are off or the layout is
+    // morphed toward UMAP. (Intersection hotspot dots were removed — they sat
+    // on the routes in the same red and read as clutter; the moving ride dots
+    // are the wanted signal.)
     const routeStreetLayer = routesActive
       ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
       : null;
-    const routeHotspotLayer = routesActive
-      ? makeRouteHotspotLayer(routesPayload, 1 - spatialMix)
-      : null;
-    // Selection-driven route highlight: amber polylines for every OD route
-    // touching the selected station set (tile click = one route, dendrogram
-    // click = the full set of routes inside the selection). Highlighting is
-    // meaningful only while the geographic layout + routes are visible.
-    const highlightLayers = routesActive && spatialMix < 0.5
-      ? makeRouteHighlightLayer(routesPayload, 1 - spatialMix, routeHighlight)
-      : null;
+    const highlightData = routesActive && spatialMix < 0.5
+      ? computeHighlightRows(routesPayload, routeHighlight, store.transition_topk.get())
+      : [];
+    // Selection-driven route highlight: probability-colored polylines for the
+    // selection's real street routes (station click = the station's strongest
+    // in/out routes, dendrogram click = the routes inside the selection).
+    // This is the *only* selection flow rendering — the straight crow-flies
+    // flow lines were removed entirely. Highlighting is meaningful only while
+    // the geographic layout + routes are visible.
+    const highlightLayers = makeRouteHighlightLayers(highlightData, 1 - spatialMix);
 
     // Non-rides layers in render order. We cache this so the rides rAF
     // can append a fresh rides layer without redoing the work above.
@@ -2347,9 +2490,7 @@ function render({ model, el }) {
       ),
       polygons,
       ...(routeStreetLayer ? [routeStreetLayer] : []),
-      ...(routeHotspotLayer ? [routeHotspotLayer] : []),
       ...(highlightLayers || []),
-      lines,
       points,
     ];
     cachedNonRidesLayers = nonRides;
@@ -2768,6 +2909,11 @@ function render({ model, el }) {
     }
     store.show_routes.set(Boolean(model.get('show_routes') ?? true));
     store.show_real_rides.set(Boolean(model.get('show_real_rides') ?? false));
+    // transition_topk comes from Python in every mode (sidecar or embedded) —
+    // unlike routes_payload/rides_payload it is never owned by the sidecar
+    // stream, so it syncs unconditionally.
+    const tk = model.get('transition_topk') || {};
+    store.transition_topk.set(tk && typeof tk === 'object' ? tk : {});
     const pqUrl = String(model.get('parquet_url') || '');
     if (pqUrl !== store.parquet_url.get()) {
       store.parquet_url.set(pqUrl);
@@ -2817,6 +2963,7 @@ function render({ model, el }) {
     'show_routes',
     'rides_payload',
     'show_real_rides',
+    'transition_topk',
     'parquet_url',
     'basemap_url',
     'basemap_tile_size',

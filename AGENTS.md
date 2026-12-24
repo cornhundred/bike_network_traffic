@@ -159,6 +159,15 @@ analysis but is ignored by the front-end.
   highlights complete for any station pair. Coverage trades HTML size:
   Boston ~54k ODs → ~66 MB widget HTML (the parquet sidecar path exists
   precisely to avoid that embedding).
+- **Some rides never get a street route** (known issue — investigate later):
+  `estimate_routes` drops an OD pair when (1) an endpoint won't snap to the
+  network, (2) origin and destination snap to the same node, or (3) no path
+  exists between them (disconnected graph component). There is no crow-flight
+  fallback, so those rides simply never spawn a dot. NYC 2026-03 loses ~8% of
+  sampled rides (~12k of 150k) this way. Open question for later: how much is
+  snap tolerance / graph connectivity vs. an actual routing bug? Break it down
+  by instrumenting the `skipped` counter and the unreachable-pair count in
+  `estimate_routes`.
 - Basemap defaults to public OSM tiles; `basemap_url` / `basemap_tile_size` /
   `basemap_attribution*` traitlets (and `make_flow_widget` kwargs) point it
   at a provider you have access to.
