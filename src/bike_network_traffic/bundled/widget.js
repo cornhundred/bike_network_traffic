@@ -54396,8 +54396,8 @@ var REAL_RIDE_LIFE_MAX_S = 20;
 var REAL_RIDE_MAX_POOL = 6e3;
 var REAL_RIDE_MAX_DUR_SECS = 7200;
 var REAL_RIDE_SEED_CAP = 1500;
-var REAL_RIDE_DOT_ZOOM_OUT = 11.5;
-var REAL_RIDE_DOT_ZOOM_IN = 13;
+var REAL_RIDE_DOT_ZOOM_OUT = 8.5;
+var REAL_RIDE_DOT_ZOOM_IN = 10;
 var routeGeomCache = /* @__PURE__ */ new WeakMap();
 function routeGeomFor(payload) {
   if (!payload || typeof payload !== "object") return null;

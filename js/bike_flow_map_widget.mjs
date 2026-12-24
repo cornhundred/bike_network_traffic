@@ -373,13 +373,15 @@ const REAL_RIDE_LIFE_MAX_S = 20;
 const REAL_RIDE_MAX_POOL = 6000;
 const REAL_RIDE_MAX_DUR_SECS = 7200;
 const REAL_RIDE_SEED_CAP = 1500;
-// Zoom-gated dot visibility: zoomed out, ride dots sit on top of the red
-// street-traffic overlay and turn it into mush, so they fade in only as the
-// map reaches street level. Below REAL_RIDE_DOT_ZOOM_OUT the layer isn't
-// drawn at all (the pool keeps aging, so zooming in reveals mid-flight
-// rides); at/above REAL_RIDE_DOT_ZOOM_IN they render at full strength.
-const REAL_RIDE_DOT_ZOOM_OUT = 11.5;
-const REAL_RIDE_DOT_ZOOM_IN = 13.0;
+// Zoom-gated dot visibility: the dots are meant to be watched at the default
+// city-level view, so they reach full strength at/above REAL_RIDE_DOT_ZOOM_IN
+// (fitViewState lands large cities at zoom ~10). They fade out only when the
+// user zooms well below city level (REAL_RIDE_DOT_ZOOM_OUT), where thousands
+// of dots would turn the red street-traffic overlay into mush. Below
+// REAL_RIDE_DOT_ZOOM_OUT the layer isn't drawn at all (the pool keeps aging,
+// so zooming back in reveals the mid-flight rides).
+const REAL_RIDE_DOT_ZOOM_OUT = 8.5;
+const REAL_RIDE_DOT_ZOOM_IN = 10.0;
 
 // ---------------------------------------------------------------------------
 // Street-network route geometry for ride playback (routes_payload from
