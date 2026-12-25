@@ -31,11 +31,32 @@ verified), instead of embedding 60-350 MB JSON payloads in widget HTMLs:
 .venv/bin/python scripts/export_month_parquet.py boston 2026 3 --out data/boston/2026-03
 # -> routes.parquet (busiest OD first, 5k-row groups) + rides.parquet
 #    (one row group per day) + manifest.json; ~8 MB for Boston vs ~57 MB JSON
+# --parquet-url <base> also writes demo_widget.html (map+clustergram) and,
+# with --map-only-page, demo_map_only.html (full-page map, no clustergram) —
+# the two view modes the index.html homepage switcher iframes per city.
+# scripts/run_sidecar_exports.sh exports dc/chicago/nyc 2026-03 in one chain.
 .venv/bin/python -m http.server 8000   # then open /scripts/stream_routes_example.html
 ```
 
 The `export-parquet` GitHub Actions workflow does the same on a manual
 dispatch and commits the result under `data/<city>/<YYYY-MM>/`.
+
+Backfill several months at once with `scripts/build_backlog.py`, which loops
+`export_month_parquet.py` and skips months whose sidecars already exist
+(idempotent / resumable):
+
+```bash
+.venv/bin/python scripts/build_backlog.py boston --last 6        # 6 most recent months
+.venv/bin/python scripts/build_backlog.py dc --from 2025-01 --all  # everything since 2025-01
+.venv/bin/python scripts/build_backlog.py nyc --missing-only --dry-run  # what's unpublished?
+# --missing-only = published-but-not-yet-exported (the scheduled automation's mode)
+```
+
+The `export-parquet-new-months` GitHub Actions workflow runs weekly (and on
+manual dispatch): per city it runs `build_backlog.py --missing-only` to detect
+newly-published months, exports them, and commits — the "process new data as it
+arrives" automation. Dispatch it with `last: 1` to build only the newest missing
+month (fast); the weekly cron builds everything missing.
 
 Rebuild the static gallery pages (executes `build_widget_htmls.ipynb`, which
 runs one embedded notebook per city and exports via nbconvert; ~4 min total
@@ -100,14 +121,19 @@ js/
                 row-group range streaming above; routes/edges/hotspots)
 scripts/
   export_month_parquet.py    CLI: city year month -> parquet sidecar dir
+  build_backlog.py           loop export_month_parquet over N/all/missing months
   stream_routes_example.html browser demo: reads routes.parquet over HTTP
                 range requests with hyparquet (serve repo, open the page)
 tests/          pytest, synthetic data only — tests must never hit the network
 .github/workflows/export-parquet.yml  manual-dispatch build of a month's
                 sidecars, committed under data/<city>/<YYYY-MM>/
+.github/workflows/export-parquet-new-months.yml  weekly + dispatch: export
+                newly-published months per city (build_backlog --missing-only)
 build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (gallery pages)
 build_htmls.ipynb          regenerates the older full-analysis pages (*.html) — stale, pre-routes
-index.html    gallery landing page; served as-is by GitHub Pages
+index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
+              / Map only) iframing the per-city sidecar demo pages under
+              data/<city>/<YYYY-MM>/; served as-is by GitHub Pages
 ```
 
 ## Data flow (Python -> widget)

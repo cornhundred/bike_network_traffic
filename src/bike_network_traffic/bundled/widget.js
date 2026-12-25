@@ -54204,9 +54204,8 @@ var OD_KEY_SEP = "||";
 var REAL_RIDE_LIFE_S_PER_HOUR = 16;
 var REAL_RIDE_LIFE_FLOOR_S = 1.5;
 var REAL_RIDE_LIFE_MAX_S = 20;
-var REAL_RIDE_MAX_POOL = 6e3;
 var REAL_RIDE_MAX_DUR_SECS = 7200;
-var REAL_RIDE_SEED_CAP = 1500;
+var REAL_RIDE_SEED_CAP = 1e9;
 var REAL_RIDE_DOT_ZOOM_OUT = 8.5;
 var REAL_RIDE_DOT_ZOOM_IN = 10;
 var ROUTE_SIDE_OFFSET_M = 10;
@@ -54400,13 +54399,9 @@ function buildRouteHighlight(kind, focus, highlights) {
   return hl.length ? { origins: new Set(hl), destinations: null, exact: false, streets: null } : { origins: null, destinations: null, exact: false, streets: null };
 }
 var MAX_HIGHLIGHT_ROWS = 1500;
-var PROB_RGB_LO = [64, 130, 255];
-var PROB_RGB_HI = [255, 190, 60];
-var probRgb = (t2) => [
-  Math.round(PROB_RGB_LO[0] + (PROB_RGB_HI[0] - PROB_RGB_LO[0]) * t2),
-  Math.round(PROB_RGB_LO[1] + (PROB_RGB_HI[1] - PROB_RGB_LO[1]) * t2),
-  Math.round(PROB_RGB_LO[2] + (PROB_RGB_HI[2] - PROB_RGB_LO[2]) * t2)
-];
+var DIR_RGB_OUT = [227, 30, 36];
+var DIR_RGB_IN = [0, 122, 255];
+var DIR_RGB_NEUTRAL = [255, 190, 60];
 var _topkMapCache = { src: null, map: null };
 function topkMap(topk) {
   if (_topkMapCache.src === topk) return _topkMapCache.map;
@@ -54451,25 +54446,44 @@ function computeHighlightRows(payload, routeHighlight, topk) {
   const byOd = payload && payload.route_by_od;
   const paths = payload && payload.route_paths;
   if (!byOd || !Array.isArray(paths)) return [];
+  const seenKeys = /* @__PURE__ */ new Set();
+  const addTopkRow = (rows2, o2, d2, w2, dir) => {
+    const key = `${o2}${OD_KEY_SEP}${d2}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const idx = byOd[key];
+    if (idx == null) return;
+    const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
+    if (Array.isArray(path) && path.length > 1) rows2.push({ od: key, path, p: w2, dir });
+  };
+  const byProbDesc = (a2, b2) => (b2.p || 0) - (a2.p || 0);
   if (focus && hasTopk) {
+    const outEntries = topk[focus] || [];
+    const inEntries = topkDestIndex(topk).get(focus) || [];
+    if (outEntries.length || inEntries.length) {
+      const rows2 = [];
+      for (const entry of outEntries) {
+        addTopkRow(rows2, focus, String(entry[0]), Number(entry[1]) || 0, "out");
+      }
+      for (const entry of inEntries) {
+        addTopkRow(rows2, String(entry[0]), focus, Number(entry[1]) || 0, "in");
+      }
+      return rows2.sort(byProbDesc).slice(0, MAX_HIGHLIGHT_ROWS);
+    }
+  }
+  if (hasTopk && !exact && (origins && origins.size || destinations && destinations.size)) {
+    const focusSet = origins && origins.size ? origins : destinations;
     const rows2 = [];
-    const seen = /* @__PURE__ */ new Set();
-    const addRow = (o2, d2, w2) => {
-      const key = `${o2}${OD_KEY_SEP}${d2}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      const idx = byOd[key];
-      if (idx == null) return;
-      const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
-      if (Array.isArray(path) && path.length > 1) rows2.push({ od: key, path, p: w2 });
-    };
-    for (const entry of topk[focus] || []) {
-      addRow(focus, String(entry[0]), Number(entry[1]) || 0);
+    const destIdx = topkDestIndex(topk);
+    for (const f2 of focusSet) {
+      for (const entry of topk[f2] || []) {
+        addTopkRow(rows2, f2, String(entry[0]), Number(entry[1]) || 0, "out");
+      }
+      for (const entry of destIdx.get(f2) || []) {
+        addTopkRow(rows2, String(entry[0]), f2, Number(entry[1]) || 0, "in");
+      }
     }
-    for (const entry of topkDestIndex(topk).get(focus) || []) {
-      addRow(String(entry[0]), focus, Number(entry[1]) || 0);
-    }
-    if (rows2.length) return rows2.slice(0, MAX_HIGHLIGHT_ROWS);
+    if (rows2.length) return rows2.sort(byProbDesc).slice(0, MAX_HIGHLIGHT_ROWS);
   }
   if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
   const tmap = hasTopk ? topkMap(topk) : null;
@@ -54493,7 +54507,8 @@ function computeHighlightRows(payload, routeHighlight, topk) {
         if (pw != null) p2 = pw;
       }
     }
-    rows.push({ od: key, path, p: p2 });
+    const dir = oHit ? "out" : dHit ? "in" : null;
+    rows.push({ od: key, path, p: p2, dir });
     if (rows.length >= MAX_HIGHLIGHT_ROWS) break;
   }
   return rows;
@@ -54511,6 +54526,7 @@ function makeRouteHighlightLayers(data, geoAlpha) {
   }
   const inv = pmax > 0 ? 1 / pmax : 0;
   const tFor = (d2) => hasP && d2.p != null ? Math.sqrt(Math.max(0, Math.min(1, d2.p * inv))) : null;
+  const dirRgb = (d2) => d2.dir === "out" ? DIR_RGB_OUT : d2.dir === "in" ? DIR_RGB_IN : DIR_RGB_NEUTRAL;
   return [
     new path_layer_default({
       id: "bike-route-highlight-casing",
@@ -54520,8 +54536,14 @@ function makeRouteHighlightLayers(data, geoAlpha) {
       widthMinPixels: 2,
       widthMaxPixels: 12,
       getPath: (d2) => d2.path,
-      getWidth: 6,
-      getColor: [13, 17, 23, Math.round(alpha * 0.45)]
+      // Casing tracks the route width so the dark rim stays a constant margin
+      // around every highlighted polyline (keeps red-on-red readable over the
+      // street layer beneath).
+      getWidth: (d2) => {
+        const t2 = tFor(d2);
+        return t2 == null ? 5 : 3.2 + 4 * t2;
+      },
+      getColor: [13, 17, 23, Math.round(alpha * 0.4)]
     }),
     new path_layer_default({
       id: "bike-route-highlight",
@@ -54531,15 +54553,17 @@ function makeRouteHighlightLayers(data, geoAlpha) {
       widthMinPixels: 1.5,
       widthMaxPixels: 10,
       getPath: (d2) => d2.path,
+      // Volume reads through width and opacity: busier ODs are heavier and
+      // brighter within their direction's hue.
       getWidth: (d2) => {
         const t2 = tFor(d2);
-        return t2 == null ? 3.5 : 2 + 2.5 * t2;
+        return t2 == null ? 3 : 1.8 + 3.2 * t2;
       },
       getColor: (d2) => {
+        const [r2, g2, b2] = dirRgb(d2);
         const t2 = tFor(d2);
-        if (t2 == null) return [255, 200, 60, alpha];
-        const [r2, g2, b2] = probRgb(t2);
-        return [r2, g2, b2, alpha];
+        const a2 = t2 == null ? Math.round(alpha * 0.85) : Math.round(alpha * (0.4 + 0.6 * t2));
+        return [r2, g2, b2, a2];
       }
     })
   ];
@@ -54567,6 +54591,28 @@ function fitViewState(stations) {
 }
 function render({ model, el }) {
   const store = createStore();
+  const quadMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("quad");
+  const quadSync = {
+    active: false,
+    // the parent has taken over the clock
+    playing: false,
+    wallStart: 0,
+    // Date.now() at the start of the current play segment
+    simStart: 0,
+    // realPlayer.simT at wallStart
+    speed: 1,
+    applyingZoom: 0
+    // guard against zoom-report feedback loops
+  };
+  let lastReportedZoom = NaN;
+  const postToParent = (msg) => {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, "*");
+      }
+    } catch (e2) {
+    }
+  };
   const root = document.createElement("div");
   root.style.cssText = "background:#e2e4e8;border-radius:4px;overflow:hidden;display:flex;flex-direction:column;";
   el.appendChild(root);
@@ -54576,6 +54622,19 @@ function render({ model, el }) {
   const topbar = document.createElement("div");
   topbar.style.cssText = "flex:0 0 auto;height:" + TOPBAR_HEIGHT + "px;box-sizing:border-box;display:flex;flex-direction:row;align-items:stretch;gap:12px;padding:4px 10px;background:#f5f6f8;border-bottom:1px solid #d0d3d8;font:12px system-ui,sans-serif;color:#333;user-select:none;";
   root.appendChild(topbar);
+  if (quadMode) {
+    topbar.style.display = "none";
+    root.style.background = "#ffffff";
+    root.style.position = "fixed";
+    root.style.top = "0";
+    root.style.left = "0";
+    root.style.width = "100vw";
+    root.style.height = "100vh";
+    root.style.borderRadius = "0";
+    document.body.style.margin = "0";
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+  }
   const PLAYER_BAR_HEIGHT = 28;
   let playerBarVisible = false;
   const playerBar = document.createElement("div");
@@ -55221,18 +55280,24 @@ function render({ model, el }) {
     const p2 = ctx2.payload;
     const endT = (Number(p2.hours) | 0) * 3600 - 1;
     if (realPlayer.lastFrameTs > 0 && realPlayer.playing) {
-      const dtMs = Math.max(0, Math.min(120, nowMs - realPlayer.lastFrameTs));
       const prevT = realPlayer.simT;
-      let nextT = prevT + dtMs / 1e3 * 3600 * realPlayer.speed;
+      let nextT;
+      if (quadSync.active && quadSync.playing) {
+        nextT = quadSync.simStart + (Date.now() - quadSync.wallStart) / 1e3 * 3600 * quadSync.speed;
+      } else {
+        const dtMs = Math.max(0, Math.min(120, nowMs - realPlayer.lastFrameTs));
+        nextT = prevT + dtMs / 1e3 * 3600 * realPlayer.speed;
+      }
       if (nextT >= endT) {
         nextT = endT;
-        realPlayer.playing = false;
-        stylePlayerPlayBtn();
+        if (!quadSync.active) {
+          realPlayer.playing = false;
+          stylePlayerPlayBtn();
+        }
       }
       realPlayer.simT = nextT;
       const hi = Math.max(realPlayer.spawnCursor, upperBoundSorted(p2.t, nextT));
       for (let i2 = realPlayer.spawnCursor; i2 < hi; i2 += 1) {
-        if (realPlayer.pool.length >= REAL_RIDE_MAX_POOL) break;
         const dot5 = spawnRealRide(i2, ctx2);
         if (dot5) realPlayer.pool.push(dot5);
       }
@@ -55433,7 +55498,7 @@ function render({ model, el }) {
         filter: selFilter
       };
       const sig = realFilterSig(selFilter);
-      if (!realAutoStartedOnLoad && !selFilter) {
+      if (!quadMode && !realAutoStartedOnLoad && !selFilter) {
         realAutoStartedOnLoad = true;
         if (!realPlayer.playing) {
           realPlayer.playing = true;
@@ -55547,9 +55612,6 @@ function render({ model, el }) {
     const isDerived = (cid) => derivedClusters.has(cid);
     const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = Math.max(0, 1 - spatialMix) * nbhdOpacityMult;
-    const NBHD_FILL_IDLE = 255;
-    const NBHD_FILL_HOVER = 255;
-    const NBHD_FILL_DIM = 60;
     const NBHD_LINE_IDLE_ALPHA = 200;
     const NBHD_LINE_HOVER_ALPHA = 255;
     const NBHD_LINE_DIM_ALPHA = 80;
@@ -55568,11 +55630,10 @@ function render({ model, el }) {
       filled: true,
       lineWidthUnits: "pixels",
       getPolygon: (d2) => d2.polygon,
-      getFillColor: (d2) => {
-        const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
-        const a2 = !hasDerived ? NBHD_FILL_IDLE : isDerived(d2.cluster_id) ? NBHD_FILL_HOVER : NBHD_FILL_DIM;
-        return [r2, g2, b2, Math.round(a2 * nbhdFade)];
-      },
+      // Outline-only neighborhoods: the fill is fully transparent so just the
+      // stroke reads. `filled` stays true (above) so the interior is still
+      // pickable and NBHD polygon clicks keep working.
+      getFillColor: () => [0, 0, 0, 0],
       getLineColor: (d2) => {
         const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
         const a2 = !hasDerived ? NBHD_LINE_IDLE_ALPHA : isDerived(d2.cluster_id) ? NBHD_LINE_HOVER_ALPHA : NBHD_LINE_DIM_ALPHA;
@@ -55783,7 +55844,11 @@ function render({ model, el }) {
     );
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
     const routeStreetLayer = routesActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
-    const highlightData = routesActive && spatialMix < 0.5 ? computeHighlightRows(routesPayload, routeHighlight, store.transition_topk.get()) : [];
+    const highlightData = routesActive && spatialMix < 0.5 ? computeHighlightRows(
+      routesPayload,
+      routeHighlight,
+      store.transition_topk.get()
+    ) : [];
     const highlightLayers = makeRouteHighlightLayers(highlightData, 1 - spatialMix);
     const nonRides = [
       basemapLayer(
@@ -55815,11 +55880,11 @@ function render({ model, el }) {
   let pendingProps = null;
   const prepareDeckProps = () => {
     const stations = store.stations.get() || [];
-    const w2 = Number(store.width.get() || 560);
-    const h2 = Number(store.height.get() || 800);
+    const w2 = quadMode ? window.innerWidth : Number(store.width.get() || 560);
+    const h2 = quadMode ? window.innerHeight : Number(store.height.get() || 800);
     root.style.width = `${w2}px`;
     root.style.height = `${h2}px`;
-    const canvasH = Math.max(
+    const canvasH = quadMode ? h2 : Math.max(
       120,
       h2 - TOPBAR_HEIGHT - (playerBarVisible ? PLAYER_BAR_HEIGHT : 0)
     );
@@ -55830,6 +55895,19 @@ function render({ model, el }) {
       width: w2,
       height: canvasH,
       controller: { doubleClickZoom: false },
+      // Quad view only: report zoom changes so the parent can rebroadcast them
+      // to the other maps (zoom sync, pan stays independent). Guarded against
+      // the echo of a zoom command we just applied. Omitted in solo mode.
+      ...quadMode ? {
+        onViewStateChange: ({ viewState }) => {
+          if (Date.now() - quadSync.applyingZoom < 300) return;
+          const z2 = Number(viewState && viewState.zoom);
+          if (Number.isFinite(z2) && Math.abs(z2 - lastReportedZoom) > 5e-3) {
+            lastReportedZoom = z2;
+            postToParent({ quadEvent: true, type: "zoom", zoom: z2 });
+          }
+        }
+      } : {},
       layers: buildLayers(),
       getTooltip: ({ object, layer }) => {
         if (!object || layer.id !== "bike-stations") return null;
@@ -56022,8 +56100,8 @@ function render({ model, el }) {
   store.rides_payload.subscribe(
     (p2) => {
       const valid = isValidRidesPayload(p2);
-      playerBar.style.display = valid ? "" : "none";
-      playerBarVisible = Boolean(valid);
+      playerBar.style.display = valid && !quadMode ? "" : "none";
+      playerBarVisible = Boolean(valid) && !quadMode;
       realPlayer.playing = false;
       realPlayer.lastFrameTs = 0;
       realPlayer.simT = 0;
@@ -56043,6 +56121,103 @@ function render({ model, el }) {
     },
     { immediate: true }
   );
+  if (quadMode) {
+    const quadCurrentT = () => quadSync.active && quadSync.playing ? quadSync.simStart + (Date.now() - quadSync.wallStart) / 1e3 * 3600 * quadSync.speed : realPlayer.simT;
+    const applyQuadZoom = (z2) => {
+      if (!deck || !Number.isFinite(z2)) return;
+      quadSync.applyingZoom = Date.now();
+      const vs7 = deck.viewState || {};
+      deck.setProps({ viewState: { ...vs7, zoom: z2 } });
+      window.setTimeout(() => {
+        if (deck) deck.setProps({ viewState: void 0 });
+      }, 50);
+    };
+    window.addEventListener("message", (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.quad !== true) return;
+      const p2 = realRidesCtx.payload || store.rides_payload.get();
+      const valid = isValidRidesPayload(p2);
+      switch (msg.cmd) {
+        case "play": {
+          quadSync.active = true;
+          quadSync.playing = true;
+          quadSync.speed = Math.max(0.1, Number(msg.speed) || 1);
+          quadSync.wallStart = Number(msg.wallStart) || Date.now();
+          quadSync.simStart = Number(msg.simStart) || 0;
+          realPlayer.speed = quadSync.speed;
+          realPlayer.simT = quadSync.simStart;
+          realPlayer.playing = true;
+          realPlayer.lastFrameTs = 0;
+          const pp = realRidesCtx.payload || store.rides_payload.get();
+          if (isValidRidesPayload(pp)) {
+            clearRealRidePool();
+            realPlayer.spawnCursor = upperBoundSorted(pp.t, realPlayer.simT);
+            if (realRidesCtx.active) seedActiveRealRides();
+            else realPlayer.pendingSeed = true;
+          }
+          store.show_real_rides.set(true);
+          ensureRidesAnimating();
+          stylePlayerPlayBtn();
+          break;
+        }
+        case "pause": {
+          if (quadSync.active && quadSync.playing) {
+            realPlayer.simT = quadCurrentT();
+          }
+          quadSync.playing = false;
+          realPlayer.playing = false;
+          realPlayer.lastFrameTs = 0;
+          stylePlayerPlayBtn();
+          break;
+        }
+        case "seek": {
+          const t2 = Math.max(0, Number(msg.t) || 0);
+          realPlayer.simT = t2;
+          realPlayer.lastFrameTs = 0;
+          if (quadSync.playing) {
+            quadSync.wallStart = Date.now();
+            quadSync.simStart = t2;
+          }
+          clearRealRidePool();
+          if (valid) {
+            realPlayer.spawnCursor = upperBoundSorted(p2.t, t2);
+            if (realRidesCtx.active) seedActiveRealRides();
+            else realPlayer.pendingSeed = true;
+          }
+          updatePlayerUi();
+          break;
+        }
+        case "speed": {
+          const v2 = Math.max(0.1, Number(msg.v) || 1);
+          if (quadSync.active && quadSync.playing) {
+            quadSync.wallStart = Date.now();
+            quadSync.simStart = quadCurrentT();
+          }
+          quadSync.speed = v2;
+          realPlayer.speed = v2;
+          break;
+        }
+        case "zoom":
+          applyQuadZoom(Number(msg.z));
+          break;
+        default:
+          break;
+      }
+    });
+    const reportQuadReady = () => {
+      const p2 = realRidesCtx.payload || store.rides_payload.get();
+      if (!isValidRidesPayload(p2)) return;
+      postToParent({
+        quadEvent: true,
+        type: "ready",
+        hours: Number(p2.hours) | 0,
+        zoom: deck && deck.viewState ? Number(deck.viewState.zoom) : null
+      });
+    };
+    store.rides_payload.subscribe(() => reportQuadReady(), { immediate: false });
+    reportQuadReady();
+    window.addEventListener("resize", () => scheduleRender());
+  }
   const SIDECAR_RENDER_MS = 250;
   let sidecarRenderQueued = false;
   const scheduleSidecarRender = () => {

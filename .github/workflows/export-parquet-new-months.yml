@@ -1,0 +1,94 @@
+name: export-parquet-new-months
+
+# Scheduled backlog automation: detects months each city has *newly published*
+# (present in the public trip-data bucket but not yet exported into
+# data/<city>/<YYYY-MM>/) and exports them via scripts/build_backlog.py, then
+# commits the parquet sidecars. This is the "automated thing that processes new
+# data as it becomes available" — the manual per-month path stays in
+# export-parquet.yml.
+#
+# The cron runs weekly (published months usually land within a few weeks of the
+# month closing). workflow_dispatch lets you trigger it on demand and optionally
+# restrict to the single most recent missing month (--last 1) to keep a run fast.
+on:
+  schedule:
+    # 06:17 UTC Monday-ish; off-the-hour to dodge GitHub's :00 cron rush.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      cities:
+        description: "Space-separated cities (default: all four)"
+        required: false
+        type: string
+        default: "nyc boston dc chicago"
+      last:
+        description: "Limit to the N most recent missing months (blank = all missing)"
+        required: false
+        type: string
+        default: ""
+
+concurrency:
+  group: export-parquet-new-months
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  export-missing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      # One city per job so a slow/failing city doesn't block the others.
+      fail-fast: false
+      matrix:
+        city: [nyc, boston, dc, chicago]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache OSM graphs + trip data
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/bike_network_traffic
+          key: bike-graphs-${{ matrix.city }}
+          restore-keys: bike-graphs-
+
+      - name: Install
+        run: |
+          pip install uv
+          uv sync --extra routes --extra export
+
+      - name: Export newly-published months
+        run: |
+          ARGS="${{ matrix.city }} --missing-only --compression zstd"
+          LAST="${{ inputs.last }}"
+          if [ -n "$LAST" ]; then
+            ARGS="$ARGS --last $LAST"
+          fi
+          echo "Running: build_backlog.py $ARGS"
+          .venv/bin/python scripts/build_backlog.py $ARGS
+
+      - name: Guard git 100 MB per-file limit
+        run: |
+          bad=$(find data -type f -size +95M)
+          if [ -n "$bad" ]; then
+            echo "::error::File(s) over 95 MB cannot be pushed to GitHub:"
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: Commit + push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/
+          if git diff --cached --quiet; then
+            echo "no new months for ${{ matrix.city }} — nothing to commit"
+            exit 0
+          fi
+          git commit -m "auto-export new ${{ matrix.city }} parquet sidecar month(s)"
+          git push

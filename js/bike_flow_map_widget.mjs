@@ -371,16 +371,29 @@ const OD_KEY_SEP = '||';
 // screen. Within the clamp band the on-screen speed (polyline length /
 // lifetime) is therefore proportional to the rider's real average speed. At
 // month playback speeds (1 h/s) a 15-minute ride would sweep in ~0.25 s,
-// hence the floor. REAL_RIDE_MAX_POOL throttles spawns at high speeds;
+// hence the floor. There is no pool cap — every in-flight ride is drawn, so
+// on-screen density is the month's true concurrent traffic; the pool is
+// self-limiting because dots expire after their lifetime.
 // REAL_RIDE_MAX_DUR_SECS bounds the backward scan used to re-seed in-flight
 // rides on scrub.
 // ---------------------------------------------------------------------------
 const REAL_RIDE_LIFE_S_PER_HOUR = 16;
 const REAL_RIDE_LIFE_FLOOR_S = 1.5;
 const REAL_RIDE_LIFE_MAX_S = 20;
-const REAL_RIDE_MAX_POOL = 6000;
+// No pool cap: every ride that is in flight at the current playhead is spawned
+// and drawn, so the on-screen density is the true concurrent traffic of the
+// month (NYC peaks at ~49k simultaneous rides — see the scale table in
+// engineering.html §12). The pool is self-limiting: dots expire after their
+// (duration-proportional, clamped) lifetime, so the live count is bounded by
+// the data itself, not by an artificial ceiling. (A future GPU-resident path
+// could lift the per-frame CPU cost of aging tens of thousands of dots — see
+// engineering.html §14.)
 const REAL_RIDE_MAX_DUR_SECS = 7200;
-const REAL_RIDE_SEED_CAP = 1500;
+// How many in-flight rides to re-seed when scrubbing to a new playhead. The
+// backward scan is bounded by REAL_RIDE_MAX_DUR_SECS (Python clamps durations
+// to <= 2 h), so this is only a safety valve against pathological payloads —
+// set high enough that real scrubbing never truncates.
+const REAL_RIDE_SEED_CAP = 1e9;
 // Zoom-gated dot visibility: the dots are meant to be watched at the default
 // city-level view, so they reach full strength at/above REAL_RIDE_DOT_ZOOM_IN
 // (fitViewState lands large cities at zoom ~10). They fade out only when the
@@ -695,16 +708,14 @@ function buildRouteHighlight(kind, focus, highlights) {
 /** Max highlight rows drawn for one selection (dendrogram-click safety cap). */
 const MAX_HIGHLIGHT_ROWS = 1500;
 
-/** Probability color ramp for route highlights: cool blue (rare OD) -> warm
- * amber (strong OD). Distinct from the always-on red street layer and from
- * the old in/out flow-line colors. */
-const PROB_RGB_LO = [64, 130, 255];
-const PROB_RGB_HI = [255, 190, 60];
-const probRgb = (t) => [
-  Math.round(PROB_RGB_LO[0] + (PROB_RGB_HI[0] - PROB_RGB_LO[0]) * t),
-  Math.round(PROB_RGB_LO[1] + (PROB_RGB_HI[1] - PROB_RGB_LO[1]) * t),
-  Math.round(PROB_RGB_LO[2] + (PROB_RGB_HI[2] - PROB_RGB_LO[2]) * t),
-];
+/** Doppler direction colors for the selection route highlight: outbound rides
+ * recede from the selection (redshift -> red), inbound rides approach it
+ * (blueshift -> blue). Intensity within each hue tracks ride volume, echoing
+ * the always-on red street layer's "more rides = more red". `NEUTRAL` is the
+ * fallback for direction-less rows (street-matrix selections, no-prob rows). */
+const DIR_RGB_OUT = [227, 30, 36];
+const DIR_RGB_IN = [0, 122, 255];
+const DIR_RGB_NEUTRAL = [255, 190, 60];
 
 /** Memoized origin -> Map(dest -> P) index of transition_topk (per-OD
  * probability lookups for dendrogram-style selections). */
@@ -750,9 +761,14 @@ function topkDestIndex(topk) {
  *       P(dest|origin). This is the station-click filter: real routes with
  *       the clustergram's probability distribution, replacing both the
  *       crow-flies lines and the "every OD touching the station" flood.
+ *   dendrogram / category / NBHD (with transition_topk) -> the group's top-K
+ *       real routes per station instead of every OD touching the set:
+ *       origin sets (col_dendro / cat_value / nbhd_cluster) give the group's
+ *       *from* routes, destination sets (row_dendro) give the group's *to*
+ *       routes — the direction follows the axis the branch was cut on.
  *   exact  -> origin AND destination in the sets (single matrix-cell route)
- *   else   -> origin in origins OR destination in destinations; probability
- *       looked up per OD when available, null otherwise.
+ *   else (no topk) -> origin in origins OR destination in destinations;
+ *       probability looked up per OD when available, null otherwise.
  * One row per matching OD key.
  */
 function computeHighlightRows(payload, routeHighlight, topk) {
@@ -776,28 +792,65 @@ function computeHighlightRows(payload, routeHighlight, topk) {
   const paths = payload && payload.route_paths;
   if (!byOd || !Array.isArray(paths)) return [];
 
+  // Shared row builder for the topk-driven paths: resolve an OD key to its
+  // (right-side-offset) polyline, skipping unroutable pairs and duplicates.
+  // `dir` tags the Doppler direction: 'out' (red) / 'in' (blue) / null.
+  const seenKeys = new Set();
+  const addTopkRow = (rows, o, d, w, dir) => {
+    const key = `${o}${OD_KEY_SEP}${d}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    const idx = byOd[key];
+    if (idx == null) return; // unroutable OD (see AGENTS.md gotchas)
+    const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
+    if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path, p: w, dir });
+  };
+  // Strongest routes first, so MAX_HIGHLIGHT_ROWS keeps the most probable.
+  const byProbDesc = (a, b) => (b.p || 0) - (a.p || 0);
+
   if (focus && hasTopk) {
-    // Station click: strongest real routes in + out of the focus station.
+    // Station click: the focus station's strongest real routes in BOTH
+    // directions at once — outbound (focus -> dest) tagged 'out' (red),
+    // inbound (origin -> focus) tagged 'in' (blue). The right-side offset
+    // separates the two directions onto opposite sides of each shared street,
+    // so no In/Out toggle is needed.
+    const outEntries = topk[focus] || [];
+    const inEntries = topkDestIndex(topk).get(focus) || [];
+    if (outEntries.length || inEntries.length) {
+      const rows = [];
+      for (const entry of outEntries) {
+        addTopkRow(rows, focus, String(entry[0]), Number(entry[1]) || 0, 'out');
+      }
+      for (const entry of inEntries) {
+        addTopkRow(rows, String(entry[0]), focus, Number(entry[1]) || 0, 'in');
+      }
+      return rows.sort(byProbDesc).slice(0, MAX_HIGHLIGHT_ROWS);
+    }
+    // Focus missing from topk entirely (sparsified away / no trips): fall
+    // through to the set-matching paths below so something still shows.
+  }
+
+  if (hasTopk && !exact && ((origins && origins.size) || (destinations && destinations.size))) {
+    // Dendrogram / category / NBHD group click: the selected stations form a
+    // focus set, and the same Doppler formula as a station click applies —
+    // show BOTH directions over the set. Outbound (focus -> x) is tagged
+    // 'out' (red); inbound (x -> focus) is tagged 'in' (blue). Each station
+    // contributes its strongest routes per direction, not every OD touching
+    // the group. (Whether the set came from a column or row dendrogram cut,
+    // the in/out picture is the same — the axis no longer gates direction.)
+    const focusSet = origins && origins.size ? origins : destinations;
     const rows = [];
-    const seen = new Set();
-    const addRow = (o, d, w) => {
-      const key = `${o}${OD_KEY_SEP}${d}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      const idx = byOd[key];
-      if (idx == null) return; // unroutable OD (see AGENTS.md gotchas)
-      const path = offsetPathRight(paths[idx], ROUTE_SIDE_OFFSET_M);
-      if (Array.isArray(path) && path.length > 1) rows.push({ od: key, path, p: w });
-    };
-    for (const entry of topk[focus] || []) {
-      addRow(focus, String(entry[0]), Number(entry[1]) || 0);
+    const destIdx = topkDestIndex(topk);
+    for (const f of focusSet) {
+      for (const entry of topk[f] || []) {
+        addTopkRow(rows, f, String(entry[0]), Number(entry[1]) || 0, 'out');
+      }
+      for (const entry of destIdx.get(f) || []) {
+        addTopkRow(rows, String(entry[0]), f, Number(entry[1]) || 0, 'in');
+      }
     }
-    for (const entry of topkDestIndex(topk).get(focus) || []) {
-      addRow(String(entry[0]), focus, Number(entry[1]) || 0);
-    }
-    if (rows.length) return rows.slice(0, MAX_HIGHLIGHT_ROWS);
-    // Focus missing from topk (sparsified away / no trips): fall through to
-    // set matching below so the highlight still shows something.
+    if (rows.length) return rows.sort(byProbDesc).slice(0, MAX_HIGHLIGHT_ROWS);
+    // Group stations absent from topk (sparsified away): fall through.
   }
 
   if ((!origins || !origins.size) && (!destinations || !destinations.size)) return [];
@@ -822,20 +875,27 @@ function computeHighlightRows(payload, routeHighlight, topk) {
         if (pw != null) p = pw;
       }
     }
-    rows.push({ od: key, path, p });
+    // Doppler direction tag (fallback path, no transition_topk): a route whose
+    // origin is in the selection reads as outbound ('out'), one whose
+    // destination is in it as inbound ('in').
+    const dir = oHit ? 'out' : dHit ? 'in' : null;
+    rows.push({ od: key, path, p, dir });
     if (rows.length >= MAX_HIGHLIGHT_ROWS) break;
   }
   return rows;
 }
 
 /**
- * Selection-driven route highlight: probability-colored polylines (dark
- * casing underneath) for the OD rows from computeHighlightRows. Rows carry
- * `p` (transition probability) when transition_topk is available: color and
- * width ramp blue (rare) -> amber (strong), sqrt-scaled against the
- * selection's max probability so the skewed distribution stays readable.
- * Rows without a probability keep the legacy amber highlight. Returns null
- * when there are no rows — the common case.
+ * Selection-driven route highlight: Doppler-colored polylines (dark casing
+ * underneath) for the OD rows from computeHighlightRows. Hue encodes
+ * direction — `dir: 'out'` is red (redshift: rides receding from the
+ * selection), `'in'` is blue (blueshift: rides approaching it), direction-less
+ * rows stay a neutral amber. Within each hue, opacity AND width ramp with ride
+ * volume (the OD's transition probability, sqrt-scaled against the selection's
+ * max) so busier routes glow brighter — the same "more rides = stronger" read
+ * as the always-on red street layer. The right-side offset already separates
+ * the two directions onto opposite sides of each street. Returns null when
+ * there are no rows — the common case.
  */
 function makeRouteHighlightLayers(data, geoAlpha) {
   const alpha = Math.round(235 * Math.max(0, Math.min(1, geoAlpha)));
@@ -851,6 +911,8 @@ function makeRouteHighlightLayers(data, geoAlpha) {
   const inv = pmax > 0 ? 1 / pmax : 0;
   const tFor = (d) =>
     hasP && d.p != null ? Math.sqrt(Math.max(0, Math.min(1, d.p * inv))) : null;
+  const dirRgb = (d) =>
+    d.dir === 'out' ? DIR_RGB_OUT : d.dir === 'in' ? DIR_RGB_IN : DIR_RGB_NEUTRAL;
   return [
     new PathLayer({
       id: 'bike-route-highlight-casing',
@@ -860,8 +922,14 @@ function makeRouteHighlightLayers(data, geoAlpha) {
       widthMinPixels: 2,
       widthMaxPixels: 12,
       getPath: (d) => d.path,
-      getWidth: 6,
-      getColor: [13, 17, 23, Math.round(alpha * 0.45)],
+      // Casing tracks the route width so the dark rim stays a constant margin
+      // around every highlighted polyline (keeps red-on-red readable over the
+      // street layer beneath).
+      getWidth: (d) => {
+        const t = tFor(d);
+        return t == null ? 5 : 3.2 + 4 * t;
+      },
+      getColor: [13, 17, 23, Math.round(alpha * 0.4)],
     }),
     new PathLayer({
       id: 'bike-route-highlight',
@@ -871,15 +939,18 @@ function makeRouteHighlightLayers(data, geoAlpha) {
       widthMinPixels: 1.5,
       widthMaxPixels: 10,
       getPath: (d) => d.path,
+      // Volume reads through width and opacity: busier ODs are heavier and
+      // brighter within their direction's hue.
       getWidth: (d) => {
         const t = tFor(d);
-        return t == null ? 3.5 : 2 + 2.5 * t;
+        return t == null ? 3 : 1.8 + 3.2 * t;
       },
       getColor: (d) => {
+        const [r, g, b] = dirRgb(d);
         const t = tFor(d);
-        if (t == null) return [255, 200, 60, alpha];
-        const [r, g, b] = probRgb(t);
-        return [r, g, b, alpha];
+        const a =
+          t == null ? Math.round(alpha * 0.85) : Math.round(alpha * (0.4 + 0.6 * t));
+        return [r, g, b, a];
       },
     }),
   ];
@@ -903,6 +974,38 @@ function fitViewState(stations) {
 
 function render({ model, el }) {
   const store = createStore();
+
+  // ---- Quad-view sync mode -------------------------------------------------
+  // When this widget is loaded inside the synced four-city quad view
+  // (quad_view.html) with ?quad=1, it sheds its own chrome and lets the parent
+  // page drive the ride clock and zoom over postMessage (see the quad-sync
+  // block near the bottom of render()). The normal single-city pages never set
+  // this flag, so their behavior is completely unchanged.
+  const quadMode =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).has('quad');
+  // Shared wall-clock reference for drift-free sync across the quad iframes.
+  // While the parent is playing, the playhead is derived from
+  // (Date.now() - wallStart) instead of integrating per-frame dt, so all four
+  // maps stay locked to one clock with no per-frame messages.
+  const quadSync = {
+    active: false, // the parent has taken over the clock
+    playing: false,
+    wallStart: 0, // Date.now() at the start of the current play segment
+    simStart: 0, // realPlayer.simT at wallStart
+    speed: 1,
+    applyingZoom: 0, // guard against zoom-report feedback loops
+  };
+  let lastReportedZoom = NaN;
+  const postToParent = (msg) => {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, '*');
+      }
+    } catch (e) {
+      /* not embedded in an iframe — nothing to sync */
+    }
+  };
 
   // Layout: vertical stack with a thin top toolbar above the deck.gl canvas.
   // Keeping controls *outside* the canvas (rather than overlaid on it) means
@@ -937,6 +1040,25 @@ function render({ model, el }) {
     'background:#f5f6f8;border-bottom:1px solid #d0d3d8;' +
     'font:12px system-ui,sans-serif;color:#333;user-select:none;';
   root.appendChild(topbar);
+
+  if (quadMode) {
+    // Quad view: no per-widget chrome — the parent page owns the controls and
+    // the map should fill its iframe cell edge to edge on a white page.
+    topbar.style.display = 'none';
+    root.style.background = '#ffffff';
+    // Fill the iframe viewport (the quad page sizes the iframes). Fixed
+    // positioning escapes the ipywidgets layout box so the map is never
+    // clipped by the container's fixed 820px height.
+    root.style.position = 'fixed';
+    root.style.top = '0';
+    root.style.left = '0';
+    root.style.width = '100vw';
+    root.style.height = '100vh';
+    root.style.borderRadius = '0';
+    document.body.style.margin = '0';
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+  }
 
   // ---- Real-ride playback bar ------------------------------------------
   // Hidden until a rides_payload ships. Layout: [play/pause] [time label]
@@ -1065,6 +1187,11 @@ function render({ model, el }) {
     btn.style.color = on ? '#fff' : '#444';
     btn.style.borderColor = on ? '#1f77b4' : '#ccc';
   };
+
+  // (The old In / Out / Both / Off route-direction pill lived here. It was
+  // removed: the Doppler highlight now shows inbound (blue) and outbound
+  // (red) routes simultaneously, separated by the right-side-of-road offset,
+  // so there is nothing left to toggle.)
 
   // Toggle buttons live in the compact left column, stacked vertically and
   // sharing a fixed width so they read as a small switchboard.
@@ -1755,20 +1882,36 @@ function render({ model, el }) {
     const p = ctx.payload;
     const endT = (Number(p.hours) | 0) * 3600 - 1;
     if (realPlayer.lastFrameTs > 0 && realPlayer.playing) {
-      const dtMs = Math.max(0, Math.min(120, nowMs - realPlayer.lastFrameTs));
       const prevT = realPlayer.simT;
-      let nextT = prevT + (dtMs / 1000) * 3600 * realPlayer.speed;
+      let nextT;
+      if (quadSync.active && quadSync.playing) {
+        // Quad view: derive the playhead from the shared wall clock so all
+        // four maps stay in lockstep (no per-frame drift, no re-seed). The
+        // parent owns play/pause/loop, so we clamp at the month end but stay
+        // "playing" until the parent broadcasts the restart.
+        nextT =
+          quadSync.simStart +
+          ((Date.now() - quadSync.wallStart) / 1000) * 3600 * quadSync.speed;
+      } else {
+        const dtMs = Math.max(0, Math.min(120, nowMs - realPlayer.lastFrameTs));
+        nextT = prevT + (dtMs / 1000) * 3600 * realPlayer.speed;
+      }
       if (nextT >= endT) {
         nextT = endT;
-        realPlayer.playing = false;
-        stylePlayerPlayBtn();
+        if (!quadSync.active) {
+          // Solo mode: stop at the end of the month. Quad mode: the parent
+          // controls looping, so leave `playing` set (clamped at endT).
+          realPlayer.playing = false;
+          stylePlayerPlayBtn();
+        }
       }
       realPlayer.simT = nextT;
       // Spawn from the persistent cursor so rides starting at exactly the
-      // previous playhead (e.g. t=0 on the first frame) are not skipped.
+      // previous playhead (e.g. t=0 on the first frame) are not skipped. No
+      // pool cap: every in-flight ride is spawned (the pool is self-limiting —
+      // dots expire after their lifetime).
       const hi = Math.max(realPlayer.spawnCursor, upperBoundSorted(p.t, nextT));
       for (let i = realPlayer.spawnCursor; i < hi; i += 1) {
-        if (realPlayer.pool.length >= REAL_RIDE_MAX_POOL) break;
         const dot = spawnRealRide(i, ctx);
         if (dot) realPlayer.pool.push(dot);
       }
@@ -2040,7 +2183,7 @@ function render({ model, el }) {
       // Fires once (realAutoStartedOnLoad); a selection present at load defers
       // to the selection-driven autoplay below, and a later manual pause is
       // respected because the flag blocks any restart.
-      if (!realAutoStartedOnLoad && !selFilter) {
+      if (!quadMode && !realAutoStartedOnLoad && !selFilter) {
         realAutoStartedOnLoad = true;
         if (!realPlayer.playing) {
           realPlayer.playing = true;
@@ -2181,16 +2324,13 @@ function render({ model, el }) {
     // transparent, 1 = full opacity, default 0.4 = subtle.
     const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = Math.max(0, 1 - spatialMix) * nbhdOpacityMult;
-    // Highlight pushes the *border* (width + alpha) rather than the fill, so
-    // selected NBHDs read as outlined regions and the stations inside stay
-    // legible. Alpha values are chosen so that at the slider's maximum
-    // (nbhdOpacityMult=1.0) the idle fill and hover border both saturate at
-    // 255 (fully opaque). At the default 0.4 they sit at ~40% — a usable
-    // mid-range. Hover state stays differentiated from idle primarily via
-    // line width (3.2px vs 0.8px) once fill saturates.
-    const NBHD_FILL_IDLE = 255;
-    const NBHD_FILL_HOVER = 255;
-    const NBHD_FILL_DIM = 60;
+    // Neighborhoods render as OUTLINES only (the fill is transparent — see
+    // getFillColor below), so the border carries the whole visual. Highlight
+    // pushes the border (width + alpha) so selected NBHDs read as outlined
+    // regions and the stations inside stay legible. Alpha values are chosen so
+    // that at the slider's maximum (nbhdOpacityMult=1.0) the border saturates
+    // at 255; at the default 0.4 it sits at ~40%. Hover state is
+    // differentiated from idle primarily via line width (3.2px vs 0.8px).
     const NBHD_LINE_IDLE_ALPHA = 200;
     const NBHD_LINE_HOVER_ALPHA = 255;
     const NBHD_LINE_DIM_ALPHA = 80;
@@ -2214,13 +2354,10 @@ function render({ model, el }) {
       filled: true,
       lineWidthUnits: 'pixels',
       getPolygon: (d) => d.polygon,
-      getFillColor: (d) => {
-        const [r, g, b] = clusterRgbFromId(d.cluster_id, palRgb);
-        const a = !hasDerived
-          ? NBHD_FILL_IDLE
-          : isDerived(d.cluster_id) ? NBHD_FILL_HOVER : NBHD_FILL_DIM;
-        return [r, g, b, Math.round(a * nbhdFade)];
-      },
+      // Outline-only neighborhoods: the fill is fully transparent so just the
+      // stroke reads. `filled` stays true (above) so the interior is still
+      // pickable and NBHD polygon clicks keep working.
+      getFillColor: () => [0, 0, 0, 0],
       getLineColor: (d) => {
         const [r, g, b] = clusterRgbFromId(d.cluster_id, palRgb);
         const a = !hasDerived
@@ -2470,7 +2607,11 @@ function render({ model, el }) {
       ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
       : null;
     const highlightData = routesActive && spatialMix < 0.5
-      ? computeHighlightRows(routesPayload, routeHighlight, store.transition_topk.get())
+      ? computeHighlightRows(
+          routesPayload,
+          routeHighlight,
+          store.transition_topk.get(),
+        )
       : [];
     // Selection-driven route highlight: probability-colored polylines for the
     // selection's real street routes (station click = the station's strongest
@@ -2522,17 +2663,22 @@ function render({ model, el }) {
 
   const prepareDeckProps = () => {
     const stations = store.stations.get() || [];
-    const w = Number(store.width.get() || 560);
-    const h = Number(store.height.get() || 800);
+    // Quad mode fills the iframe, so size the canvas to the iframe viewport;
+    // solo mode uses the synced width/height traitlets.
+    const w = quadMode ? window.innerWidth : Number(store.width.get() || 560);
+    const h = quadMode ? window.innerHeight : Number(store.height.get() || 800);
     root.style.width = `${w}px`;
     root.style.height = `${h}px`;
     // Canvas takes whatever's left after the toolbar (and the playback bar
     // when a rides_payload ships); clamp to a sane minimum so very-short
-    // widgets still render *something*.
-    const canvasH = Math.max(
-      120,
-      h - TOPBAR_HEIGHT - (playerBarVisible ? PLAYER_BAR_HEIGHT : 0),
-    );
+    // widgets still render *something*. Quad mode hides both bars, so the
+    // canvas takes the full widget height.
+    const canvasH = quadMode
+      ? h
+      : Math.max(
+          120,
+          h - TOPBAR_HEIGHT - (playerBarVisible ? PLAYER_BAR_HEIGHT : 0),
+        );
     mapHolder.style.width = `${w}px`;
     mapHolder.style.height = `${canvasH}px`;
 
@@ -2541,6 +2687,21 @@ function render({ model, el }) {
       width: w,
       height: canvasH,
       controller: { doubleClickZoom: false },
+      // Quad view only: report zoom changes so the parent can rebroadcast them
+      // to the other maps (zoom sync, pan stays independent). Guarded against
+      // the echo of a zoom command we just applied. Omitted in solo mode.
+      ...(quadMode
+        ? {
+            onViewStateChange: ({ viewState }) => {
+              if (Date.now() - quadSync.applyingZoom < 300) return;
+              const z = Number(viewState && viewState.zoom);
+              if (Number.isFinite(z) && Math.abs(z - lastReportedZoom) > 0.005) {
+                lastReportedZoom = z;
+                postToParent({ quadEvent: true, type: 'zoom', zoom: z });
+              }
+            },
+          }
+        : {}),
       layers: buildLayers(),
       getTooltip: ({ object, layer }) => {
         if (!object || layer.id !== 'bike-stations') return null;
@@ -2783,8 +2944,9 @@ function render({ model, el }) {
   store.rides_payload.subscribe(
     (p) => {
       const valid = isValidRidesPayload(p);
-      playerBar.style.display = valid ? '' : 'none';
-      playerBarVisible = Boolean(valid);
+      // Quad mode hides the local player bar — the parent page owns playback.
+      playerBar.style.display = valid && !quadMode ? '' : 'none';
+      playerBarVisible = Boolean(valid) && !quadMode;
       realPlayer.playing = false;
       realPlayer.lastFrameTs = 0;
       realPlayer.simT = 0;
@@ -2804,6 +2966,140 @@ function render({ model, el }) {
     },
     { immediate: true },
   );
+
+  // ---- Quad-view sync (active only when loaded with ?quad=1) --------------
+  // The parent page (quad_view.html) drives the ride clock and zoom over
+  // postMessage so the four city maps stay in lockstep. Commands: play /
+  // pause / seek / speed / zoom. This widget reports 'ready' (timeline length
+  // + zoom) once the rides payload lands, and 'zoom' whenever the user zooms
+  // (see onViewStateChange above) so the parent can rebroadcast to the others.
+  if (quadMode) {
+    // Current playhead under the shared clock (falls back to the local value
+    // when the parent isn't driving playback).
+    const quadCurrentT = () =>
+      quadSync.active && quadSync.playing
+        ? quadSync.simStart +
+          ((Date.now() - quadSync.wallStart) / 1000) * 3600 * quadSync.speed
+        : realPlayer.simT;
+
+    // Set the zoom level while keeping this map's own center / pan.
+    const applyQuadZoom = (z) => {
+      if (!deck || !Number.isFinite(z)) return;
+      quadSync.applyingZoom = Date.now();
+      const vs = deck.viewState || {};
+      deck.setProps({ viewState: { ...vs, zoom: z } });
+      // Release the viewState prop shortly after so the zoom is a one-shot
+      // change and the deck returns to uncontrolled mode. The rides tick calls
+      // setProps({layers}) every frame; if the viewState prop persisted,
+      // deck.gl (controlled mode) would re-apply the stale value on every
+      // frame and fight the user's pan/zoom. Releasing lets the just-applied
+      // zoom become the deck's internal state.
+      window.setTimeout(() => {
+        if (deck) deck.setProps({ viewState: undefined });
+      }, 50);
+    };
+
+    window.addEventListener('message', (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.quad !== true) return;
+      const p = realRidesCtx.payload || store.rides_payload.get();
+      const valid = isValidRidesPayload(p);
+      switch (msg.cmd) {
+        case 'play': {
+          quadSync.active = true;
+          quadSync.playing = true;
+          quadSync.speed = Math.max(0.1, Number(msg.speed) || 1);
+          quadSync.wallStart = Number(msg.wallStart) || Date.now();
+          quadSync.simStart = Number(msg.simStart) || 0;
+          realPlayer.speed = quadSync.speed;
+          realPlayer.simT = quadSync.simStart;
+          realPlayer.playing = true;
+          realPlayer.lastFrameTs = 0;
+          // Sync the spawn cursor + in-flight pool to the new playhead so a
+          // loop restart (or resume) doesn't leave the cursor stranded at the
+          // old position — same re-seed the scrub handler does.
+          const pp = realRidesCtx.payload || store.rides_payload.get();
+          if (isValidRidesPayload(pp)) {
+            clearRealRidePool();
+            realPlayer.spawnCursor = upperBoundSorted(pp.t, realPlayer.simT);
+            if (realRidesCtx.active) seedActiveRealRides();
+            else realPlayer.pendingSeed = true;
+          }
+          // Local observable only — the static iframe has no kernel to sync.
+          store.show_real_rides.set(true);
+          ensureRidesAnimating();
+          stylePlayerPlayBtn();
+          break;
+        }
+        case 'pause': {
+          if (quadSync.active && quadSync.playing) {
+            realPlayer.simT = quadCurrentT();
+          }
+          quadSync.playing = false;
+          realPlayer.playing = false;
+          realPlayer.lastFrameTs = 0;
+          stylePlayerPlayBtn();
+          break;
+        }
+        case 'seek': {
+          const t = Math.max(0, Number(msg.t) || 0);
+          realPlayer.simT = t;
+          realPlayer.lastFrameTs = 0;
+          if (quadSync.playing) {
+            quadSync.wallStart = Date.now();
+            quadSync.simStart = t;
+          }
+          // Re-seed the rides in flight at the new playhead (same as scrub).
+          clearRealRidePool();
+          if (valid) {
+            realPlayer.spawnCursor = upperBoundSorted(p.t, t);
+            if (realRidesCtx.active) seedActiveRealRides();
+            else realPlayer.pendingSeed = true;
+          }
+          updatePlayerUi();
+          break;
+        }
+        case 'speed': {
+          const v = Math.max(0.1, Number(msg.v) || 1);
+          if (quadSync.active && quadSync.playing) {
+            // Re-anchor the shared clock at the current playhead so changing
+            // speed doesn't make the month jump.
+            quadSync.wallStart = Date.now();
+            quadSync.simStart = quadCurrentT();
+          }
+          quadSync.speed = v;
+          realPlayer.speed = v;
+          break;
+        }
+        case 'zoom':
+          applyQuadZoom(Number(msg.z));
+          break;
+        default:
+          break;
+      }
+    });
+
+    // Report readiness once the rides payload is usable: the timeline length
+    // lets the parent compute the loop point, and the current zoom seeds sync.
+    const reportQuadReady = () => {
+      const p = realRidesCtx.payload || store.rides_payload.get();
+      if (!isValidRidesPayload(p)) return;
+      postToParent({
+        quadEvent: true,
+        type: 'ready',
+        hours: Number(p.hours) | 0,
+        zoom: deck && deck.viewState ? Number(deck.viewState.zoom) : null,
+      });
+    };
+    store.rides_payload.subscribe(() => reportQuadReady(), { immediate: false });
+    // The payload may already be present (synchronous embed) — report now too.
+    reportQuadReady();
+
+    // Re-fit the canvas when the iframe is resized (the quad page's window
+    // resizing changes each cell's size). deck.gl picks up the new
+    // width/height through the next prepareDeckProps pass.
+    window.addEventListener('resize', () => scheduleRender());
+  }
 
   // ---- Parquet sidecar streaming ----------------------------------------
   // When `parquet_url` is set, the widget streams manifest.json +

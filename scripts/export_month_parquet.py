@@ -105,16 +105,21 @@ def _demo_matrix(stations: pd.DataFrame, trips: pd.DataFrame) -> Any:
     return (arr / arr.sum(axis=0).replace(0, 1)).astype(float)
 
 
-def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> Path:
-    """Write ``demo_widget.html`` into ``out`` streaming the sidecar dir.
+def _write_demo_page(
+    out: Path, sidecar_base: str, synthetic: bool = False, map_only: bool = False
+) -> Path:
+    """Write a demo page into ``out`` streaming the sidecar dir.
 
-    Tiny page (map + station clustergram + station x outbound-street
-    clustergram, a few hundred KB): the widget's ``parquet_url`` traitlet
-    points the JS side at ``<sidecar_base>/manifest.json`` + parquet row
-    groups over HTTP range requests instead of embedding the routes/rides
-    payloads as JSON. For real (non-synthetic) cities the station table +
-    transition matrix come from cached trip data (``get_bike_data``); only
-    routes/rides/edges/hotspots are streamed.
+    Linked mode (``map_only=False``) writes ``demo_widget.html``: a small
+    page (map + station clustergram + station x outbound-street clustergram,
+    a few hundred KB) whose ``parquet_url`` traitlet points the JS side at
+    ``<sidecar_base>/manifest.json`` + parquet row groups over HTTP range
+    requests instead of embedding the routes/rides payloads as JSON.
+    Map-only mode (``map_only=True``) writes ``demo_map_only.html``: the
+    same streamed map taking the full frame, with no clustergram pane —
+    for the homepage's "just the map" view. For real (non-synthetic) cities
+    the station table + transition matrix come from cached trip data
+    (``get_bike_data``); only routes/rides/edges/hotspots are streamed.
     """
     from bike_network_traffic import get_bike_data, make_station_clustergram
     from bike_network_traffic.embed import save_minimal_html
@@ -137,13 +142,10 @@ def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> P
         )
         trips, stations, tp = ds.trips, ds.stations, ds.transition_prob
 
-    # One Clustergram holding both matrices, switched with a client-side
-    # dropdown: station-to-station (default) and station-by-street (when
-    # the sidecar dir has a streets.parquet). Entity specs on each matrix
-    # let the map tell a street click from a station click.
+    # The clustering still runs in map-only mode — make_flow_widget needs
+    # cluster_map for station colors/neighborhoods — but the clustergram
+    # panes (and the street matrix) are skipped entirely.
     od_mat, _, cluster_map = make_station_clustergram(tp, n_clusters=100)
-    streets_mat = _streets_matrix(out)
-    cgm = make_stacked_clustergram(od_mat, streets_mat)
     flow = make_flow_widget(
         stations,
         tp,
@@ -152,27 +154,68 @@ def _write_demo_page(out: Path, sidecar_base: str, synthetic: bool = False) -> P
         height=700,
         parquet_url=sidecar_base.rstrip("/") + "/",
     )
-    link_flow_to_clustergram(flow, cgm)
 
     from ipywidgets import HBox, Layout
 
-    flow.layout = Layout(width="560px", height="700px")
-    cgm.layout = Layout(width="720px", height="700px")
-    # Embed as one HBox view (map left, clustergram right). Passing both
-    # widgets as separate top-level views makes ipywidgets stack them in
-    # block-level divs (map above clustergram); the linked hover/click
-    # interactions only line up when the two panes sit side by side.
-    box = HBox([flow, cgm], layout=Layout(flex_flow="row nowrap"))
-    demo = out / "demo_widget.html"
-    # drop_defaults=False is load-bearing: anywidget stores the widget JS in
-    # the synced `_esm` trait with the JS text as the trait's *default* value,
-    # so ipywidgets' default drop_defaults=True serializes the state without
-    # it — the page then loads the AMD loader but no widget JS (blank map).
-    save_minimal_html(box, path=demo, drop_defaults=False)
+    if map_only:
+        # Full-page map: the widget takes the whole frame, no clustergram.
+        flow.layout = Layout(width="100%", height="820px")
+        demo = out / "demo_map_only.html"
+        # drop_defaults=False is load-bearing: anywidget stores the widget JS in
+        # the synced `_esm` trait with the JS text as the trait's *default* value,
+        # so ipywidgets' default drop_defaults=True serializes the state without
+        # it — the page then loads the AMD loader but no widget JS (blank map).
+        save_minimal_html(flow, path=demo, drop_defaults=False)
+    else:
+        # One Clustergram holding both matrices, switched with a client-side
+        # dropdown: station-to-station (default) and station-by-street (when
+        # the sidecar dir has a streets.parquet). Entity specs on each matrix
+        # let the map tell a street click from a station click.
+        streets_mat = _streets_matrix(out)
+        cgm = make_stacked_clustergram(od_mat, streets_mat)
+        link_flow_to_clustergram(flow, cgm)
+
+        # Stable CSS hook so the injected <style> below can force the
+        # clustergram's background white (celldega draws its plot background
+        # as a semi-transparent white deck.gl layer, so it composites over
+        # whatever sits behind the canvas — an opaque white container makes it
+        # read pure white). _dom_classes lands on the widget's outer div.
+        if cgm is not None:
+            cgm._dom_classes = ("clustergram-pane",)
+
+        flow.layout = Layout(width="560px", height="700px")
+        cgm.layout = Layout(width="720px", height="700px")
+        # Embed as one HBox view (map left, clustergram right). Passing both
+        # widgets as separate top-level views makes ipywidgets stack them in
+        # block-level divs (map above clustergram); the linked hover/click
+        # interactions only line up when the two panes sit side by side.
+        box = HBox([flow, cgm], layout=Layout(flex_flow="row nowrap"))
+        demo = out / "demo_widget.html"
+        # drop_defaults=False is load-bearing: anywidget stores the widget JS in
+        # the synced `_esm` trait with the JS text as the trait's *default* value,
+        # so ipywidgets' default drop_defaults=True serializes the state without
+        # it — the page then loads the AMD loader but no widget JS (blank map).
+        save_minimal_html(box, path=demo, drop_defaults=False)
 
     # Prepend a comment explaining how to serve the page (file:// breaks
     # the fetch + tile origins, so the page must be served over http).
     body = demo.read_text(encoding="utf-8")
+    # White page background (the preferred look). Making html/body white also
+    # takes care of the clustergram: celldega paints its plot background as a
+    # semi-transparent white deck.gl layer (alpha ~209/255), so it composites
+    # over whatever sits behind the canvas — an opaque white page makes the
+    # whole pane read pure white. The .clustergram-pane rules are kept as a
+    # belt-and-braces guarantee that the canvas chain is opaque white even if
+    # a future container reintroduces a tint.
+    page_css = (
+        "<style>\n"
+        "  html, body { background: #ffffff !important; }\n"
+        "  .clustergram-pane,\n"
+        "  .clustergram-pane > div,\n"
+        "  .clustergram-pane canvas { background: #ffffff !important; }\n"
+        "</style>\n"
+    )
+    body = body.replace("</head>", f"{page_css}</head>", 1)
     demo.write_text(
         f"<!-- Generated by scripts/export_month_parquet.py --parquet-url.\n"
         f"     Streams {sidecar_base} over HTTP range requests. Serve the repo\n"
@@ -258,6 +301,14 @@ def main(argv: list[str] | None = None) -> int:
             "(e.g. http://localhost:8765/data/boston/2026-03)"
         ),
     )
+    ap.add_argument(
+        "--map-only-page",
+        action="store_true",
+        help=(
+            "with --parquet-url, also write demo_map_only.html (full-page "
+            "map, no clustergram) for the homepage's map-only view"
+        ),
+    )
     args = ap.parse_args(argv)
 
     t0 = time.time()
@@ -274,6 +325,11 @@ def main(argv: list[str] | None = None) -> int:
             demo = _write_demo_page(args.out, args.parquet_url, synthetic=args.synthetic)
             print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
             print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
+            if args.map_only_page:
+                demo_mo = _write_demo_page(
+                    args.out, args.parquet_url, synthetic=args.synthetic, map_only=True
+                )
+                print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
         return 0
 
     if args.synthetic:
@@ -330,6 +386,11 @@ def main(argv: list[str] | None = None) -> int:
         demo = _write_demo_page(args.out, args.parquet_url, synthetic=args.synthetic)
         print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
         print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
+        if args.map_only_page:
+            demo_mo = _write_demo_page(
+                args.out, args.parquet_url, synthetic=args.synthetic, map_only=True
+            )
+            print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
     return 0
 
 

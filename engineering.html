@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Engineering notes — bike_network_traffic</title>
-<meta name="description" content="How the linked deck.gl flow map and Celldega clustergram talk to each other, with notes on the data pipeline, alpha shapes, and the observable store that drives the JS widget.">
+<meta name="description" content="How the linked deck.gl map and Celldega clustergram talk to each other, with notes on the trip-data pipeline, street-network routing, parquet sidecar streaming, real-ride playback, alpha shapes, and the project's build history.">
 
 <style>
   :root {
@@ -133,28 +133,68 @@
 <header>
   <h1>Engineering notes</h1>
   <p class="tagline">
-    How the linked flow map and clustergram talk to each other, and the plumbing
-    underneath: data pipeline, widget architecture, observable store, alpha-shape
-    neighborhoods, and the standalone HTML builds.
+    How the linked deck.gl map and Celldega clustergram talk to each other, and the
+    plumbing underneath: the trip-data pipeline, street-network routing, the parquet
+    sidecar streaming format, the real-ride playback engine, and the alpha-shape
+    neighborhoods. Last updated for the parquet-sidecar + real-rides architecture.
   </p>
 </header>
 
 <nav class="toc">
   <strong>Contents</strong>
   <ul>
+    <li><a href="#history">0. Project history &amp; how it was built</a></li>
     <li><a href="#arch">1. Architecture at a glance</a></li>
     <li><a href="#data">2. Data pipeline</a></li>
-    <li><a href="#widgets">3. The two widgets</a></li>
-    <li><a href="#linkage">4. Clustergram &rarr; map linkage</a></li>
-    <li><a href="#store">5. Observable store on the JS side</a></li>
-    <li><a href="#layers">6. deck.gl layer stack &amp; picking</a></li>
-    <li><a href="#rides">7. Animated bike-ride simulation</a></li>
-    <li><a href="#nbhd">8. Alpha-shape neighborhoods</a></li>
-    <li><a href="#umap">9. Spatial &harr; UMAP morph</a></li>
-    <li><a href="#static">10. Building the static HTMLs</a></li>
-    <li><a href="#future">11. Known limits &amp; future work</a></li>
+    <li><a href="#routes">3. Street-network routing</a></li>
+    <li><a href="#sidecar">4. Parquet sidecars &amp; streaming</a></li>
+    <li><a href="#widgets">5. The two widgets</a></li>
+    <li><a href="#linkage">6. Clustergram &rarr; map linkage</a></li>
+    <li><a href="#store">7. Observable store on the JS side</a></li>
+    <li><a href="#layers">8. deck.gl layer stack &amp; picking</a></li>
+    <li><a href="#rides">9. Real-ride playback</a></li>
+    <li><a href="#selection">10. Selection: real routes, not crow-flies</a></li>
+    <li><a href="#nbhd">11. Alpha-shape neighborhoods</a></li>
+    <li><a href="#scale">12. Scale, sizes &amp; route success</a></li>
+    <li><a href="#automation">13. Backlog &amp; automation</a></li>
+    <li><a href="#future">14. Known limits &amp; future work</a></li>
   </ul>
 </nav>
+
+<section id="history">
+  <h2>0. Project history &amp; how it was built</h2>
+  <p>
+    This project grew in three distinct phases, and the code still shows all three:
+  </p>
+  <ol>
+    <li>
+      <strong>Manual Observable build (Nicolas Fernandes).</strong> The earliest work
+      (<code>first commit</code> &rarr; <code>added simulated rides</code>) was a hand-built
+      Observable-style visualization: the linked flow map + Celldega clustergram, the
+      alpha-shape neighborhood polygons, the spatial&harr;UMAP morph, and the first
+      <em>simulated</em> (Markov-chain) ride swarm. That manual work established the
+      widget architecture, the <code>jsdlink</code> bridge, and the standalone-HTML
+      export path that everything since has built on.
+    </li>
+    <li>
+      <strong>AI-assisted iteration (Claude / ChatGPT).</strong> Subsequent updates were
+      driven with AI pair-programming &mdash; celldega version bumps, route calculation,
+      the parquet-based storage pivot, and the gallery/homepage plumbing.
+    </li>
+    <li>
+      <strong>Current state (this codebase).</strong> The simulation has been replaced by
+      <em>real</em> ride playback: every observed trip of a month is routed over the OSM
+      street network and streamed from zstd parquet sidecars. Straight crow-flies flow
+      lines are gone; selections draw real street routes colored by trip probability.
+    </li>
+  </ol>
+  <blockquote>
+    The current phase is being built with <strong>Qwen (4-bit / 8-bit quantized
+    local models)</strong> on top of that prior work &mdash; extending Nicolas's manual
+    Observable foundation and the earlier Claude/ChatGPT updates into the
+    parquet-sidecar + real-rides architecture described below.
+  </blockquote>
+</section>
 
 <section id="arch">
   <h2>1. Architecture at a glance</h2>
@@ -164,28 +204,27 @@
     JupyterLab, the standalone HTML exports, and anywhere <code>ipywidgets</code> renders):
   </p>
   <div class="ascii">┌──────────────────── HBox (flow &harr; clustergram) ────────────────────┐
-│                                                                       │
 │   ┌─── BikeFlowMapWidget ───┐       ┌─── celldega.viz.Clustergram ─┐  │
-│   │                         │       │                               │  │
 │   │  deck.gl layers:        │       │  Matrix component:            │  │
 │   │   ├─ basemap tiles      │       │   ├─ heatmap + dendrograms    │  │
-│   │   ├─ alpha-shape polys  │       │   ├─ manual category bars     │  │
-│   │   ├─ flow lines         │       │   └─ axis labels              │  │
-│   │   └─ station scatter    │       │                               │  │
-│   │                         │       │                               │  │
+│   │   ├─ street routes     │       │   ├─ manual category bars     │  │
+│   │   ├─ alpha-shape polys │       │   └─ axis labels              │  │
+│   │   ├─ real-ride dots    │       │                               │  │
+│   │   └─ station scatter   │       │                               │  │
 │   │  Observable store       │       │  Internal JS store            │  │
+│   │  + sidecar streamer     │       │                               │  │
 │   └──────────┬──────────────┘       └───────┬───────────────────────┘  │
-│              │                              │                          │
 │              │   jsdlink() in Python        │                          │
-│              │   (traitlets &harr; traitlets)   │                          │
 │              └──────── click_info, selected_rows/cols, &hellip; ────────────┘  │
-│                                                                       │
-└───────────────────────────────────────────────────────────────────────┘</div>
+└───────────────────────────────────────────────────────────────────────┘
+            │  routes / rides / edges / hotspots stream over HTTP
+            ▼  (parquet row groups via range requests)
+   data/&lt;city&gt;/&lt;YYYY-MM&gt;/*.parquet  (zstd, served by GitHub Pages)</div>
   <p>
     Everything visible to the user lives in the browser: two JS bundles, two anywidget
-    models, and a bidirectional traitlet bridge called <code>jsdlink</code> that mirrors
-    selected Python traitlets across both widgets so one can react to the other without
-    involving the kernel.
+    models, a bidirectional traitlet bridge called <code>jsdlink</code>, and a parquet
+    sidecar streamer that pulls the heavy route/ride geometry over HTTP instead of
+    embedding it in the page.
   </p>
 </section>
 
@@ -199,637 +238,454 @@
   <ol>
     <li>
       Resolve a <em>(city, year, month)</em> tuple to one or more S3 URLs by parsing the
-      bucket&apos;s <code>index.html</code> (just a list of <code>&lt;Key&gt;</code> entries).
-      Month can be a single int, a list, or <code>None</code> for a whole year.
+      bucket&apos;s <code>index.html</code>. <code>list_available_months(city)</code>
+      reports which months are published &mdash; this is what the backlog automation uses
+      to detect new data.
     </li>
     <li>
       Download each monthly zip into <code>~/.cache/bike_network_traffic/</code>,
-      extract the trip CSV(s), and concatenate them. Streaming HTTP with a per-chunk
-      progress indicator is off by default so notebooks stay quiet.
+      extract the trip CSV(s), and concatenate them.
     </li>
     <li>
-      Normalize schemas. Each operator went through a rename in 2021-ish
-      (<code>start_station_id</code> vs <code>from_station_id</code>, etc.); we map them
-      to a single canonical layout.
-    </li>
-    <li>
-      Build a <strong>station metadata frame</strong>
-      (<code>station_id</code>, <code>station_name</code>, <code>lat</code>,
-      <code>lng</code>) and the <strong>destination-probability matrix</strong>: for each
-      origin station <em>s</em>, the row is <em>P(destination = d | origin = s)</em>,
-      obtained by group-counting trip endpoints and normalizing.
+      Normalize schemas (each operator renamed columns circa 2021) to a single canonical
+      layout, then build a <strong>station metadata frame</strong>
+      (<code>station_id, station_name, lat, lng</code>) and the
+      <strong>destination-probability matrix</strong>
+      <em>P(destination = d | origin = s)</em>.
+      <code>build_rides_payload(trips, stations)</code> produces the compact real-ride
+      timeline (<code>t</code>/<code>dur</code>/<code>o</code>/<code>d</code> arrays).
     </li>
   </ol>
   <p>
-    That probability matrix <em>is</em> our feature table for Celldega. Rows are origin
-    stations, columns are destination stations, values sum to 1 per row — the same shape
-    you&apos;d feed into a clustergram of expression data.
-  </p>
-
-  <h3>Clustering &amp; UMAP</h3>
-  <p>
+    That probability matrix <em>is</em> our feature table for Celldega.
     <code>viz.make_station_clustergram</code> runs hierarchical clustering via
     Celldega&apos;s <code>clust.Matrix</code> to produce both a rendered
-    <code>Clustergram</code> widget and a <code>{station_name: cluster_id}</code> map.
-    That map is the join key that lets the map render each station with its cluster
-    color and compute one alpha-shape per cluster.
-  </p>
-  <p>
-    Separately, the probability matrix goes through a small scanpy pipeline
-    (<code>anndata</code> &rarr; neighbors &rarr; UMAP) to get a 2-D embedding of each
-    origin station by its <em>behavioral</em> similarity to others. Stations that tend
-    to send riders to the same destinations end up near each other in UMAP space even
-    if they sit on opposite sides of the city. That embedding becomes the second
-    coordinate system on the map (see <a href="#umap">§8</a>).
+    <code>Clustergram</code> widget and a <code>{station_name: cluster_id}</code> map
+    &mdash; the join key that lets the map color each station by cluster and compute one
+    alpha-shape per cluster.
   </p>
 </section>
 
+<section id="routes">
+  <h2>3. Street-network routing</h2>
+  <p>
+    <code>routes.estimate_routes</code> turns observed origin&rarr;destination flows into
+    actual street polylines:
+  </p>
+  <ol>
+    <li>
+      <strong>OSM graph.</strong> Build (and cache at
+      <code>~/.cache/bike_network_traffic/&lt;city&gt;/graph_bike.pkl</code>) a bikeable
+      network via OSMnx over the public Overpass API, or from a local Geofabrik extract
+      (<code>osm_file=</code>) when Overpass is overloaded.
+    </li>
+    <li>
+      <strong>Snap stations.</strong> A scipy KD-tree snaps each station to its nearest
+      graph node within <code>max_snap_m = 250</code>; farther stations are unsnappable
+      and their OD pairs are dropped.
+    </li>
+    <li>
+      <strong>Batched Dijkstra.</strong> One scipy C multi-source Dijkstra per chunk of
+      origins (networkx&apos;s pure-python single-source has no multi-target support and
+      is far too slow city-scale); predecessors reconstruct each per-OD path.
+    </li>
+    <li>
+      <strong>Policy.</strong> Pairs that can&apos;t be routed (unreachable destination,
+      unsnappable endpoint, or both endpoints snapping to the same node) are
+      <em>dropped outright</em> &mdash; never emitted as a straight &ldquo;as the crow
+      flies&rdquo; line. By default <em>every</em> routed OD pair ships
+      (<code>volume_coverage=1.0</code>, <code>max_routes=None</code>); paths are
+      simplified so the whole set still fits in a sidecar.
+    </li>
+  </ol>
+  <p>
+    Selection highlights and ride playback both key off a <code>route_by_od</code> map
+    (<code>"origin||destination"</code> &rarr; polyline), so a ride only spawns when its
+    OD pair has a precomputed street path &mdash; the no-crow-flight invariant.
+  </p>
+</section>
+
+<section id="sidecar">
+  <h2>4. Parquet sidecars &amp; streaming</h2>
+  <p>
+    Embedding a month&apos;s routes + rides as JSON makes a 60&ndash;350 MB widget HTML
+    (and NYC-scale months blow past GitHub&apos;s 100 MB/file limit). So the heavy
+    geometry ships as <strong>zstd parquet sidecars</strong> under
+    <code>data/&lt;city&gt;/&lt;YYYY-MM&gt;/</code>, streamed over HTTP range requests
+    (GitHub Pages serves <code>Accept-Ranges: bytes</code> + CORS):
+  </p>
+  <ul>
+    <li><code>routes.parquet</code> &mdash; one row per routed OD pair
+      (<code>origin, destination, trips, exact, n_pts, coords: list&lt;double&gt;</code>),
+      sorted busiest-first, 5k-row groups aligned to the ride day-groups.</li>
+    <li><code>rides.parquet</code> &mdash; the real-ride timeline
+      (<code>t, dur, o, d</code>), <strong>one row group per day</strong> so a scrub to
+      a given day fetches just that day.</li>
+    <li><code>edges.parquet</code> / <code>hotspots.parquet</code> /
+      <code>streets.parquet</code> &mdash; the aggregated street-volume overlay, busiest
+      intersections, and the station&times;street share matrix.</li>
+    <li><code>manifest.json</code> &mdash; counts, <code>t0</code>, row-group layout,
+      compression.</li>
+  </ul>
+  <p>
+    <strong>This is plain Parquet, not GeoParquet.</strong> Geometry is stored as flat
+    <code>coords: list&lt;double&gt;</code> arrays (lng/lat interleaved), not
+    GeoParquet/GeoArrow geometry columns &mdash; there is no CRS/geo metadata in the
+    files. That keeps the writer dependency-free (pyarrow only) and the reader simple.
+  </p>
+  <p>
+    <strong>Decoding is pure JavaScript.</strong> The front end
+    (<code>js/parquet_loader.mjs</code>) uses
+    <a href="https://github.com/kyopark2014/hyparquet"><code>hyparquet</code></a> +
+    <code>hyparquet-compressors</code> (zstd) to read the row groups in the browser
+    &mdash; <em>not</em> <code>parquet-wasm</code>. (A <code>parquet-wasm</code> entry
+    lingers in <code>js/package.json</code> but the loader does not import it; it&apos;s a
+    candidate to drop.) Files &le;24 MB are fetched whole in one round-trip; larger ones
+    stream row groups by byte range.
+  </p>
+  <blockquote>
+    <code>scripts/export_month_parquet.py &lt;city&gt; &lt;year&gt; &lt;month&gt; --out
+    data/&lt;city&gt;/&lt;YYYY-MM&gt;</code> writes the sidecars; re-running with an
+    existing sidecar dir skips the slow route estimation (pass <code>--force-rerun</code>
+    to redo). <code>--parquet-url &lt;base&gt;</code> also writes the streaming demo
+    pages (<code>demo_widget.html</code> +, with <code>--map-only-page</code>,
+    <code>demo_map_only.html</code>).
+  </blockquote>
+</section>
+
 <section id="widgets">
-  <h2>3. The two widgets</h2>
+  <h2>5. The two widgets</h2>
 
   <h3>BikeFlowMapWidget (ours)</h3>
   <p>
-    <code>src/bike_network_traffic/widget.py</code> is a tiny <code>anywidget.AnyWidget</code>
-    subclass. Its whole job is to declare a set of <code>traitlets</code> and point at
-    a bundled ES module:
-  </p>
-<pre>class BikeFlowMapWidget(anywidget.AnyWidget):
-    _esm = BUNDLE_PATH / "widget.js"
-
-    stations           = traitlets.List(default_value=[]).tag(sync=True)
-    edge_index         = traitlets.Dict(default_value={}).tag(sync=True)
-    click_info         = traitlets.Dict(default_value={}).tag(sync=True)
-    selected_rows      = traitlets.List(default_value=[]).tag(sync=True)
-    selected_cols      = traitlets.List(default_value=[]).tag(sync=True)
-    matrix_axis_slice  = traitlets.Dict(default_value={}).tag(sync=True)
-    palette_rgb        = traitlets.List(default_value=[]).tag(sync=True)
-    spatial_mix        = traitlets.Float(0.0).tag(sync=True)
-    cluster_polygons   = traitlets.Dict(default_value={}).tag(sync=True)
-    alpha_index        = traitlets.Int(4).tag(sync=True)
-    show_neighborhoods = traitlets.Bool(True).tag(sync=True)
-    show_stations      = traitlets.Bool(True).tag(sync=True)
-    # &hellip; plus cg_row_names / cg_col_names / matrix_slice_request_out, for jsdlink.</pre>
-  <p>
-    Everything <code>tag(sync=True)</code> is mirrored into the front-end model, and any
-    JS-side <code>model.set(&hellip;)</code> call mirrors right back to Python. The JS
-    bundle (<code>js/bike_flow_map_widget.mjs</code>, built with esbuild into
-    <code>widget.js</code>) does all the rendering and interaction. The Python class
-    almost never has to touch that state — the one Python-side observer is
-    <code>matrix_slice_request_out</code>, which forwards map click requests into
-    Celldega&apos;s <code>matrix_slice_request</code> traitlet.
+    <code>src/bike_network_traffic/widget.py</code> is a tiny
+    <code>anywidget.AnyWidget</code> subclass. Its whole job is to declare a set of
+    <code>traitlets</code> and point at a bundled ES module
+    (<code>js/bike_flow_map_widget.mjs</code>, built with esbuild into
+    <code>src/bike_network_traffic/bundled/widget.js</code> &mdash; never hand-edit the
+    bundle). The synced traitlets carry the station table, cluster map, palette,
+    <code>transition_topk</code>, and the <code>parquet_url</code> that points the JS
+    side at the sidecar stream. Everything <code>tag(sync=True)</code> is mirrored into
+    the front-end model, and any JS-side <code>model.set(&hellip;)</code> mirrors back to
+    Python.
   </p>
 
   <h3>Celldega Clustergram</h3>
   <p>
-    Celldega&apos;s <code>viz.Clustergram</code> is a much larger widget — heatmap,
-    dendrograms, row/col manual category bars, row/col axis sliders. It emits a handful
-    of Python-observable events that we care about, all via a single
-    <code>click_info</code> traitlet that holds a <code>{type, value}</code> payload:
-  </p>
-  <ul>
-    <li><code>row_label</code> / <code>col_label</code> — clicked a station axis label</li>
-    <li><code>mat_value</code> — clicked a matrix cell (two stations + a probability)</li>
-    <li><code>row_dendro</code> / <code>col_dendro</code> — selected a dendrogram branch</li>
-    <li><code>cat_value</code> — clicked a manual category bar entry</li>
-  </ul>
-  <p>
-    Plus <code>matrix_axis_slice</code>, which returns a sorted top-<em>k</em> slice of
-    the matrix for a given row or column — this is what we use to draw the flow lines
-    when a station is clicked, without having to ship the whole probability matrix to
-    the browser.
+    Celldega&apos;s <code>viz.Clustergram</code> is a much larger widget &mdash; heatmap,
+    dendrograms, row/col manual category bars, axis sliders. It emits click events via a
+    single <code>click_info</code> traitlet holding a <code>{type, value}</code> payload:
+    <code>row_label</code> / <code>col_label</code> (axis label), <code>mat_value</code>
+    (matrix cell), <code>row_dendro</code> / <code>col_dendro</code> (dendrogram branch),
+    <code>cat_value</code> (category bar). The demo page stamps a
+    <code>clustergram-pane</code> class on it and injects a small CSS rule to force an
+    opaque white plot background (celldega draws a semi-transparent white deck.gl layer
+    by default).
   </p>
 </section>
 
 <section id="linkage">
-  <h2>4. Clustergram &rarr; map linkage</h2>
+  <h2>6. Clustergram &rarr; map linkage</h2>
   <p>
-    Python never runs during a user interaction — all linkage is client-side. The wiring
-    lives in one small helper:
-  </p>
-<pre>def link_flow_to_clustergram(flow, cgm):
-    jsdlink((cgm, "click_info"),         (flow, "click_info"))
-    jsdlink((cgm, "selected_rows"),      (flow, "selected_rows"))
-    jsdlink((cgm, "selected_cols"),      (flow, "selected_cols"))
-    jsdlink((cgm, "matrix_axis_slice"),  (flow, "matrix_axis_slice"))
-    jsdlink((cgm, "row_names"),          (flow, "cg_row_names"))
-    jsdlink((cgm, "col_names"),          (flow, "cg_col_names"))
-    jsdlink((flow, "matrix_slice_request_out"), (cgm, "matrix_slice_request"))</pre>
-  <p>
-    <code>jsdlink</code> is ipywidgets&apos; &ldquo;JavaScript-side directional link&rdquo;: it
-    registers a front-end listener that copies one widget&apos;s traitlet to another&apos;s
-    without a kernel round-trip. When the Clustergram pushes a new
-    <code>click_info</code>, our widget&apos;s <code>change:click_info</code> handler fires
-    within the same animation frame.
-  </p>
-  <p>
-    Direction: overwhelmingly <em>Clustergram &rarr; flow map</em>. The one reverse
-    channel is <code>matrix_slice_request_out</code>: clicking a station on the map
-    asks the Clustergram to return a row-and-column slice for that station, which then
-    comes back as <code>matrix_axis_slice</code> and drives the flow lines.
+    Python never runs during a user interaction &mdash; all linkage is client-side.
+    <code>viz.link_flow_to_clustergram</code> wires the two widgets with
+    <code>jsdlink</code> (ipywidgets&apos; JavaScript-side directional link), copying
+    <code>click_info</code>, <code>selected_rows</code>, <code>selected_cols</code>,
+    <code>matrix_axis_slice</code>, and the row/col names across without a kernel
+    round-trip. When the Clustergram pushes a new <code>click_info</code>, the map
+    widget&apos;s <code>change:click_info</code> handler fires within the same animation
+    frame.
   </p>
 </section>
 
 <section id="store">
-  <h2>5. Observable store on the JS side</h2>
+  <h2>7. Observable store on the JS side</h2>
   <p>
-    The map widget&apos;s frontend is a small hand-rolled reactive store — essentially
-    a tree of one-line observables rather than React/Redux. Each slot has
-    <code>get()</code>, <code>set(newValue)</code>, and <code>subscribe(fn)</code>; setters
-    skip no-op updates, and subscribers get the immediate value when they register
-    (opt-in):
-  </p>
-<pre>const Observable = (initialValue) =&gt; {
-  let value = initialValue;
-  const subscribers = new Set();
-  return {
-    get: () =&gt; value,
-    set: (v) =&gt; { if (value === v) return; value = v; subscribers.forEach((fn) =&gt; fn(v)); },
-    subscribe: (fn, { immediate = true } = {}) =&gt; {
-      subscribers.add(fn);
-      if (immediate) fn(value);
-      return () =&gt; subscribers.delete(fn);
-    },
-  };
-};</pre>
-  <p>
-    The store is created once per <code>render()</code> call and holds both
-    <em>mirrors of Python traitlets</em> (<code>stations</code>, <code>click_info</code>,
-    <code>cluster_polygons</code>, <code>spatial_mix</code>, <code>alpha_index</code>, &hellip;)
-    and <em>derived / pure-JS state</em> (<code>focus</code>, <code>highlights</code>,
-    <code>edges</code>, <code>hovered_cluster</code>, <code>pinned_cluster</code>).
-  </p>
-  <p>
-    All writes are batched into a single <code>requestAnimationFrame</code> via
-    <code>scheduleRender()</code>, which runs a 3-step pipeline:
-  </p>
-  <ol>
-    <li>
-      <strong>inputs synced</strong> &mdash; the Python-side traitlets have already been
-      copied into the store by <code>model.on(&quot;change:&hellip;&quot;)</code> handlers.
-    </li>
-    <li>
-      <strong>compute derived state</strong> &mdash; <code>computeStateFromInputs()</code>
-      inspects <code>click_info.type</code> and the axis-slice traitlets to decide what
-      the map should show: focus station, a list of highlights, and the
-      <code>edges</code> array. This is where a <code>row_label</code> click becomes
-      &ldquo;station N is the focus, 24 top-neighbor edges go in/out&rdquo;.
-    </li>
-    <li>
-      <strong>prepare deck props</strong> &mdash; <code>buildLayers()</code> produces the
-      layer array and then either boots a new <code>Deck</code> instance or calls
-      <code>deck.setProps(&hellip;)</code> to update an existing one.
-    </li>
-  </ol>
-  <p>
-    A small state machine (<code>deck_check: {inputs, computed, layers}</code>) gates the
-    actual <code>setProps</code> call, so updates triggered by multiple traitlet changes
-    in the same tick produce <em>one</em> redraw, not three.
+    The map widget&apos;s frontend is a small hand-rolled reactive store &mdash; a tree of
+    one-line observables rather than React/Redux. Each slot has <code>get()</code>,
+    <code>set()</code>, and <code>subscribe()</code>; setters skip no-op updates. The
+    store holds both <em>mirrors of Python traitlets</em> and <em>derived / pure-JS
+    state</em> (focus, highlights, selection kind, the real-ride player state). All
+    writes are batched into a single <code>requestAnimationFrame</code> via
+    <code>scheduleRender()</code>, which syncs inputs, computes derived state from the
+    click type, and rebuilds the deck.gl layer array &mdash; so multiple traitlet changes
+    in one tick produce <em>one</em> redraw.
   </p>
 </section>
 
 <section id="layers">
-  <h2>6. deck.gl layer stack &amp; picking</h2>
+  <h2>8. deck.gl layer stack &amp; picking</h2>
   <p>
     <code>buildLayers()</code> returns these, in order &mdash; later layers render on top:
   </p>
   <ol>
     <li>
-      <strong>basemap</strong> (<code>TileLayer + BitmapLayer</code>) &mdash; Carto light
-      tiles. Its alpha lerps to 0 as <code>spatial_mix</code> &rarr; 1, so the basemap
-      fades out when we morph into UMAP space (where geographic tiles would be nonsense).
+      <strong>basemap</strong> (<code>bike-basemap</code>, <code>TileLayer</code>)
+      &mdash; public OSM tiles, subdued by default.
     </li>
     <li>
-      <strong>alpha-shape polygons</strong> (<code>PolygonLayer</code>) &mdash; one ring
-      per cluster, stroked + filled. Border carries the emphasis (width &rarr; 3.2 px and
-      alpha &rarr; 245 when hovered or pinned); fill stays light so station dots inside
-      stay readable. See <a href="#nbhd">§8</a>.
+      <strong>street routes</strong> (<code>bike-route-streets</code>) &mdash; the
+      aggregated street-volume overlay from <code>edges.parquet</code> (red polylines,
+      opacity &prop; volume), plus the alpha-shape neighborhood polygons.
     </li>
     <li>
-      <strong>flow lines</strong> (<code>LineLayer</code>) &mdash; the user&apos;s current
-      <code>edges</code> array. Width is proportional to <code>sqrt(probability)</code>;
-      color depends on direction (red = outbound, blue = inbound, near-black = a single
-      <code>mat_value</code> cell click so it reads against any basemap).
+      <strong>selection highlights</strong> (<code>bike-route-highlight</code> +
+      <code>-casing</code>) &mdash; the real street routes for the current selection,
+      colored + width-scaled by trip probability (see <a href="#selection">§10</a>).
     </li>
     <li>
-      <strong>animated rides</strong> (<code>ScatterplotLayer</code>) &mdash; a swarm of
-      tiny dots taking a Markov-chain random walk over the station network, colored by
-      their current origin&apos;s cluster. Inserted just below the station scatter so
-      stations stay clickable. Pool size scales with the city &mdash; roughly 2&times;
-      the station count, capped at 5000 (so NYC gets ~4000, Chicago ~1800, DC ~1400,
-      Boston ~800). On by default; the <em>Rides</em> button in the top bar toggles
-      visibility. See <a href="#rides">§7</a> for the full pipeline.
+      <strong>real rides</strong> (<code>real-rides</code>,
+      <code>ScatterplotLayer</code>) &mdash; one dot per <em>actual observed trip</em>,
+      moving along its street polyline (see <a href="#rides">§9</a>).
     </li>
     <li>
-      <strong>station scatter</strong> (<code>ScatterplotLayer</code>) &mdash; one dot per
-      station, radius in meters so zoom drives pixel size, fill color by cluster. Focus
-      hub and linked stations get scaled up based on their share of flow.
+      <strong>station scatter</strong> (<code>bike-stations</code>) &mdash; one dot per
+      station, fill color by cluster; the focus hub and linked stations scale up.
     </li>
   </ol>
   <p>
-    Picking follows the draw order: station dots win over polygons, so clicking a station
-    behaves the same whether or not a neighborhood is drawn underneath it. The polygon
-    layer disables picking entirely once <code>spatial_mix</code> is past roughly 0.5
-    (i.e. the layer is almost invisible anyway) to stop hover events from registering on
-    a ghost region.
+    Picking follows draw order: station dots win over polygons, so clicking a station
+    behaves the same whether or not a neighborhood is drawn underneath. The old
+    straight-line <code>bike-flow-lines</code> layer and the stationary
+    <code>bike-route-hotspots</code> dots were both removed &mdash; the routes now carry
+    the signal, and the moving ride dots are the only dots on the street overlays.
   </p>
 </section>
 
 <section id="rides">
-  <h2>7. Animated bike-ride simulation</h2>
+  <h2>9. Real-ride playback</h2>
   <p>
-    With the static map in place it&apos;s easy to forget you&apos;re looking at a
-    living system. By default the map drops a swarm of tiny dots onto the network &mdash;
-    each one taking a random walk over the station graph in real time &mdash; and the
-    <em>Rides</em> button in the top bar toggles them off if you want a static view. The
-    whole simulation runs client-side (the kernel is never involved past the initial
-    data push) and reacts instantly to focus changes and the spatial&harr;UMAP morph.
+    The original Markov-chain simulation is gone. Every dot is now an
+    <strong>actual observed trip</strong> from the month: real origin, real destination,
+    real start time, traveling its real street polyline. The whole timeline streams from
+    <code>rides.parquet</code> (one row group per day) and plays back against a
+    scrubber + play/pause + speed control (1&times; = one simulated hour per real second,
+    so a month runs in ~12 minutes).
   </p>
 
-  <h3>Data shipped from Python</h3>
+  <h3>Spawning &amp; aging</h3>
   <p>
-    Two new traitlets carry everything the JS sampler needs:
+    A persistent <code>spawnCursor</code> walks the ascending <code>t</code> array as the
+    playhead advances; each ride whose start time falls in the just-passed window spawns
+    a dot <em>only if</em> its OD pair has a precomputed street path (the no-crow-flight
+    invariant &mdash; unroutable pairs simply never appear). A dot&apos;s on-screen
+    traversal time is proportional to the ride&apos;s real duration
+    (<code>REAL_RIDE_LIFE_S_PER_HOUR</code> on-screen seconds per simulated hour, divided
+    by playback speed), clamped to [1.5 s, 20 s] so short rides stay legible and 2-hour
+    rentals don&apos;t dominate. Dots age in real milliseconds and are compacted in place
+    each frame.
   </p>
-<pre>transition_topk = traitlets.Dict({}).tag(sync=True)
-station_outflow = traitlets.Dict({}).tag(sync=True)</pre>
-  <ul>
-    <li>
-      <code>transition_topk</code>: a sparse top-<em>K</em> (K=50) view of the
-      destination-probability matrix. Format
-      <code>{origin_name: [[dest_name, weight], &hellip;]}</code>. Built by
-      <code>viz.compute_transition_topk</code> by walking each <em>column</em> of the
-      column-normalized matrix (columns are origins) and keeping the K largest
-      destinations with weight &ge; 1e-4. For NYC&apos;s ~2&apos;000 stations &times; 50
-      neighbors that&apos;s well under 500 KB of JSON.
-    </li>
-    <li>
-      <code>station_outflow</code>: raw per-station trip counts straight from the trips
-      DataFrame, computed by <code>viz.compute_station_outflow(trips)</code>. Optional
-      &mdash; only populated when the user passed
-      <code>get_bike_data(&hellip;, return_trips=True)</code> through to
-      <code>make_flow_widget(&hellip;, trips=trips)</code>. Used to weight initial bike
-      placement by real volume; when missing, the JS side falls back to an approximation
-      (see below).
-    </li>
-  </ul>
-
-  <h3>The sampler</h3>
   <p>
-    <code>makeRideSampler(transitionTopk, stationOutflow)</code> builds three things up
-    front, all at sampler-creation time so each frame is just a few CDF lookups:
-  </p>
-  <ol>
-    <li>
-      A per-origin <strong>cumulative distribution</strong> over its top-K destinations,
-      stored as parallel <code>dests[]</code> / <code>cum[]</code> arrays so a single
-      <code>Math.random() * total</code> + linear scan picks the next station in O(K).
-    </li>
-    <li>
-      A <strong>volume distribution</strong> <em>w</em> over origins, used both to seed
-      the initial pool and to drive teleports (next bullet). When
-      <code>station_outflow</code> is present, <em>w</em> = raw outflow counts &mdash;
-      the ground truth for &ldquo;where rides start&rdquo;. When it&apos;s absent we
-      approximate by <strong>power-iterating the chain&apos;s stationary distribution</strong>
-      &pi; = <em>P</em>&middot;&pi; for 30 steps over the sparse top-K kernel; that
-      naturally concentrates mass on busy hubs but is slightly biased by the top-K
-      truncation.
-    </li>
-    <li>
-      A <strong>teleport CDF</strong> derived from <em>w</em>, restricted to stations
-      that also have an outgoing entry so a teleport never lands on a dead-end.
-    </li>
-  </ol>
-  <p>
-    Each Markov step rolls a uniform first: with probability
-    <code>RIDE_TELEPORT_PROB = 0.05</code> the rider ignores the local distribution and
-    teleports to a station drawn from the volume distribution. This is a PageRank-style
-    move, and it captures the truck-and-van rebalancing that bike-share operators do
-    every night &mdash; without it, walkers can spend many steps shuffling between a
-    handful of nearby outer-borough stations because the column-normalized
-    <code>transition_prob</code> has lost absolute trip volume.
+    <strong>No pool cap.</strong> Every ride that is in flight at the current playhead is
+    spawned and drawn, so the on-screen density is the month&apos;s <em>true</em> concurrent
+    traffic &mdash; not a sample. The pool is self-limiting: dots expire after their
+    (duration-proportional, clamped) lifetime, so the live count is bounded by the data
+    itself rather than an artificial ceiling (NYC peaks at ~49k simultaneous rides; see
+    <a href="#scale">§12</a>).
   </p>
 
-  <h3>The pool and the loop</h3>
+  <h3>Color &amp; visibility</h3>
   <p>
-    The simulation is a <code>ridesPool</code> of ride objects, each:
-  </p>
-<pre>{
-  from_name, to_name,        // current segment
-  t,                          // progress in [0, 1]
-  duration,                   // ms; scales with great-circle distance + jitter
-  color,                      // RGB tinted by from-cluster
-  position,                   // [lng, lat], lerped each frame
-  focused?,                   // see "Focused mode" below
-}</pre>
-  <p>
-    A dedicated <code>requestAnimationFrame</code> loop (<code>ridesTick</code>) advances
-    every ride by the inter-frame &Delta;<em>t</em> and recomputes its
-    <code>position</code> by linear interpolation in the <em>current</em>
-    <code>posLookup</code>. That last detail is what makes rides ride along with the
-    spatial&harr;UMAP morph &mdash; the same dot smoothly slides from its
-    geographic-space lerp to its UMAP-space lerp as the slider moves, without any
-    knowledge of either coordinate system in the ride object itself.
-  </p>
-  <p>
-    When <code>t &ge; 1</code> the ride takes a Markov step: <code>from_name</code>
-    becomes the old <code>to_name</code>, <code>sampleNext()</code> picks a new
-    destination, and <code>duration</code> is recomputed from the new geography.
-    Overshoot (<code>t - 1</code>) is carried into the new segment so steady-state
-    isn&apos;t biased by snap-to-zero on each hop. Color re-tints to the new origin&apos;s
-    cluster so dots visibly pick up local color as they cross neighborhood boundaries.
+    Each dot is a solid fill in its <em>origin station&apos;s neighborhood color</em>
+    (assigned at spawn via the cluster map) &mdash; no dark casing/stroke, so the whole
+    dot reads as the origin&apos;s cluster. Visibility is zoom-gated: dots reach full
+    strength at the default city-level view (<code>REAL_RIDE_DOT_ZOOM_IN</code>) and fade
+    out only when zoomed well below city level. Playback auto-starts on page load (once),
+    deferred if a selection is already active.
   </p>
 
   <h3>Decoupling from the main render pipeline</h3>
   <p>
-    The first version of this hooked the rides into <code>scheduleRender()</code>, and
-    immediately killed hover/click responsiveness: a 60 Hz rAF was forcing the whole
-    layer stack (basemap + polygons + flow lines + stations) to rebuild every frame,
-    starving picking events. The fix splits the pipeline:
+    The rides tick never re-runs <code>computeStateFromInputs()</code> or rebuilds the
+    non-rides layers. <code>buildLayers()</code> caches the other layers in
+    <code>cachedNonRidesLayers</code>; each frame <code>makeRealRidesLayer()</code>
+    advances the pool, builds <em>only</em> the rides <code>ScatterplotLayer</code>, and
+    splices it in via <code>deck.setProps</code>. An integer frame counter drives
+    <code>updateTriggers.getPosition</code>, so deck.gl re-runs the position accessor
+    every frame while leaving the rest of the layer&apos;s GPU state alone &mdash; hover
+    and click stay smooth even with tens of thousands of dots.
   </p>
-  <ul>
-    <li>
-      <code>buildLayers()</code> still produces the four non-rides layers, and caches
-      them in <code>cachedNonRidesLayers</code>. It also refreshes a small
-      <code>ridesCtx</code> object (<code>posLookup</code>, palette, cluster lookup,
-      spatial mix, focus, focusCtx).
-    </li>
-    <li>
-      <code>ridesTick</code> never re-runs <code>computeStateFromInputs()</code> or
-      rebuilds non-rides layers. Each frame it advances the pool, builds <em>only</em>
-      the rides <code>ScatterplotLayer</code>, splices it into
-      <code>cachedNonRidesLayers</code> just below the station scatter, and pushes the
-      result via <code>deck.setProps({ layers })</code>. Hover and click handlers run
-      against stable layer instances, so picking stays smooth even at 60 fps.
-    </li>
-  </ul>
-  <p>
-    The <code>ScatterplotLayer</code> uses an integer <code>ridesFrame</code> counter as
-    its <code>updateTriggers.getPosition</code>, so deck.gl re-runs the position
-    accessor every frame while leaving the rest of the layer&apos;s GPU state alone.
-  </p>
+</section>
 
-  <h3>Focused modes</h3>
+<section id="selection">
+  <h2>10. Selection: real routes, not crow-flies</h2>
   <p>
-    Any selection in the UI &mdash; a station click on the map, a row/col label or
-    dendrogram pick on the clustergram, or a single matrix cell &mdash; switches the
-    rides simulator out of the ambient Markov walk into a one-shot mode tailored to
-    that selection. <code>computeStateFromInputs</code> tags each selection with a
-    <code>kind</code> (<code>'station'</code>, <code>'mat_cell'</code>,
-    <code>'col_dendro'</code>, <code>'row_dendro'</code>, <code>'cat_value'</code>) and
-    <code>buildFocusedRideContext(...)</code> dispatches on it:
+    Clicking a station (map or clustergram label) no longer draws straight
+    &ldquo;crow-flies&rdquo; lines &mdash; that layer was removed entirely. Instead the
+    selection pulls up the station&apos;s <strong>real street routes</strong>, computed
+    from <code>transition_topk</code> (the sparse top-K destination-probability view that
+    ships with the widget):
   </p>
   <ul>
     <li>
-      <strong>station</strong> &mdash; in/out CDFs over the focused station&apos;s top
-      neighbours, drawn straight from <code>store.edges</code> (so the rides match
-      exactly what the line layer is showing). Direction is rolled per ride against
-      total in vs out mass, so a station with mostly inbound trips visually gets mostly
-      inbound animations.
+      <strong>Outgoing:</strong> the station&apos;s top-K destinations from
+      <code>transition_topk</code>.
     </li>
     <li>
-      <strong>mat_cell</strong> &mdash; a single fixed (origin &rarr; destination) pair.
-      Every ride is the same trip; useful for &ldquo;watch how often this specific flow
-      fires&rdquo; once you&apos;ve clicked a cell in the clustergram heatmap.
+      <strong>Incoming:</strong> every route <em>into</em> the station from origins whose
+      top-K lists it &mdash; computed client-side by transposing <code>transition_topk</code>
+      (memoized), so no extra payload is needed.
     </li>
     <li>
-      <strong>col_dendro</strong> / <strong>cat_value</strong> &mdash; <em>outgoing</em>
-      rides from any station in the dendrogram or category selection. Per ride: pick an
-      origin from the selection (weighted by <code>station_outflow</code> when shipped,
-      else uniform), then sample its destination from <code>transition_topk</code>.
-    </li>
-    <li>
-      <strong>row_dendro</strong> &mdash; <em>incoming</em> rides to any station in the
-      selection. We invert <code>transition_topk</code> over the selected destinations
-      once at context-construction time to build a per-destination incoming CDF, then
-      per ride: pick a destination (weighted by total inflow into the selection), then
-      pick an origin from that destination&apos;s incoming CDF.
+      Each route is <strong>colored + width-scaled by probability</strong> (cool blue
+      &rarr; warm amber, sqrt-scaled so the skewed distribution stays readable), with the
+      right-side-of-road offset so opposing flows separate like real traffic.
     </li>
   </ul>
   <p>
-    Each focused ride is tagged <code>focused: true</code>; <code>advanceRides</code>
-    checks the flag and retires the ride on segment completion
-    (<code>pool[i] = null</code>) instead of taking another Markov step.
-    <code>refillRides</code> immediately spawns a replacement &mdash; the pool stays
-    full but <em>chain continuation is disabled</em> in every focused mode.
+    An <strong>In / Out / Both / Off</strong> toggle (top-right of the map) filters the
+    highlighted routes; it resets to <em>Both</em> on each new station click.
+    <strong>Dendrogram clicks</strong> are direction-filtered by the axis you clicked: a
+    column-dendrogram branch shows the group&apos;s &ldquo;from&rdquo; routes, a
+    row-dendrogram branch shows its &ldquo;to&rdquo; routes &mdash; each station&apos;s
+    strongest real routes, sorted by probability and capped strongest-first. Matrix-cell
+    clicks show the single exact route. Unroutable ODs are skipped; if a payload lacks
+    <code>transition_topk</code> the legacy behavior is the fallback.
   </p>
-  <p>
-    Pool size is computed by
-    <code>targetRidesPoolSize(nRides, kind, focusCtx, totalStations)</code> with
-    three regimes. <em>Narrow</em> selections (single station, matrix cell)
-    return <code>max(50, round(nRides &times; 0.10))</code> &mdash; a one-station
-    view doesn&apos;t need thousands of walkers and the dense swarm would obscure the
-    in/out lines. <em>Dendrogram &amp; category</em> selections scale linearly
-    by <code>selection_size / total_stations</code>, floored at 50: per-station
-    ride density stays constant whether you click a 30-station cluster or a
-    300-station one. <em>Ambient</em> (no focus) returns the full slider value.
-    The per-city slider max is about <code>10 &times; num_stations</code> (clamped
-    1k–20k); the initial thumb is the linear midpoint of that range. When the
-    station list first arrives, if <code>n_rides</code> was only clamped to the
-    placeholder cap (1k before <code>num_stations</code> was known), it is reset
-    to that midpoint so the control doesn&apos;t stay pegged near the minimum.
-    With the default and ~2000 NYC stations (max 20k, default ~10k), a 200-station
-    cluster animates <code>&sim;1000</code> walkers, a 30-station cluster <code>&sim;150</code>.
-  </p>
-  <p>
-    Dendro and category selections also opt in to a thin dark-grey stroke around
-    each ride (<code>stroked: true</code>, ~0.8&nbsp;px line width) because the
-    cluster palette includes light yellows / mints that disappear against the
-    basemap when rendered as flat dots.
-  </p>
-  <p>
-    Switching between selections (or back to ambient) flushes the pool via
-    <code>flushRidesForSelectionChange</code>, which keys off a signature built from
-    the kind plus the relevant identifiers (focused station name, mat-cell pair,
-    dendro selection set). Same selection reissued under a new
-    <code>linkInteractionSeq</code> doesn&apos;t flicker; an actual change immediately
-    swaps the swarm.
-  </p>
-
-  <h3>Tuning knobs</h3>
-  <ul>
-    <li>
-      <strong>Pool size</strong> &mdash; computed per-city by
-      <code>targetRidesPoolSize(numStations, focused)</code>.
-      <em>Ambient</em> is <code>clamp(round(RIDES_PER_STATION &times; numStations), 400, 5000)</code>
-      &mdash; NYC ~4000, Chicago ~1800, DC ~1400, Boston ~800. <em>Focused</em>
-      (any station / cell / dendro / cat selection) drops to
-      <code>RIDES_FOCUSED_FRACTION = 0.10</code> of ambient, floored at
-      <code>RIDES_FOCUSED_MIN = 50</code>. <code>resizeRidesPool</code> grows or trims
-      the pool in place on every selection change. Higher <code>RIDES_PER_STATION</code>
-      feels denser but costs CPU on the per-frame interpolation loop &mdash; the cap of
-      5000 keeps even NYC under a few ms per frame.
-    </li>
-    <li>
-      <code>RIDE_TELEPORT_PROB = 0.05</code> &mdash; balance between local realism (low)
-      and rebalancing-toward-hubs (high). 0.15 felt too jumpy; 0.0 traps walkers in
-      outer-borough cycles.
-    </li>
-    <li>
-      <code>RIDE_MS_PER_DEG</code> &mdash; constant velocity, in milliseconds per degree
-      of (lng, lat) distance. We use a constant-velocity model so every dot covers the
-      same on-screen speed regardless of hop length: a short adjacent-station hop
-      finishes quickly, a cross-town hop takes proportionally longer, and the visual
-      flow speed stays consistent across the whole map.
-      <code>RIDE_SEG_VEL_JITTER</code> applies a small (&plusmn;18%) multiplicative
-      jitter on the velocity so dots in the same wave don&apos;t arrive in lockstep,
-      and <code>RIDE_SEG_MIN_MS</code> guards against zero-length segments (co-located
-      stations) becoming instantaneous.
-    </li>
-    <li>
-      Dot radius (<code>getRadius: 1.3</code>, min 0.8 px / max 2.2 px) &mdash; small
-      enough that 1000 simultaneous rides don&apos;t overwhelm the station scatter.
-    </li>
-  </ul>
 </section>
 
 <section id="nbhd">
-  <h2>8. Alpha-shape neighborhoods</h2>
+  <h2>11. Alpha-shape neighborhoods</h2>
   <p>
-    The polygons come from <code>celldega.nbhd.alpha_shape</code>, which is a thin
-    wrapper over <code>libpysal</code>&apos;s alpha-shape implementation. Input is a
-    point cloud; output is a <code>MultiPolygon</code> that approximates the &ldquo;tight
-    concave hull&rdquo; of those points, parameterized by an inverse-radius &alpha; (smaller
-    = more filigree, larger = closer to the convex hull).
+    The polygons come from <code>celldega.nbhd.alpha_shape</code>, a thin wrapper over
+    <code>libpysal</code>&apos;s alpha-shape implementation: input is a point cloud,
+    output is a <code>MultiPolygon</code> approximating the tight concave hull of those
+    points, parameterized by an inverse-radius &alpha;. Because libpysal works in
+    euclidean degrees, <code>nbhd.compute_cluster_alpha_shapes</code> projects each
+    city&apos;s stations through a local equirectangular projection (meters), runs the
+    alpha shape, and maps vertices back to both their (lng, lat) and UMAP coords.
   </p>
-
-  <h3>Projection</h3>
   <p>
-    libpysal uses euclidean distance on the input coordinates, so if you pass raw
-    (lng, lat) you&apos;re implicitly working in degrees &mdash; useless for &ldquo;radius
-    in miles&rdquo;. <code>nbhd.compute_cluster_alpha_shapes</code> runs each city&apos;s
-    stations through a local equirectangular projection centered on the mean station,
-    converting to meters, runs the alpha shape with &alpha;<sup>&minus;1</sup> = <em>r</em>
-    &times; 1609.34, and uses a rounded-meter lookup table to map output vertices back
-    to both their original (lng, lat) <em>and</em> their UMAP coords.
-  </p>
-
-  <h3>Precomputation</h3>
-  <p>
-    Ten log-spaced radii from 0.05 mi (block scale) to 5 mi (cross-borough) are
-    precomputed per cluster at notebook-build time. The payload is a single dict:
-  </p>
-<pre>{
-  "levels_miles": [0.05, 0.084, 0.140, &hellip;, 5.0],
-  "polygons": [
-    {"cluster_id": 1, "by_level": [
-      [{"geo": [[lng,lat],&hellip;], "umap": [[lng,lat],&hellip;]}, &hellip;],   # level 0
-      &hellip;
-    ]},
-    &hellip;
-  ]
-}</pre>
-  <p>
-    Coords are rounded to 5 decimals (&asymp;1 m precision). For a typical city
-    (150 clusters, avg 15-vertex polygons, 10 levels) that&apos;s well under 200 KB of
-    JSON, which embeds comfortably into the standalone widget HTMLs. A binary-buffer
-    encoding via anywidget is a drop-in replacement if we ever need to go further.
-  </p>
-
-  <h3>Flicker fix: layer id per resolution</h3>
-  <p>
-    The NBHD slider is a pure front-end control — it just changes
-    <code>store.alpha_index</code>. Originally the <code>PolygonLayer</code> had a
-    constant <code>id</code> and relied on <code>updateTriggers</code> to swap the
-    <code>getPolygon</code> accessor. Unfortunately that tells deck.gl
-    &ldquo;the same layer, new geometry&rdquo; — which makes it try to interpolate
-    attribute transitions across vertex buffers of wildly different sizes, causing a
-    flicker at every slider step. Fix: include <code>alphaIdx</code> in the layer id.
-    A resolution change is now a full layer swap; the transitions we do want (hover
-    color/width) still run smoothly within a single resolution.
+    Ten log-spaced radii (0.05 mi &rarr; 5 mi) are precomputed per cluster at
+    build time; the NBHD slider is a pure front-end control that swaps
+    <code>store.alpha_index</code>. A resolution change is a full layer swap (the layer
+    id includes the alpha index) to avoid deck.gl interpolating across vertex buffers of
+    wildly different sizes, which caused flicker.
   </p>
 </section>
 
-<section id="umap">
-  <h2>9. Spatial &harr; UMAP morph</h2>
+<section id="scale">
+  <h2>12. Scale, sizes &amp; route success</h2>
   <p>
-    Each station ships with both a <code>(lng, lat)</code> pair and a
-    <code>(umap_lng, umap_lat)</code> pair (centered on the geographic centroid so the
-    two frames overlay). A single <code>spatial_mix</code> float in [0, 1] drives
-    everything:
+    One month of data per city, processed into routes + rides, lands like this
+    (March 2026, zstd parquet sidecars &mdash; geometry only, demo pages excluded):
   </p>
-<pre>// in buildLayers()
-const t = spatialMix;
-for (const s of stations) {
-  const lng = Number(s.lng) * (1 - t) + (Number(s.umap_lng) + dLng) * t;
-  const lat = Number(s.lat) * (1 - t) + (Number(s.umap_lat) + dLat) * t;
-  posLookup[s.name] = [lng, lat];
-}</pre>
+  <table style="border-collapse: collapse; width: 100%; margin: 12px 0 18px; font-size: 0.92rem;">
+    <thead>
+      <tr style="border-bottom: 2px solid var(--border); text-align: left;">
+        <th style="padding: 6px 8px;">City</th>
+        <th style="padding: 6px 8px;">Trips / rides</th>
+        <th style="padding: 6px 8px;">Routed OD pairs</th>
+        <th style="padding: 6px 8px;">OD success</th>
+        <th style="padding: 6px 8px;">Trip share routed</th>
+        <th style="padding: 6px 8px;">Sidecar size</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr style="border-bottom: 1px solid var(--border);">
+        <td style="padding: 6px 8px;">Boston</td>
+        <td style="padding: 6px 8px;">246,124</td>
+        <td style="padding: 6px 8px;">49,260 / 54,384</td>
+        <td style="padding: 6px 8px;">90.6%</td>
+        <td style="padding: 6px 8px;">97.9%</td>
+        <td style="padding: 6px 8px;">~10.8 MB</td>
+      </tr>
+      <tr style="border-bottom: 1px solid var(--border);">
+        <td style="padding: 6px 8px;">DC</td>
+        <td style="padding: 6px 8px;">363,339</td>
+        <td style="padding: 6px 8px;">55,400 / 71,933</td>
+        <td style="padding: 6px 8px;">77.0%</td>
+        <td style="padding: 6px 8px;">95.4%</td>
+        <td style="padding: 6px 8px;">~10.4 MB</td>
+      </tr>
+      <tr style="border-bottom: 1px solid var(--border);">
+        <td style="padding: 6px 8px;">Chicago</td>
+        <td style="padding: 6px 8px;">210,706</td>
+        <td style="padding: 6px 8px;">60,496 / 65,248</td>
+        <td style="padding: 6px 8px;">92.7%</td>
+        <td style="padding: 6px 8px;">97.7%</td>
+        <td style="padding: 6px 8px;">~12.2 MB</td>
+      </tr>
+      <tr style="border-bottom: 1px solid var(--border);">
+        <td style="padding: 6px 8px;">NYC</td>
+        <td style="padding: 6px 8px;">2,881,834</td>
+        <td style="padding: 6px 8px;">498,400 / 536,803</td>
+        <td style="padding: 6px 8px;">92.8%</td>
+        <td style="padding: 6px 8px;">98.7%</td>
+        <td style="padding: 6px 8px;">~74 MB</td>
+      </tr>
+    </tbody>
+  </table>
   <p>
-    Flow lines read the same <code>posLookup</code> so endpoints follow. Alpha-shape
-    polygons morph vertex-by-vertex using the geo&harr;UMAP lookup we built at
-    precomputation time &mdash; no alpha shape is ever computed in UMAP space, we just
-    drag the existing vertices along with their stations. The polygon layer&apos;s alpha
-    fades to 0 by <code>spatial_mix = 1</code> because a geo alpha shape loses meaning
-    once it&apos;s warped.
+    <strong>Route success is high where it matters.</strong> The raw OD-pair success rate
+    looks lower (77&ndash;93%) because the long tail of rare, one-off station pairs is
+    exactly where unsnappable endpoints and disconnected graph components live. But those
+    dropped pairs carry almost no trips &mdash; <strong>95&ndash;99% of actual trips</strong>
+    are covered by a routed street polyline. The few percent that never get a street route
+    (and so never spawn a dot) are the known issue documented in
+    <code>AGENTS.md</code>: snap tolerance vs. graph connectivity, not yet broken down.
   </p>
   <p>
-    The basemap likewise fades out, and the map area&apos;s CSS background lerps from a
-    tile-matching grey to pure white so the UMAP view ends up on a clean canvas.
+    <strong>No downsampling, no pool cap.</strong> Every ride of the month ships in the
+    sidecar &mdash; NYC&apos;s full 2.88M rides, not a sample &mdash; and every ride in
+    flight at the playhead is drawn. NYC peaks at ~48,600 concurrent rides, so even the
+    busiest city shows its true traffic at peak.
   </p>
 </section>
 
-<section id="static">
-  <h2>10. Building the static HTMLs</h2>
+<section id="automation">
+  <h2>13. Backlog &amp; automation</h2>
   <p>
-    Two notebook-driven pipelines produce the artifacts shipped alongside
-    <code>index.html</code>:
+    <code>scripts/build_backlog.py</code> loops <code>export_month_parquet.py</code> over
+    multiple months for one city &mdash; <code>--last N</code>, <code>--from/--to
+    YYYY-MM</code>, <code>--all</code>, or <code>--missing-only</code> (published but not
+    yet exported). It&apos;s idempotent/resumable: months whose sidecars already exist are
+    skipped.
   </p>
-  <ol>
-    <li>
-      <code>build_htmls.ipynb</code> runs each city notebook via
-      <code>nbconvert.ExecutePreprocessor</code> then exports to a full
-      <code>&lt;City&gt;.html</code> (code cells + outputs).
-    </li>
-    <li>
-      <code>build_widget_htmls.ipynb</code> generates a minimal per-city widget shell by
-      programmatically building a single-code-cell notebook that invokes
-      <code>make_flow_widget</code> + <code>link_flow_to_clustergram</code>, runs it,
-      then exports via <code>HTMLExporter</code> with <code>exclude_input</code>. The
-      result is a self-contained <code>&lt;City&gt;_widget.html</code> with just the
-      HBox of the flow map + clustergram &mdash; that&apos;s what the iframe on the
-      landing page loads.
-    </li>
-  </ol>
-  <blockquote>
-    We initially tried <code>ipywidgets.embed_minimal_html</code> and hit an
-    incompatibility with anywidget&apos;s ES-module bundling (<code>embed-amd.js</code>
-    couldn&apos;t locate <code>anywidget.js</code> on disk). The nbconvert route
-    bundles anywidget&apos;s JS as a data URI into the notebook&apos;s output HTML, so
-    there&apos;s no runtime fetch and the page works from file:// URLs.
-  </blockquote>
+  <p>
+    The <code>export-parquet-new-months</code> GitHub Actions workflow runs weekly (and on
+    manual dispatch): per city it runs <code>build_backlog.py --missing-only</code> to
+    detect newly-published months, exports them, guards the 100 MB/file git limit, and
+    commits the sidecars under <code>data/&lt;city&gt;/&lt;YYYY-MM&gt;/</code>. The manual
+    per-month path stays in <code>export-parquet.yml</code>. Data currently lives in the
+    repo; a later move to a separate repo or a Hugging Face dataset is planned (the
+    <code>--data-root</code> flag already points the export anywhere).
+  </p>
 </section>
 
 <section id="future">
-  <h2>11. Known limits &amp; future work</h2>
+  <h2>14. Known limits &amp; future work</h2>
   <ul>
     <li>
-      <strong>No Clustergram hover linkage.</strong> Celldega&apos;s Clustergram keeps
-      hover state (<code>hovered_cat</code>) purely in its own JS store; it never pushes
-      to a Python traitlet. Only clicks make it across. Adding a hover traitlet upstream
-      is an obvious improvement.
+      <strong>A few percent of rides never get a street route.</strong> OD pairs are
+      dropped when an endpoint won&apos;t snap, both endpoints snap to the same node, or
+      no path exists (disconnected component). ~8% of sampled NYC rides. Open question:
+      how much is snap tolerance / graph connectivity vs. an actual routing bug?
     </li>
     <li>
-      <strong>Alpha shapes are computed per cluster, not jointly.</strong> Overlapping
-      clusters produce overlapping polygons. A constrained Voronoi or nested containment
-      scheme would clean that up.
+      <strong>No Clustergram hover linkage.</strong> Celldega keeps hover state purely in
+      its own JS store; only clicks make it across to a Python traitlet.
     </li>
     <li>
-      <strong>UMAP is recomputed at build time.</strong> The embedding&apos;s random
-      initialization means rebuilds can subtly reshuffle the UMAP layout; we&apos;d want
-      a fixed seed or a saved embedding to stabilize publication-quality outputs.
+      <strong>Alpha shapes are per cluster, not jointly.</strong> Overlapping clusters
+      produce overlapping polygons; a constrained Voronoi or nested containment scheme
+      would clean that up.
     </li>
     <li>
-      <strong>Flow lines cap at top-30.</strong> The map asks the Clustergram for a
-      top-30 slice on station click (<code>MAP_STATION_SLICE_TOP_K</code>) and lets the
-      simulated rides carry the long-tail signal visually &mdash; bumping the cap
-      higher quickly turns Manhattan hubs into spaghetti. An alternate
-      <code>ArcLayer</code> rendering for arched cross-town flows, or a &ldquo;show
-      all&rdquo; mode that fades sub-pixel edges by probability, would let us push the
-      cap up without sacrificing readability.
+      <strong>On-screen ride pace is time-compressed.</strong> Dot counts are real and
+      full-resolution, but each dot&apos;s traversal is clamped to [1.5 s, 20 s] so a
+      month fits on screen &mdash; the <em>pace</em> is accelerated, the <em>density</em>
+      is faithful.
     </li>
     <li>
-      <strong>Widget-only HTML is ~1.5 MB</strong> per city, dominated by the deck.gl +
-      anywidget bundles. Moving to a shared CDN import, or lazy-loading the map/cgm
-      bundles, would trim it significantly.
+      <strong><code>parquet-wasm</code> is unused.</strong> The loader uses
+      <code>hyparquet</code>; the <code>parquet-wasm</code> dependency can be dropped from
+      <code>js/package.json</code>.
+    </li>
+    <li>
+      <strong>Data storage.</strong> Sidecars currently commit to the repo (~143 MB for
+      four cities, one month); full history will outgrow that, motivating the separate
+      repo / Hugging Face dataset move.
     </li>
   </ul>
 </section>
@@ -837,10 +693,12 @@ for (const s of stations) {
 <footer>
   <p>
     Sources:
-    <a href="https://github.com/broadinstitute/celldega/tree/bikes/notebooks">notebooks &amp; widget source</a> &middot;
     <a href="https://anywidget.dev/">anywidget</a> &middot;
     <a href="https://deck.gl/">deck.gl</a> &middot;
-    <a href="https://github.com/broadinstitute/celldega">Celldega</a>.
+    <a href="https://github.com/broadinstitute/celldega">Celldega</a> &middot;
+    <a href="https://github.com/kyopark2014/hyparquet">hyparquet</a>.
+    Built on Nicolas Fernandes&apos; manual Observable foundation, with Claude/ChatGPT
+    updates, now extended with quantized local Qwen models.
     <a href="index.html">Back to overview &rarr;</a>
   </p>
 </footer>
