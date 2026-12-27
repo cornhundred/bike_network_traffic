@@ -84,6 +84,13 @@ npm --prefix js run serve
 # -> open http://localhost:8765/data/boston/2026-03/demo_widget.html
 ```
 
+Headless widget harness (no browser needed): `node js/test_headless_widget.mjs`
+builds the widget with a stubbed deck.gl + fake anywidget model, streams a real
+sidecar dir over localhost, and prints whether the ride-dot player auto-starts,
+seeds, and grows its pool — plus layer-identity checks (fresh rides `data` per
+tick, station click hiding the red traffic layer). Run it after touching the
+ride player or selection-highlight code.
+
 Note: the demo page must be embedded with `drop_defaults=False`
 (`save_minimal_html(..., drop_defaults=False)`): anywidget keeps the widget
 JS in the synced `_esm` trait whose *default* is the JS text, so ipywidgets'

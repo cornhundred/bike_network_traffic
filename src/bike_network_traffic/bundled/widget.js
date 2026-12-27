@@ -54441,7 +54441,7 @@ function buildRouteHighlight(kind, focus, highlights) {
 var MAX_HIGHLIGHT_ROWS = 1500;
 var DIR_RGB_OUT = [227, 30, 36];
 var DIR_RGB_IN = [0, 122, 255];
-var DIR_RGB_NEUTRAL = [255, 190, 60];
+var DIR_RGB_NEUTRAL = [0, 0, 0];
 var _topkMapCache = { src: null, map: null };
 function topkMap(topk) {
   if (_topkMapCache.src === topk) return _topkMapCache.map;
@@ -55436,7 +55436,14 @@ function render({ model, el }) {
     };
     return new scatterplot_layer_default({
       id: "real-rides",
-      data: pool,
+      // Fresh array copy every rebuild — `pool` is mutated in place (dots
+      // aged/compacted, positions rewritten), so handing deck.gl the *same*
+      // array reference each tick relies entirely on `updateTriggers` to
+      // re-read it; a stale GPU buffer there shows up as "no ride dots until
+      // the next full render pass (a slider move)". A new reference makes
+      // deck.gl always reprocess the current dot set. The copy is O(n)
+      // references — negligible next to the per-frame accessor work below.
+      data: pool.slice(),
       visible,
       pickable: false,
       radiusUnits: "pixels",
@@ -55910,8 +55917,8 @@ function render({ model, el }) {
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
     );
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
-    const streetSelActive = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size);
-    const routeStreetLayer = routesActive && !streetSelActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
+    const selHidesTraffic = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size) || selectionKind === "station" && Boolean(String(focus || "").trim());
+    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
     const multiStationSel = isMultiStationSelection(selectionKind);
     const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel ? computeHighlightRows(
       routesPayload,
@@ -56095,32 +56102,40 @@ function render({ model, el }) {
     if (!deck) return;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!realOn) return;
-    const extraLayers = [];
-    const realLayer = makeRealRidesLayer();
-    if (realLayer) extraLayers.push(realLayer);
-    if (extraLayers.length && cachedNonRidesLayers.length) {
-      const layers = [
-        ...cachedNonRidesLayers.slice(0, -1),
-        ...extraLayers,
-        cachedNonRidesLayers[cachedNonRidesLayers.length - 1]
-      ];
-      deck.setProps({ layers });
-      if (typeof deck.redraw === "function") deck.redraw(true);
-      __dbg.lastTick = {
-        t: Math.round(performance.now()),
-        realOn,
-        extra: extraLayers.map((l2) => l2.id),
-        total: layers.length,
-        cached: cachedNonRidesLayers.length
-      };
-    } else {
-      __dbg.lastTick = {
-        t: Math.round(performance.now()),
-        realOn,
-        extra: extraLayers.length,
-        cached: cachedNonRidesLayers.length,
-        note: "no setProps"
-      };
+    try {
+      const extraLayers = [];
+      const realLayer = makeRealRidesLayer();
+      if (realLayer) extraLayers.push(realLayer);
+      if (extraLayers.length && cachedNonRidesLayers.length) {
+        const layers = [
+          ...cachedNonRidesLayers.slice(0, -1),
+          ...extraLayers,
+          cachedNonRidesLayers[cachedNonRidesLayers.length - 1]
+        ];
+        deck.setProps({ layers });
+        if (typeof deck.redraw === "function") deck.redraw(true);
+        __dbg.lastTick = {
+          t: Math.round(performance.now()),
+          realOn,
+          extra: extraLayers.map((l2) => l2.id),
+          total: layers.length,
+          cached: cachedNonRidesLayers.length
+        };
+      } else {
+        __dbg.lastTick = {
+          t: Math.round(performance.now()),
+          realOn,
+          extra: extraLayers.length,
+          cached: cachedNonRidesLayers.length,
+          note: "no setProps"
+        };
+      }
+    } catch (err2) {
+      if (!ridesTick.warned) {
+        ridesTick.warned = true;
+        console.warn("[bike-map] rides tick error (loop continues):", err2);
+      }
+      __dbg.lastTick = { t: Math.round(performance.now()), error: String(err2) };
     }
     ridesRaf = requestAnimationFrame(ridesTick);
   };

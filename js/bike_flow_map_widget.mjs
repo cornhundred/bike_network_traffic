@@ -795,10 +795,11 @@ const MAX_HIGHLIGHT_ROWS = 1500;
  * recede from the selection (redshift -> red), inbound rides approach it
  * (blueshift -> blue). Intensity within each hue tracks ride volume, echoing
  * the always-on red street layer's "more rides = more red". `NEUTRAL` is the
- * fallback for direction-less rows (street-matrix selections, no-prob rows). */
+ * fallback for direction-less rows (street-matrix selections, no-prob rows) —
+ * black, so the highlight reads clearly against the light basemap. */
 const DIR_RGB_OUT = [227, 30, 36];
 const DIR_RGB_IN = [0, 122, 255];
-const DIR_RGB_NEUTRAL = [255, 190, 60];
+const DIR_RGB_NEUTRAL = [0, 0, 0];
 
 /** Memoized origin -> Map(dest -> P) index of transition_topk (per-OD
  * probability lookups for dendrogram-style selections). */
@@ -974,7 +975,7 @@ function computeHighlightRows(payload, routeHighlight, topk) {
  * through opacity rather than width) so a station click reads like the normal
  * routes rather than a heavy overlay. Hue encodes direction — `dir: 'out'` is
  * red (redshift: rides receding from the selection), `'in'` is blue (blueshift:
- * rides approaching it), direction-less rows stay a neutral amber. Within each
+ * rides approaching it), direction-less rows stay black for contrast. Within each
  * hue, opacity ramps with ride volume (the OD's transition probability,
  * sqrt-scaled against the selection's max) so busier routes read stronger —
  * width stays thin and essentially constant. The right-side offset already
@@ -2146,7 +2147,14 @@ function render({ model, el }) {
     };
     return new ScatterplotLayer({
       id: 'real-rides',
-      data: pool,
+      // Fresh array copy every rebuild — `pool` is mutated in place (dots
+      // aged/compacted, positions rewritten), so handing deck.gl the *same*
+      // array reference each tick relies entirely on `updateTriggers` to
+      // re-read it; a stale GPU buffer there shows up as "no ride dots until
+      // the next full render pass (a slider move)". A new reference makes
+      // deck.gl always reprocess the current dot set. The copy is O(n)
+      // references — negligible next to the per-frame accessor work below.
+      data: pool.slice(),
       visible,
       pickable: false,
       radiusUnits: 'pixels',
@@ -2757,13 +2765,15 @@ function render({ model, el }) {
     // morphed toward UMAP. (Intersection hotspot dots were removed — they sat
     // on the routes in the same red and read as clutter; the moving ride dots
     // are the wanted signal.)
-    // A street selection (street-matrix row / street click) hides the full
-    // red traffic network so ONLY the selected street's highlighted polyline
-    // reads — the whole network would otherwise drown it out.
-    const streetSelActive =
-      selectionKind === 'street' &&
-      !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size);
-    const routeStreetLayer = routesActive && !streetSelActive
+    // A street or station selection hides the full red traffic network so the
+    // selection's own highlight reads cleanly — a street's polyline, a
+    // station's Doppler in/out routes. The whole network would otherwise
+    // drown the highlight out (same treatment for both selection kinds).
+    const selHidesTraffic =
+      (selectionKind === 'street' &&
+        !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size)) ||
+      (selectionKind === 'station' && Boolean(String(focus || '').trim()));
+    const routeStreetLayer = routesActive && !selHidesTraffic
       ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
       : null;
     // Selection rule: a single station or single matrix cell draws its real
@@ -3017,39 +3027,51 @@ function render({ model, el }) {
     if (!deck) return;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!realOn) return;
-    const extraLayers = [];
-    const realLayer = makeRealRidesLayer();
-    if (realLayer) extraLayers.push(realLayer);
-    if (extraLayers.length && cachedNonRidesLayers.length) {
-      // Splice the animated layer just below the station points (last cached
-      // layer) so dots overlay cluster colors but don't shadow station picking.
-      const layers = [
-        ...cachedNonRidesLayers.slice(0, -1),
-        ...extraLayers,
-        cachedNonRidesLayers[cachedNonRidesLayers.length - 1],
-      ];
-      deck.setProps({ layers });
-      // deck.gl's setProps only queues `_nextLayers` — nothing else is
-      // guaranteed to flush it to the canvas. Without this forced paint the
-      // ride dots never reached the GPU from the tick loop and only appeared
-      // after the next slider/full-render pass (applyDeckProps), which pairs
-      // setProps with redraw(true). Same proven pattern, one line.
-      if (typeof deck.redraw === 'function') deck.redraw(true);
-      __dbg.lastTick = {
-        t: Math.round(performance.now()),
-        realOn,
-        extra: extraLayers.map((l) => l.id),
-        total: layers.length,
-        cached: cachedNonRidesLayers.length,
-      };
-    } else {
-      __dbg.lastTick = {
-        t: Math.round(performance.now()),
-        realOn,
-        extra: extraLayers.length,
-        cached: cachedNonRidesLayers.length,
-        note: 'no setProps',
-      };
+    // One bad frame must not kill the player loop for the rest of the
+    // session: a throw here used to leave ridesRaf at 0 with no restart
+    // path until the next full render pass. Log once, keep ticking — the
+    // next good frame recovers on its own.
+    try {
+      const extraLayers = [];
+      const realLayer = makeRealRidesLayer();
+      if (realLayer) extraLayers.push(realLayer);
+      if (extraLayers.length && cachedNonRidesLayers.length) {
+        // Splice the animated layer just below the station points (last cached
+        // layer) so dots overlay cluster colors but don't shadow station picking.
+        const layers = [
+          ...cachedNonRidesLayers.slice(0, -1),
+          ...extraLayers,
+          cachedNonRidesLayers[cachedNonRidesLayers.length - 1],
+        ];
+        deck.setProps({ layers });
+        // deck.gl's setProps only queues `_nextLayers` — nothing else is
+        // guaranteed to flush it to the canvas. Without this forced paint the
+        // ride dots never reached the GPU from the tick loop and only appeared
+        // after the next slider/full-render pass (applyDeckProps), which pairs
+        // setProps with redraw(true). Same proven pattern, one line.
+        if (typeof deck.redraw === 'function') deck.redraw(true);
+        __dbg.lastTick = {
+          t: Math.round(performance.now()),
+          realOn,
+          extra: extraLayers.map((l) => l.id),
+          total: layers.length,
+          cached: cachedNonRidesLayers.length,
+        };
+      } else {
+        __dbg.lastTick = {
+          t: Math.round(performance.now()),
+          realOn,
+          extra: extraLayers.length,
+          cached: cachedNonRidesLayers.length,
+          note: 'no setProps',
+        };
+      }
+    } catch (err) {
+      if (!ridesTick.warned) {
+        ridesTick.warned = true;
+        console.warn('[bike-map] rides tick error (loop continues):', err);
+      }
+      __dbg.lastTick = { t: Math.round(performance.now()), error: String(err) };
     }
     ridesRaf = requestAnimationFrame(ridesTick);
   };

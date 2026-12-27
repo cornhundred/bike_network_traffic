@@ -1,0 +1,233 @@
+// Headless harness for BikeFlowMapWidget: stubs deck.gl + DOM + the
+// anywidget model, streams the real Boston sidecar over HTTP, and reports
+// what the widget actually does on load (auto-start, pool seeding, tick
+// spawning, 'real-rides' layer visibility). Diagnostic only — not shipped.
+// Usage: node js/test_headless_widget.mjs [relative sidecar dir]
+import { build } from 'esbuild';
+import { writeFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createServer } from 'node:http';
+
+const REL = process.argv[2] || '../data/boston/2026-03';
+const SIDECAR_URL = `http://localhost:8768/${REL.replace(/^\.\.\//, '')}/`;
+
+// ---- serve the repo root over http (sidecar fetches) ----------------------
+const server = createServer(async (req, res) => {
+  try {
+    const path = join('..', decodeURI(req.url.split('?')[0]));
+    const body = readFileSync(path);
+    res.writeHead(200, { 'Content-Length': body.length, 'Accept-Ranges': 'bytes' });
+    res.end(body);
+  } catch (e) {
+    res.writeHead(404);
+    res.end(String(e));
+  }
+});
+await new Promise((r) => server.listen(8768, r));
+
+// ---- manifest -> synthetic stations (names must match the payload) -------
+const manifest = JSON.parse(readFileSync(join(REL, 'manifest.json'), 'utf8'));
+const names = manifest.stations || [];
+const hash = (s) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i += 1) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0) / 4294967295;
+};
+const stations = names.map((n, i) => ({
+  name: n,
+  lng: -71.15 + 0.13 * hash(n + 'lng'),
+  lat: 42.30 + 0.12 * hash(n + 'lat'),
+  cluster_id: (i % 100) + 1,
+}));
+
+// ---- minimal DOM stubs -----------------------------------------------------
+const makeEl = (tag) => ({
+  tagName: tag,
+  style: {},
+  children: [],
+  appendChild(c) { this.children.push(c); return c; },
+  addEventListener(type, fn) { (this._h = this._h || {})[type] = fn; },
+  removeAttribute() {},
+  clientWidth: 900,
+  clientHeight: 600,
+  textContent: '',
+  value: '',
+  min: '',
+  max: '',
+  step: '',
+  disabled: false,
+  type: '',
+  title: '',
+  href: '',
+  target: '',
+  rel: '',
+});
+globalThis.document = {
+  createElement: makeEl,
+  body: makeEl('body'),
+  documentElement: makeEl('html'),
+};
+globalThis.window = {
+  location: { search: '' },
+  innerWidth: 1280,
+  innerHeight: 800,
+  parent: null,
+  addEventListener: () => {},
+};
+globalThis.requestAnimationFrame = (cb) => setTimeout(() => cb(performance.now()), 16);
+globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
+
+// ---- fake anywidget model ---------------------------------------------------
+const makeModel = (initial) => {
+  const state = { ...initial };
+  const handlers = {};
+  return {
+    get: (k) => state[k],
+    set: (k, v) => {
+      const prev = state[k];
+      state[k] = v;
+      if (!Object.is(prev, v)) (handlers[`change:${k}`] || []).forEach((fn) => fn());
+    },
+    save_changes: () => {},
+    on: (evt, fn) => { (handlers[evt] = handlers[evt] || []).push(fn); },
+    _state: state,
+  };
+};
+
+// ---- build the widget with a stubbed deck.gl -------------------------------
+const DECK_STUB = `
+export class Deck {
+  constructor(props) {
+    globalThis.__deckCalls = globalThis.__deckCalls || [];
+    this.props = props;
+    this._viewState = props.initialViewState || { zoom: 10 };
+    globalThis.__deckCalls.push({ kind: 'init', layers: props.layers || [], viewState: this._viewState });
+  }
+  setProps(p) {
+    Object.assign(this.props, p);
+    if (p.viewState) this._viewState = { ...this._viewState, ...p.viewState };
+    globalThis.__deckCalls.push({ kind: 'setProps', layers: p.layers || null, viewState: this._viewState });
+  }
+  redraw() { globalThis.__redraws = (globalThis.__redraws || 0) + 1; }
+  finalize() {}
+  get viewState() { return this._viewState; }
+}
+class Layer {
+  constructor(props) { Object.assign(this, props); }
+  setProps(p) { Object.assign(this, p); }
+}
+export const BitmapLayer = Layer;
+export const PathLayer = Layer;
+export const PolygonLayer = Layer;
+export const ScatterplotLayer = Layer;
+export const TileLayer = Layer;
+`;
+writeFileSync('/tmp/deck_stub.mjs', DECK_STUB);
+const stubPlugin = {
+  name: 'deck-stub',
+  setup(b) {
+    b.onResolve({ filter: /^deck\.gl$/ }, () => ({ path: '/tmp/deck_stub.mjs' }));
+  },
+};
+const result = await build({
+  entryPoints: ['bike_flow_map_widget.mjs'],
+  bundle: true,
+  format: 'esm',
+  write: false,
+  platform: 'browser',
+  target: 'es2022',
+  define: { 'define.amd': 'false' },
+  plugins: [stubPlugin],
+});
+writeFileSync('/tmp/widget_headless.mjs', result.outputFiles[0].text);
+const widgetModule = await import('/tmp/widget_headless.mjs');
+const render = widgetModule.default.render;
+
+// ---- run --------------------------------------------------------------------
+const model = makeModel({
+  click_info: {}, selected_rows: [], selected_cols: [], matrix_axis_slice: {},
+  stations, palette_rgb: [], edge_index: {},
+  width: 560, height: 800, debug: false, spatial_mix: 0.0,
+  cluster_polygons: {}, alpha_index: 6,
+  show_neighborhoods: true, show_stations: true, full_page: false,
+  routes_payload: {}, show_routes: true, rides_payload: {}, show_real_rides: false,
+  transition_topk: {}, parquet_url: SIDECAR_URL,
+  basemap_url: '', basemap_tile_size: 256,
+  basemap_attribution: '', basemap_attribution_url: '',
+  cg_row_names: names, cg_col_names: names,
+});
+const el = makeEl('div');
+render({ model, el });
+
+const sample = (label) => {
+  const calls = globalThis.__deckCalls || [];
+  const last = calls[calls.length - 1];
+  const layers = (last && last.layers) || [];
+  const real = layers.find((l) => l.id === 'real-rides');
+  const dbg = globalThis.__bikeMapDbg || {};
+  let color = null; let radius = null; let pos = null;
+  if (real && real.data && real.data.length && real.getFillColor) {
+    color = real.getFillColor(real.data[0]);
+    radius = real.getRadius ? real.getRadius(real.data[0]) : null;
+    pos = real.data[0].position;
+  }
+  console.log(
+    `[${label}] deckCalls=${calls.length} redraws=${globalThis.__redraws || 0} ` +
+    `realLayer=${real ? 'yes' : 'NO'} visible=${real ? real.visible : '-'} ` +
+    `pool=${real && real.data ? real.data.length : '-'} color=${JSON.stringify(color)} ` +
+    `radius=${radius} pos=${JSON.stringify(pos)}`,
+  );
+  console.log(
+    `    show_real_rides=${model.get('show_real_rides')} ` +
+    `lastBuild=${JSON.stringify(dbg.lastBuild)} ` +
+    `lastRealLayer=${JSON.stringify(dbg.lastRealLayer)}`,
+  );
+  console.log(
+    `    lastTick=${JSON.stringify(dbg.lastTick)} sidecar=${JSON.stringify(dbg.sidecar)} ` +
+    `sidecarError=${JSON.stringify(dbg.sidecarError)}`,
+  );
+};
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+for (let s = 1; s <= 4; s += 1) {
+  await sleep(1000);
+  sample(`t=${s}s`);
+}
+
+// --- check 1: fresh data array per tick -------------------------------------
+const calls = globalThis.__deckCalls || [];
+const realCalls = calls.filter((c) => c.layers && c.layers.some((l) => l.id === 'real-rides'));
+let freshRefs = 0; let compared = 0;
+for (let i = 1; i < realCalls.length; i += 1) {
+  const a = realCalls[i - 1].layers.find((l) => l.id === 'real-rides').data;
+  const b = realCalls[i].layers.find((l) => l.id === 'real-rides').data;
+  compared += 1;
+  if (a !== b) freshRefs += 1;
+}
+console.log(`[check] rides-layer data refs fresh: ${freshRefs}/${compared} consecutive pairs`);
+
+// --- check 2: station click hides the red traffic layer ---------------------
+const lastBefore = calls[calls.length - 1];
+const hadStreets = (lastBefore.layers || []).some((l) => l.id === 'bike-route-streets');
+const stationLayer = (lastBefore.layers || []).find((l) => l.id === 'bike-stations');
+if (stationLayer && stationLayer.onClick && names.length) {
+  stationLayer.onClick({ object: { name: names[3] } });
+  await sleep(600);
+  const after = (globalThis.__deckCalls || [])[(globalThis.__deckCalls || []).length - 1];
+  const layers = after.layers || [];
+  const streets = layers.some((l) => l.id === 'bike-route-streets');
+  const highlight = layers.find((l) => l.id === 'bike-route-highlight');
+  let hlColor = null;
+  if (highlight && highlight.data && highlight.data.length && highlight.getColor) {
+    hlColor = highlight.getColor(highlight.data[0]);
+  }
+  console.log(
+    `[check] station click '${names[3]}': streets before=${hadStreets} after=${streets} ` +
+    `highlight=${highlight ? `yes rows=${highlight.data.length} color0=${JSON.stringify(hlColor)}` : 'NO'}`,
+  );
+} else {
+  console.log('[check] station click: could not invoke (no bike-stations layer/onClick)');
+}
+
+server.close();
+process.exit(0);
