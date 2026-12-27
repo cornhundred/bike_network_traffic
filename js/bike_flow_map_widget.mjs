@@ -59,7 +59,7 @@ const createStore = () => ({
   cluster_polygons: Observable({ levels_miles: [], polygons: [] }),
   alpha_index: Observable(6),
   show_neighborhoods: Observable(true),
-  show_stations: Observable(false),
+  show_stations: Observable(true),
   // Map-only full-page mode: the widget fills the whole browser viewport
   // (fixed positioning) instead of sitting inside its ipywidgets layout box.
   // Set by the sidecar exporter for demo_map_only.html.
@@ -592,10 +592,27 @@ function initialPlayheadT(p) {
   const t = p && p.t;
   if (!Array.isArray(t) || t.length < 2) return 0;
   const HOUR = 3600;
+  const DAY = 86400;
   // An order of magnitude above an empty head (0-1 rides/hour) and far below
   // a typical busy hour (hundreds), so it trips only on a genuinely sparse
   // stretch rather than ordinary overnight lows.
   const MIN_RIDES_PER_HOUR = 25;
+  // Prefer 06:00 wall clock on the first day whose 06:00-09:00 window
+  // carries real traffic, so playback opens on the morning-commute ramp.
+  // `t` is seconds since `t0`, and t0 is NOT at midnight (Boston 13:00,
+  // Chicago 23:00, ...) — so the wall-clock hour must be anchored against
+  // the ABSOLUTE origin p.t0, not the relative t values.
+  const t0abs = Math.round(Number(p && p.t0)) || 0;
+  const baseDay = Math.floor(t0abs / DAY) * DAY;
+  for (let day = 0; day < 12; day++) {
+    const sixRel = baseDay + day * DAY + 6 * HOUR - t0abs;
+    if (sixRel < 0) continue; // that 6am is before the data starts
+    const i = upperBoundSorted(t, sixRel - 1); // first ride at/after 6am
+    const j = upperBoundSorted(t, sixRel + 3 * HOUR);
+    if (j - i >= MIN_RIDES_PER_HOUR * 3) return sixRel;
+  }
+  // No qualifying 6am in the first days: fall back to the first window that
+  // escapes the sparse head, so playback still opens on visible dots.
   const n = t.length;
   let i = 0;
   while (i < n) {
@@ -2605,7 +2622,7 @@ function render({ model, el }) {
       radiusUnits: 'meters',
       // Low-ish min-pixel floor so dots still shrink at low zooms;
       // selected/focus stations stay readable via their larger meter radii.
-      radiusMinPixels: 1.5 * stationSizeMult,
+      radiusMinPixels: 1.1 * stationSizeMult,
       radiusMaxPixels: 48 * stationSizeMult,
       stroked: true,
       lineWidthUnits: 'pixels',
@@ -2616,8 +2633,10 @@ function render({ model, el }) {
         let r;
         if (focus && n === focus) r = focusHubRadius();
         else if (focus && (out.has(n) || inn.has(n))) r = linkedRadius(n);
-        else if (highlights.has(n)) r = 66;
-        else r = hasSel ? 50 : 66;
+        else if (highlights.has(n)) r = 48;
+        // Small idle/selected dots: the neighborhood fills and street routes
+        // carry the view; stations are context (and pick targets), not blobs.
+        else r = hasSel ? 34 : 44;
         return r * stationSizeMult;
       },
       getLineColor: (d) =>
@@ -2738,7 +2757,13 @@ function render({ model, el }) {
     // morphed toward UMAP. (Intersection hotspot dots were removed — they sat
     // on the routes in the same red and read as clutter; the moving ride dots
     // are the wanted signal.)
-    const routeStreetLayer = routesActive
+    // A street selection (street-matrix row / street click) hides the full
+    // red traffic network so ONLY the selected street's highlighted polyline
+    // reads — the whole network would otherwise drown it out.
+    const streetSelActive =
+      selectionKind === 'street' &&
+      !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size);
+    const routeStreetLayer = routesActive && !streetSelActive
       ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
       : null;
     // Selection rule: a single station or single matrix cell draws its real
@@ -3004,6 +3029,12 @@ function render({ model, el }) {
         cachedNonRidesLayers[cachedNonRidesLayers.length - 1],
       ];
       deck.setProps({ layers });
+      // deck.gl's setProps only queues `_nextLayers` — nothing else is
+      // guaranteed to flush it to the canvas. Without this forced paint the
+      // ride dots never reached the GPU from the tick loop and only appeared
+      // after the next slider/full-render pass (applyDeckProps), which pairs
+      // setProps with redraw(true). Same proven pattern, one line.
+      if (typeof deck.redraw === 'function') deck.redraw(true);
       __dbg.lastTick = {
         t: Math.round(performance.now()),
         realOn,
@@ -3354,7 +3385,7 @@ function render({ model, el }) {
     const ai = Number(model.get('alpha_index'));
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
-    store.show_stations.set(Boolean(model.get('show_stations') ?? false));
+    store.show_stations.set(Boolean(model.get('show_stations') ?? true));
     store.full_page.set(Boolean(model.get('full_page') ?? false));
     // In sidecar mode the streamed parquet owns routes_payload /
     // rides_payload: the Python traitlets stay empty, and copying them

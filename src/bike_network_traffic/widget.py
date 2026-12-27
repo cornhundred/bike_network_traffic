@@ -35,9 +35,10 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     alpha_index = traitlets.Int(6).tag(sync=True)
     # UI toggles surfaced as buttons in the widget control panel.
     show_neighborhoods = traitlets.Bool(True).tag(sync=True)
-    # Stations default to hidden: the neighborhood fills + street routes are
-    # the primary view; users toggle stations on from the control panel.
-    show_stations = traitlets.Bool(False).tag(sync=True)
+    # Stations are shown by default but kept small (see the JS station
+    # radii + station_size_mult slider); they stay pickable so a click
+    # selects the station's in/out routes.
+    show_stations = traitlets.Bool(True).tag(sync=True)
     # Map-only full-page mode: the widget pins itself to the whole browser
     # viewport (fixed positioning) instead of sitting inside its ipywidgets
     # layout box. Set by the sidecar exporter for demo_map_only.html; the

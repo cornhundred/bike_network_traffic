@@ -53941,7 +53941,7 @@ var createStore = () => ({
   cluster_polygons: Observable({ levels_miles: [], polygons: [] }),
   alpha_index: Observable(6),
   show_neighborhoods: Observable(true),
-  show_stations: Observable(false),
+  show_stations: Observable(true),
   // Map-only full-page mode: the widget fills the whole browser viewport
   // (fixed positioning) instead of sitting inside its ipywidgets layout box.
   // Set by the sidecar exporter for demo_map_only.html.
@@ -54332,7 +54332,17 @@ function initialPlayheadT(p2) {
   const t2 = p2 && p2.t;
   if (!Array.isArray(t2) || t2.length < 2) return 0;
   const HOUR = 3600;
+  const DAY = 86400;
   const MIN_RIDES_PER_HOUR = 25;
+  const t0abs = Math.round(Number(p2 && p2.t0)) || 0;
+  const baseDay = Math.floor(t0abs / DAY) * DAY;
+  for (let day = 0; day < 12; day++) {
+    const sixRel = baseDay + day * DAY + 6 * HOUR - t0abs;
+    if (sixRel < 0) continue;
+    const i3 = upperBoundSorted(t2, sixRel - 1);
+    const j2 = upperBoundSorted(t2, sixRel + 3 * HOUR);
+    if (j2 - i3 >= MIN_RIDES_PER_HOUR * 3) return sixRel;
+  }
   const n2 = t2.length;
   let i2 = 0;
   while (i2 < n2) {
@@ -55782,7 +55792,7 @@ function render({ model, el }) {
       radiusUnits: "meters",
       // Low-ish min-pixel floor so dots still shrink at low zooms;
       // selected/focus stations stay readable via their larger meter radii.
-      radiusMinPixels: 1.5 * stationSizeMult,
+      radiusMinPixels: 1.1 * stationSizeMult,
       radiusMaxPixels: 48 * stationSizeMult,
       stroked: true,
       lineWidthUnits: "pixels",
@@ -55793,8 +55803,8 @@ function render({ model, el }) {
         let r2;
         if (focus && n3 === focus) r2 = focusHubRadius();
         else if (focus && (out.has(n3) || inn.has(n3))) r2 = linkedRadius(n3);
-        else if (highlights.has(n3)) r2 = 66;
-        else r2 = hasSel ? 50 : 66;
+        else if (highlights.has(n3)) r2 = 48;
+        else r2 = hasSel ? 34 : 44;
         return r2 * stationSizeMult;
       },
       getLineColor: (d2) => isStationEmphasized(d2) ? [...STATION_STROKE, 220] : [0, 0, 0, 0],
@@ -55900,7 +55910,8 @@ function render({ model, el }) {
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
     );
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
-    const routeStreetLayer = routesActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
+    const streetSelActive = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size);
+    const routeStreetLayer = routesActive && !streetSelActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
     const multiStationSel = isMultiStationSelection(selectionKind);
     const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel ? computeHighlightRows(
       routesPayload,
@@ -56094,6 +56105,7 @@ function render({ model, el }) {
         cachedNonRidesLayers[cachedNonRidesLayers.length - 1]
       ];
       deck.setProps({ layers });
+      if (typeof deck.redraw === "function") deck.redraw(true);
       __dbg.lastTick = {
         t: Math.round(performance.now()),
         realOn,
@@ -56361,7 +56373,7 @@ function render({ model, el }) {
     const ai = Number(model.get("alpha_index"));
     store.alpha_index.set(Number.isFinite(ai) ? ai | 0 : 4);
     store.show_neighborhoods.set(Boolean(model.get("show_neighborhoods") ?? true));
-    store.show_stations.set(Boolean(model.get("show_stations") ?? false));
+    store.show_stations.set(Boolean(model.get("show_stations") ?? true));
     store.full_page.set(Boolean(model.get("full_page") ?? false));
     if (!Boolean(store.parquet_url.get())) {
       const rp = model.get("routes_payload") || {};
