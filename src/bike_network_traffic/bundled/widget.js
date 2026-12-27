@@ -54186,8 +54186,9 @@ function clusterFillWithAlpha(clusterId, alpha, paletteRgb) {
   const [r2, g2, b2] = clusterRgbFromId(clusterId, paletteRgb);
   return [r2, g2, b2, alpha];
 }
+var STATION_IDLE_ALPHA = 114;
 function clusterFillColor(clusterId, paletteRgb) {
-  return clusterFillWithAlpha(clusterId, 228, paletteRgb);
+  return clusterFillWithAlpha(clusterId, STATION_IDLE_ALPHA, paletteRgb);
 }
 var FLOW_OUT_RGB = [255, 70, 70];
 var FLOW_IN_RGB = [70, 150, 255];

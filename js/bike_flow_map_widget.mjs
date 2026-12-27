@@ -332,8 +332,13 @@ function clusterFillWithAlpha(clusterId, alpha, paletteRgb) {
   return [r, g, b, alpha];
 }
 
+// Idle station dots sit at ~half opacity so the animated ride dots (the
+// moving layer) visually dominate the static context; hover/selection
+// emphasis paths below deliberately keep full opacity.
+const STATION_IDLE_ALPHA = 114;
+
 function clusterFillColor(clusterId, paletteRgb) {
-  return clusterFillWithAlpha(clusterId, 228, paletteRgb);
+  return clusterFillWithAlpha(clusterId, STATION_IDLE_ALPHA, paletteRgb);
 }
 
 /** Red/blue out-vs-in pair used by the hub + neighbor flow emphasis (these

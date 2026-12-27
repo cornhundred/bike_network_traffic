@@ -206,8 +206,23 @@ for (let i = 1; i < realCalls.length; i += 1) {
 }
 console.log(`[check] rides-layer data refs fresh: ${freshRefs}/${compared} consecutive pairs`);
 
-// --- check 2: station click hides the red traffic layer ---------------------
+// --- check 2: idle station dots render at reduced alpha ---------------------
+// (moving ride dots must dominate the static station context by default)
 const lastBefore = calls[calls.length - 1];
+{
+  const stLayer = (lastBefore.layers || []).find((l) => l.id === 'bike-stations');
+  if (stLayer && stLayer.data && stLayer.data.length && stLayer.getFillColor) {
+    const idle = stLayer.getFillColor(stLayer.data[0]);
+    const idleOk = Array.isArray(idle) && idle[3] <= 140; // ~half of old 228
+    console.log(
+      `[check] idle station fill alpha=${idle[3]} (expect <=140): ${idleOk ? 'OK' : 'FAIL'}`,
+    );
+  } else {
+    console.log('[check] idle station alpha: could not evaluate (no bike-stations layer)');
+  }
+}
+
+// --- check 3: station click hides the red traffic layer ---------------------
 const hadStreets = (lastBefore.layers || []).some((l) => l.id === 'bike-route-streets');
 const stationLayer = (lastBefore.layers || []).find((l) => l.id === 'bike-stations');
 if (stationLayer && stationLayer.onClick && names.length) {
