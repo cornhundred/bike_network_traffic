@@ -267,17 +267,17 @@
         </select>
         <label for="mode-select" style="margin-left:14px">View:</label>
         <select id="mode-select" aria-label="Choose view mode">
+          <option value="map" selected>Map only</option>
           <option value="linked">Map + Clustergram</option>
-          <option value="map">Map only</option>
         </select>
       </span>
       <span class="openlink">
-        <a id="open-widget" href="data/boston/2026-03/demo_widget.html" target="_blank" rel="noopener">open standalone ↗</a>
+        <a id="open-widget" href="data/boston/2026-03/demo_map_only.html" target="_blank" rel="noopener">open standalone ↗</a>
         &nbsp;·&nbsp;
         <a id="open-embedded" href="Boston_widget.html" target="_blank" rel="noopener">embedded build ↗</a>
       </span>
     </div>
-    <iframe id="city-frame" src="data/boston/2026-03/demo_widget.html"
+    <iframe id="city-frame" class="map-full" src="data/boston/2026-03/demo_map_only.html"
             title="Bike network traffic visualization"
             loading="lazy" allow="fullscreen"></iframe>
   </div>
@@ -314,22 +314,22 @@
 <section>
   <h2>All four cities</h2>
   <div class="city-grid">
-    <a class="city-card" href="data/boston/2026-03/demo_widget.html">
+    <a class="city-card" href="data/boston/2026-03/demo_map_only.html">
       <div><span class="swatch" style="background:#0072B2"></span><span class="name">Boston</span></div>
       <div class="system">Bluebikes</div>
       <div class="meta">562 stations · March 2026 · 246k real rides</div>
     </a>
-    <a class="city-card" href="data/nyc/2026-03/demo_widget.html">
+    <a class="city-card" href="data/nyc/2026-03/demo_map_only.html">
       <div><span class="swatch" style="background:#009E73"></span><span class="name">New York</span></div>
       <div class="system">Citi Bike</div>
       <div class="meta">2,269 stations · March 2026 · full ride month</div>
     </a>
-    <a class="city-card" href="data/dc/2026-03/demo_widget.html">
+    <a class="city-card" href="data/dc/2026-03/demo_map_only.html">
       <div><span class="swatch" style="background:#D55E00"></span><span class="name">Washington, DC</span></div>
       <div class="system">Capital Bikeshare</div>
       <div class="meta">~700 stations · March 2026 · full ride month</div>
     </a>
-    <a class="city-card" href="data/chicago/2026-03/demo_widget.html">
+    <a class="city-card" href="data/chicago/2026-03/demo_map_only.html">
       <div><span class="swatch" style="background:#E69F00"></span><span class="name">Chicago</span></div>
       <div class="system">Divvy</div>
       <div class="meta">~1,000 stations · March 2026 · full ride month</div>
