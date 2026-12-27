@@ -53776,7 +53776,6 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     routes: null,
     edges: null,
     hotspots: null,
-    infra: null,
     rides: null,
     totalRoutes: 0,
     loadedRoutes: 0
@@ -53865,26 +53864,6 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     state.hotspots = { route_hotspots: spots };
     emit();
   };
-  const loadInfra = async () => {
-    const inf = state.manifest.files["infra.parquet"];
-    if (!inf || !(Number(inf.bytes) > 0)) return;
-    const { out } = await readParquetRows(`${base}/infra.parquet`, Number(inf.bytes));
-    if (cancelled) return;
-    const { flat, offsets } = listParts(out.coords);
-    const paths = reshapeCoords(flat, offsets, out.kind.length);
-    const segs = [];
-    for (let i2 = 0; i2 < out.kind.length; i2 += 1) {
-      const path = paths[i2];
-      if (!Array.isArray(path) || path.length < 2) continue;
-      segs.push({
-        path,
-        kind: String(out.kind[i2] || "path"),
-        name: out.name ? String(out.name[i2] ?? "") : ""
-      });
-    }
-    state.infra = { route_infra: segs };
-    emit();
-  };
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -53898,7 +53877,6 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
-      if (files["infra.parquet"]) tasks.push(loadInfra());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r2) => r2.status === "rejected");
       if (failed) throw failed.reason;
@@ -53910,6 +53888,60 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
   return () => {
     cancelled = true;
   };
+}
+var M_PER_DEG_LAT = 111320;
+function offsetPath(path, offsetM, side) {
+  const n2 = path.length;
+  if (n2 < 2) return null;
+  const out = [];
+  let prevN = null;
+  for (let i2 = 0; i2 < n2; i2 += 1) {
+    const [lng, lat] = path[i2];
+    const a2 = path[Math.max(0, i2 - 1)];
+    const b2 = path[Math.min(n2 - 1, i2 + 1)];
+    const k2 = Math.max(1e-6, Math.cos(lat * Math.PI / 180));
+    const dx = (b2[0] - a2[0]) * k2 * M_PER_DEG_LAT;
+    const dy = (b2[1] - a2[1]) * M_PER_DEG_LAT;
+    const len4 = Math.hypot(dx, dy);
+    if (len4 < 1e-9) {
+      if (!prevN) {
+        out.push([lng, lat]);
+        continue;
+      }
+      out.push([
+        lng + side * offsetM * prevN[0] / (k2 * M_PER_DEG_LAT),
+        lat + side * offsetM * prevN[1] / M_PER_DEG_LAT
+      ]);
+      continue;
+    }
+    const nx = -dy / len4;
+    const ny = dx / len4;
+    prevN = [nx, ny];
+    out.push([
+      lng + side * offsetM * nx / (k2 * M_PER_DEG_LAT),
+      lat + side * offsetM * ny / M_PER_DEG_LAT
+    ]);
+  }
+  return out;
+}
+function infraTracksFromColumns(cols, { offsetM = 10 } = {}) {
+  const { flat, offsets } = listParts(cols.coords);
+  const paths = reshapeCoords(flat, offsets, cols.kind.length);
+  const tracks = [];
+  for (let i2 = 0; i2 < cols.kind.length; i2 += 1) {
+    const path = paths[i2];
+    if (!Array.isArray(path) || path.length < 2) continue;
+    const left = offsetPath(path, offsetM, 1);
+    const right = offsetPath(path, offsetM, -1);
+    if (!left || !right) continue;
+    tracks.push({
+      kind: String(cols.kind[i2] || "path"),
+      name: cols.name ? String(cols.name[i2] ?? "") : "",
+      left,
+      right
+    });
+  }
+  return tracks;
 }
 
 // bike_flow_map_widget.mjs
@@ -53972,6 +54004,14 @@ var createStore = () => ({
   // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
   // pages raise it to ~11.5 for a street-level opening view.
   fit_zoom_min: Observable(10),
+  // Bike-infrastructure snapshot registry (data/<city>/infra/index.json,
+  // embedded at page build): {city, latest, snapshots: [{month, file, rows,
+  // bytes, source}, ...]}. The topbar "Infra" dropdown lists the months; the
+  // selected snapshot streams from <infra_base><file> and draws as gray
+  // track-style bookends framing the red routes. Null/empty = no dropdown.
+  infra_index: Observable(null),
+  infra_month: Observable(""),
+  infra_base: Observable(""),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -53993,7 +54033,8 @@ var createStore = () => ({
   //   route_by_od    — {"origin||dest": pathIndex} lookup (selection highlight)
   //   route_edges    — [{path, volume}] aggregated street-traffic segments
   //   route_hotspots — [{lng, lat, volume}] busy intersections
-  //   route_infra    — [{path, kind, name}] OSM bike infrastructure shadow
+  //   route_infra    — [{kind, name, left, right}] gray track-bookend
+  //                    infrastructure segments (infra snapshot registry)
   // Empty payload = no routes shipped; the street overlays stay hidden.
   routes_payload: Observable({}),
   show_routes: Observable(true),
@@ -54448,20 +54489,26 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
   });
 }
 var INFRA_STYLES = {
-  protected: { rgb: [64, 66, 72], alpha: 150, width: 3 },
-  lane: { rgb: [100, 103, 110], alpha: 110, width: 2.2 },
-  contraflow: { rgb: [100, 103, 110], alpha: 85, width: 1.8 },
-  path: { rgb: [122, 125, 131], alpha: 95, width: 2 },
-  shared: { rgb: [140, 143, 149], alpha: 65, width: 1.4 }
+  protected: { rgb: [64, 66, 72], alpha: 165, width: 1.9 },
+  lane: { rgb: [100, 103, 110], alpha: 125, width: 1.5 },
+  contraflow: { rgb: [100, 103, 110], alpha: 100, width: 1.3 },
+  path: { rgb: [122, 125, 131], alpha: 110, width: 1.4 },
+  shared: { rgb: [140, 143, 149], alpha: 80, width: 1.1 }
 };
 function makeInfraLayer(payload, geoAlpha) {
-  const segs = payload && payload.route_infra;
-  if (!Array.isArray(segs) || !segs.length) return null;
+  const tracks = payload && payload.route_infra;
+  if (!Array.isArray(tracks) || !tracks.length) return null;
   const fade = Math.max(0, Math.min(1, geoAlpha));
   if (fade <= 0) return null;
+  const data = [];
+  for (const t2 of tracks) {
+    if (Array.isArray(t2.left) && t2.left.length >= 2) data.push({ path: t2.left, kind: t2.kind });
+    if (Array.isArray(t2.right) && t2.right.length >= 2) data.push({ path: t2.right, kind: t2.kind });
+  }
+  if (!data.length) return null;
   return new path_layer_default({
     id: "bike-infra",
-    data: segs,
+    data,
     pickable: false,
     widthUnits: "pixels",
     widthMinPixels: 1,
@@ -54709,7 +54756,7 @@ function render({ model, el }) {
   el.appendChild(root);
   const TOPBAR_ROW_HEIGHT = 20;
   const TOGGLE_BUTTON_HEIGHT = 18;
-  const TOPBAR_HEIGHT = 72;
+  const TOPBAR_HEIGHT = 90;
   const topbar = document.createElement("div");
   topbar.style.cssText = "flex:0 0 auto;height:" + TOPBAR_HEIGHT + "px;box-sizing:border-box;display:flex;flex-direction:row;align-items:stretch;gap:12px;padding:4px 10px;background:#f5f6f8;border-bottom:1px solid #d0d3d8;font:12px system-ui,sans-serif;color:#333;user-select:none;";
   root.appendChild(topbar);
@@ -54858,6 +54905,42 @@ function render({ model, el }) {
   colToggles.appendChild(makeToggle("NBHD", store.show_neighborhoods, "show_neighborhoods"));
   colToggles.appendChild(makeToggle("Stations", store.show_stations, "show_stations"));
   colToggles.appendChild(makeToggle("Routes", store.show_routes, "show_routes"));
+  const infraSelect = document.createElement("select");
+  infraSelect.title = "Bike-infrastructure snapshot month";
+  infraSelect.style.cssText = "width:" + TOGGLE_WIDTH + "px;height:" + TOGGLE_BUTTON_HEIGHT + "px;padding:0 2px;border:1px solid #ccc;border-radius:3px;background:#fff;color:#444;font:11px system-ui,sans-serif;cursor:pointer;box-sizing:border-box;display:none;";
+  const refreshInfraSelect = () => {
+    const idx = store.infra_index.get();
+    const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
+    infraSelect.textContent = "";
+    if (!snaps.length) {
+      infraSelect.style.display = "none";
+      return;
+    }
+    const sorted = [...snaps].sort((a2, b2) => String(b2.month).localeCompare(String(a2.month)));
+    for (const s2 of sorted) {
+      const opt = document.createElement("option");
+      opt.value = String(s2.month);
+      opt.textContent = String(s2.month);
+      infraSelect.appendChild(opt);
+    }
+    const cur = String(store.infra_month.get() || "");
+    infraSelect.value = sorted.some((s2) => String(s2.month) === cur) ? cur : String(sorted[0].month);
+    infraSelect.style.display = "";
+  };
+  infraSelect.addEventListener("change", () => {
+    model.set("infra_month", infraSelect.value);
+    model.save_changes();
+    scheduleRender();
+  });
+  store.infra_index.subscribe(refreshInfraSelect, { immediate: true });
+  store.infra_month.subscribe(
+    () => {
+      const cur = String(store.infra_month.get() || "");
+      if (cur && infraSelect.value !== cur) infraSelect.value = cur;
+    },
+    { immediate: false }
+  );
+  colToggles.appendChild(infraSelect);
   const SLIDER_LABEL_W = 88;
   const SLIDER_INPUT_W = 96;
   const makeSliderRow = (label) => {
@@ -56410,13 +56493,12 @@ function render({ model, el }) {
       onUpdate: (s2) => {
         if (s2.routes) store.routes_payload.set(s2.routes);
         if (s2.rides) store.rides_payload.set(s2.rides);
-        if (s2.edges || s2.hotspots || s2.infra) {
+        if (s2.edges || s2.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
             ...base,
             ...s2.edges || {},
-            ...s2.hotspots || {},
-            ...s2.infra || {}
+            ...s2.hotspots || {}
           });
         }
         __dbg.sidecar = {
@@ -56438,6 +56520,65 @@ function render({ model, el }) {
         log3(store, "parquet sidecar error", String(err2));
       }
     });
+  };
+  let infraLoadedUrl = null;
+  const resolveInfraUrl = () => {
+    const idx = store.infra_index.get();
+    const month = String(store.infra_month.get() || "");
+    const base = String(store.infra_base.get() || "");
+    if (!idx || !Array.isArray(idx.snapshots) || !month || !base) return null;
+    const snap = idx.snapshots.find((s2) => String(s2.month) === month);
+    if (!snap || !snap.file) return null;
+    let pq;
+    try {
+      pq = new URL(
+        String(store.parquet_url.get() || ""),
+        typeof document !== "undefined" ? document.baseURI : void 0
+      );
+    } catch {
+      return null;
+    }
+    try {
+      return new URL(String(base) + String(snap.file), pq).toString();
+    } catch {
+      return null;
+    }
+  };
+  const clearInfraPayload = () => {
+    const base = store.routes_payload.get() || {};
+    if ("route_infra" in base) {
+      const rest = { ...base };
+      delete rest.route_infra;
+      store.routes_payload.set(rest);
+    }
+  };
+  const refreshInfra = async () => {
+    const url = resolveInfraUrl();
+    if (!url) {
+      if (infraLoadedUrl !== null) {
+        infraLoadedUrl = null;
+        clearInfraPayload();
+        scheduleSidecarRender();
+      }
+      return;
+    }
+    if (url === infraLoadedUrl) return;
+    infraLoadedUrl = url;
+    try {
+      const idx = store.infra_index.get();
+      const month = String(store.infra_month.get() || "");
+      const snap = idx.snapshots.find((s2) => String(s2.month) === month) || {};
+      const { out } = await readParquetRows(url, Number(snap.bytes) || 0);
+      if (resolveInfraUrl() !== url) return;
+      const tracks = infraTracksFromColumns(out);
+      const base = store.routes_payload.get() || {};
+      store.routes_payload.set({ ...base, route_infra: tracks });
+      log3(store, "infra snapshot loaded", month, tracks.length);
+      scheduleSidecarRender();
+    } catch (err2) {
+      if (infraLoadedUrl === url) infraLoadedUrl = null;
+      log3(store, "infra snapshot load failed", String(err2));
+    }
   };
   const syncFromModel = () => {
     const ci = JSON.stringify(model.get("click_info") || {});
@@ -56470,6 +56611,10 @@ function render({ model, el }) {
     store.full_page.set(Boolean(model.get("full_page") ?? false));
     const fzm = Number(model.get("fit_zoom_min"));
     store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
+    const ii = model.get("infra_index");
+    store.infra_index.set(ii && typeof ii === "object" ? ii : null);
+    store.infra_month.set(String(model.get("infra_month") || ""));
+    store.infra_base.set(String(model.get("infra_base") || ""));
     if (!Boolean(store.parquet_url.get())) {
       const rp = model.get("routes_payload") || {};
       store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
@@ -56536,9 +56681,17 @@ function render({ model, el }) {
     "basemap_attribution",
     "basemap_attribution_url"
   ].forEach((name2) => model.on(`change:${name2}`, syncFromModel));
+  const infraChanged = () => {
+    syncFromModel();
+    refreshInfra();
+  };
+  model.on("change:infra_index", infraChanged);
+  model.on("change:infra_month", infraChanged);
+  model.on("change:infra_base", infraChanged);
   model.on("change:cg_row_names", () => scheduleRender());
   model.on("change:cg_col_names", () => scheduleRender());
   syncFromModel();
+  refreshInfra();
   return () => {
     clearTimeout(hoverTimer);
     if (raf) cancelAnimationFrame(raf);

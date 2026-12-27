@@ -43,6 +43,12 @@ const stations = names.map((n, i) => ({
   cluster_id: (i % 100) + 1,
 }));
 
+// ---- infra snapshot registry (optional; not every city has one) ------------
+let infraIndex = null;
+try {
+  infraIndex = JSON.parse(readFileSync(join(REL, '..', 'infra', 'index.json'), 'utf8'));
+} catch { /* no registry for this city */ }
+
 // ---- minimal DOM stubs -----------------------------------------------------
 const makeEl = (tag) => ({
   tagName: tag,
@@ -158,6 +164,9 @@ const model = makeModel({
   show_neighborhoods: true, show_stations: true, full_page: false,
   routes_payload: {}, show_routes: true, rides_payload: {}, show_real_rides: false,
   transition_topk: {}, parquet_url: SIDECAR_URL,
+  infra_index: infraIndex,
+  infra_month: (infraIndex && infraIndex.latest) || '',
+  infra_base: '../infra/',
   basemap_url: '', basemap_tile_size: 256,
   basemap_attribution: '', basemap_attribution_url: '',
   cg_row_names: names, cg_col_names: names,
@@ -351,6 +360,34 @@ if (stationLayer && stationLayer.onClick && names.length) {
         console.log('[check] map-only station click: could not invoke (no bike-stations layer)');
       }
     }
+  }
+}
+
+// ---- infra bookend check ---------------------------------------------------
+// The infra snapshot fetch is async and independent of the sidecar stream:
+// poll until the gray track-bookend layer shows up (2 datums per segment).
+{
+  let infra = null;
+  for (let i = 0; i < 20 && !infra; i += 1) {
+    await sleep(500);
+    const cs = (globalThis.__deckCalls || []).filter((c) => c.layers);
+    for (let j = cs.length - 1; j >= 0 && !infra; j -= 1) {
+      const l = (cs[j].layers || []).find((x) => x.id === 'bike-infra');
+      if (l && l.data && l.data.length) infra = l;
+    }
+  }
+  if (!infraIndex) {
+    console.log('[check] infra bookends: no registry for this city; skipped');
+  } else if (infra) {
+    const c0 = infra.getColor(infra.data[0]);
+    const grayish = Math.abs(c0[0] - c0[1]) < 15 && Math.abs(c0[1] - c0[2]) < 15;
+    const ok = grayish && c0[3] > 0
+      && infra.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
+    console.log(
+      `[check] infra bookends: data=${infra.data.length} color=${JSON.stringify(c0)} -> ${ok ? 'OK' : 'FAIL'}`,
+    );
+  } else {
+    console.log('[check] infra bookends: bike-infra layer never appeared -> FAIL');
   }
 }
 

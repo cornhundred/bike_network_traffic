@@ -96,11 +96,7 @@ def compute_transition_topk(
             top_ix = top_ix[np.argsort(-col[top_ix])]
         else:
             top_ix = np.argsort(-col)
-        entries = [
-            [str(dests[i]), float(col[i])]
-            for i in top_ix
-            if float(col[i]) >= min_weight
-        ]
+        entries = [[str(dests[i]), float(col[i])] for i in top_ix if float(col[i]) >= min_weight]
         if entries:
             out[str(origin)] = entries
     return out
@@ -341,6 +337,9 @@ def make_flow_widget(
     routes: Any = None,
     rides: Any = None,
     parquet_url: str | None = None,
+    infra_index: "dict | None" = None,
+    infra_month: str = "",
+    infra_base: str = "",
     basemap_url: str | None = None,
     basemap_tile_size: int | None = None,
     basemap_attribution: str | None = None,
@@ -484,6 +483,19 @@ def make_flow_widget(
     if parquet_url:
         flow.parquet_url = str(parquet_url)
 
+    # Bike-infrastructure snapshot registry (scripts/export_bike_infra.py):
+    # embed the index so the JS topbar can offer the month dropdown; the
+    # selected month's parquet streams from infra_base (e.g. "../infra/").
+    # Defaults to the registry's latest month when none is given.
+    if infra_index:
+        flow.infra_index = dict(infra_index)
+        if not infra_month:
+            infra_month = str(infra_index.get("latest") or "")
+    if infra_month:
+        flow.infra_month = str(infra_month)
+    if infra_base:
+        flow.infra_base = str(infra_base)
+
     levels = nbhd_levels_miles or DEFAULT_LEVELS_MILES
     polygons = compute_cluster_alpha_shapes(
         stations,
@@ -497,9 +509,7 @@ def make_flow_widget(
     # name/lat/lng lists from scripts/fetch_neighborhood_refs.py — official
     # NYC NTAs, DC Neighborhood Clusters, curated Greater Boston/Chicago),
     # those real names win over station-name-derived labels.
-    polygons["names"] = compute_cluster_names(
-        stations, cluster_map, neighborhood_refs
-    )
+    polygons["names"] = compute_cluster_names(stations, cluster_map, neighborhood_refs)
     flow.cluster_polygons = polygons
     flow.alpha_index = max(0, min(int(nbhd_default_index), len(levels) - 1))
     return flow

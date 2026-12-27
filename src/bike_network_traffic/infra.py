@@ -23,8 +23,10 @@ kind                    OSM tags
 
 Output rows are ``{coords: [lng, lat, ...], kind, name}`` — the same
 flattened ``[lng, lat]`` coordinate order as the rest of the wire format —
-written as ``infra.parquet`` next to a month's sidecars. The widget draws
-them as a gray underlay ("shadow") beneath the red traffic network:
+written as monthly snapshots under ``data/<city>/infra/`` and logged in that
+directory's ``index.json`` registry. The widget streams the selected month
+through the topbar "Infra" dropdown and draws it as gray track-style
+bookends (two parallel offset polylines) framing the red traffic routes:
 protected lanes darkest/thickest, sharrows faintest.
 """
 
@@ -109,12 +111,14 @@ def classify_bike_infra(tags: dict[str, str]) -> str | None:
 def iter_infra_rows(osm_xml: str | Path) -> Iterator[dict[str, Any]]:
     """Yield ``{coords, kind, name}`` rows for the bike-infrastructure ways.
 
-    Parses an OSM XML file (the ``osmium tags-filter`` output, or any
-    ``.osm`` extract) with ``iterparse`` — elements are cleared as they're
-    consumed, so even a metro-scale extract stays memory-flat. ``coords`` is
-    the way's geometry flattened as ``[lng, lat, lng, lat, ...]`` (the
-    wire-format coordinate order); ways with unresolvable or duplicate-only
-    geometry are skipped.
+    Parses an OSM XML file with ``iterparse`` — elements are cleared as
+    they're consumed, so even a metro-scale extract stays memory-flat. Handles
+    both source dialects: classic node-ref XML (``osmium`` output — geometry
+    resolved through the ``<node>`` table) and Overpass ``out body geom``
+    output (``<nd lat=".." lon="..">`` carries the geometry inline, refs may
+    be synthetic/negative). ``coords`` is the way's geometry flattened as
+    ``[lng, lat, lng, lat, ...]`` (the wire-format coordinate order); ways
+    with unresolvable or duplicate-only geometry are skipped.
     """
     # Node ids referenced by the kept ways only (tags-filter prunes the rest),
     # so this stays small even for a metro extract. Only node/way end events
@@ -122,7 +126,7 @@ def iter_infra_rows(osm_xml: str | Path) -> Iterator[dict[str, Any]]:
     # of a way, and clearing those here would wipe a way's geometry before its
     # own end event lands — the parent way's clear() drops its children.
     coords: dict[int, tuple[float, float]] = {}
-    ways: list[tuple[list[int], dict[str, str]]] = []
+    ways: list[tuple[list[tuple[str | None, float | None, float | None]], dict[str, str]]] = []
     for _, elem in ET.iterparse(str(osm_xml), events=("end",)):
         if elem.tag == "node":
             lat = elem.get("lat")
@@ -131,22 +135,38 @@ def iter_infra_rows(osm_xml: str | Path) -> Iterator[dict[str, Any]]:
                 coords[int(elem.get("id"))] = (float(lat), float(lon))
             elem.clear()
         elif elem.tag == "way":
-            refs = [int(nd.get("ref")) for nd in elem.findall("nd") if nd.get("ref")]
+            nds: list[tuple[str | None, float | None, float | None]] = []
+            for nd in elem.findall("nd"):
+                ref = nd.get("ref")
+                lat0 = nd.get("lat")
+                lon0 = nd.get("lon")
+                nds.append(
+                    (
+                        int(ref) if ref is not None else None,
+                        float(lat0) if lat0 is not None else None,
+                        float(lon0) if lon0 is not None else None,
+                    )
+                )
             tags = {t.get("k"): t.get("v", "") for t in elem.findall("tag")}
-            ways.append((refs, tags))
+            ways.append((nds, tags))
             elem.clear()
 
-    for refs, tags in ways:
+    for nds, tags in ways:
         kind = classify_bike_infra(tags)
-        if kind is None or len(refs) < 2:
+        if kind is None or len(nds) < 2:
             continue
         flat: list[float] = []
         prev = None
-        for ref in refs:
-            point = coords.get(ref)
-            if point is None:
-                continue
-            lat, lng = point
+        for ref, lat0, lon0 in nds:
+            if lat0 is not None and lon0 is not None:
+                lat, lng = lat0, lon0  # Overpass inline geometry
+            else:
+                if ref is None:
+                    continue
+                point = coords.get(ref)
+                if point is None:
+                    continue
+                lat, lng = point
             # Skip consecutive duplicate positions (repeated nd refs).
             if (lat, lng) == prev:
                 continue
@@ -178,16 +198,30 @@ def write_infra_parquet(
     pq.write_table(table, str(path), compression=compression)
 
 
-def add_to_manifest(manifest_path: str | Path, filename: str, rows: int, size_bytes: int) -> dict:
-    """Register ``filename`` in a sidecar ``manifest.json`` (idempotent).
+def update_registry(registry_dir: str | Path, city: str, entries: list[dict[str, Any]]) -> dict:
+    """Merge ``entries`` into ``<registry_dir>/index.json`` (dedupe by month).
 
-    The widget's loader gates each phase on ``manifest.files[<name>]`` being
-    present with a positive byte count, so this is what makes an
-    ``infra.parquet`` dropped next to existing sidecars show up on reload.
+    The registry is the per-city bike-infrastructure snapshot log:
+    ``{"city": ..., "latest": "YYYY-MM", "snapshots": [{month, file, rows,
+    bytes, source}, ...]}``, newest month first. Re-exporting a month replaces
+    its entry instead of duplicating it, so the monthly forward-log automation
+    and manual re-runs are idempotent.
     """
-    manifest_path = Path(manifest_path)
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    files = manifest.setdefault("files", {})
-    files[filename] = {"rows": rows, "bytes": size_bytes}
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    return manifest
+    registry_dir = Path(registry_dir)
+    registry_dir.mkdir(parents=True, exist_ok=True)
+    index_path = registry_dir / "index.json"
+    if index_path.exists():
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+    else:
+        index = {"city": city, "snapshots": []}
+    index["city"] = city
+    by_month = {
+        e["month"]: e for e in index.get("snapshots", []) if isinstance(e, dict) and e.get("month")
+    }
+    for e in entries:
+        by_month[e["month"]] = e
+    snapshots = sorted(by_month.values(), key=lambda e: e["month"], reverse=True)
+    index["snapshots"] = snapshots
+    index["latest"] = snapshots[0]["month"] if snapshots else ""
+    index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+    return index

@@ -147,20 +147,18 @@ def _write_demo_page(
         # Optional: pages build fine without them (station-name fallback).
         refs_path = (
             Path(__file__).resolve().parents[1]
-            / "data" / "neighborhood_refs" / f"{manifest['city']}.json"
+            / "data"
+            / "neighborhood_refs"
+            / f"{manifest['city']}.json"
         )
         neighborhood_refs = (
-            json.loads(refs_path.read_text(encoding="utf-8"))
-            if refs_path.exists()
-            else None
+            json.loads(refs_path.read_text(encoding="utf-8")) if refs_path.exists() else None
         )
 
     # The clustering still runs in map-only mode — make_flow_widget needs
     # cluster_map for station colors/neighborhoods — but the clustergram
     # panes (and the street matrix) are skipped entirely.
-    od_mat, _, cluster_map = make_station_clustergram(
-        tp, n_clusters=100, stations=stations
-    )
+    od_mat, _, cluster_map = make_station_clustergram(tp, n_clusters=100, stations=stations)
     flow = make_flow_widget(
         stations,
         tp,
@@ -176,6 +174,19 @@ def _write_demo_page(
     # default city-level landing view.
     if not synthetic and str(manifest.get("city", "")).lower() == "boston":
         flow.fit_zoom_min = 11.5
+
+    # Bike-infrastructure snapshot registry: embed data/<city>/infra/index.json
+    # so the widget's topbar offers the month dropdown; snapshot parquets
+    # stream from ../infra/ relative to this page's directory.
+    if not synthetic:
+        city_key = str(manifest.get("city", "")).lower()
+        infra_index_path = (
+            Path(__file__).resolve().parents[1] / "data" / city_key / "infra" / "index.json"
+        )
+        if infra_index_path.exists():
+            flow.infra_index = json.loads(infra_index_path.read_text(encoding="utf-8"))
+            flow.infra_month = str(flow.infra_index.get("latest") or "")
+            flow.infra_base = "../infra/"
 
     from ipywidgets import HBox, Layout
 

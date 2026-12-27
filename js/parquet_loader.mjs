@@ -11,7 +11,11 @@
 //   <base>/rides.parquet   — one row group per calendar day (real-ride player)
 //   <base>/edges.parquet   — street-traffic segments (busiest first)
 //   <base>/hotspots.parquet— busy intersections
-//   <base>/infra.parquet   — OSM bike infrastructure (lanes/protected/sharrows)
+//
+// Bike-infrastructure snapshots live OUTSIDE the month sidecars: they're a
+// per-city time series (data/<city>/infra/<YYYY-MM>.parquet + index.json),
+// fetched by the widget itself from the topbar month dropdown and decoded
+// through infraTracksFromColumns() below (track-style bookend geometry).
 //
 // Fetch strategy: files at or below WHOLE_FILE_BYTES are downloaded once
 // and decoded from memory — a single round-trip beats N sequential range
@@ -231,7 +235,6 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     routes: null,
     edges: null,
     hotspots: null,
-    infra: null,
     rides: null,
     totalRoutes: 0,
     loadedRoutes: 0,
@@ -333,29 +336,6 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     emit();
   };
 
-  // Mapped bike infrastructure (whole file; small — lanes / protected lanes /
-  // sharrows / paths as gray-shadow polylines under the red traffic layer).
-  const loadInfra = async () => {
-    const inf = state.manifest.files["infra.parquet"];
-    if (!inf || !(Number(inf.bytes) > 0)) return;
-    const { out } = await readParquetRows(`${base}/infra.parquet`, Number(inf.bytes));
-    if (cancelled) return;
-    const { flat, offsets } = listParts(out.coords);
-    const paths = reshapeCoords(flat, offsets, out.kind.length);
-    const segs = [];
-    for (let i = 0; i < out.kind.length; i += 1) {
-      const path = paths[i];
-      if (!Array.isArray(path) || path.length < 2) continue;
-      segs.push({
-        path,
-        kind: String(out.kind[i] || "path"),
-        name: out.name ? String(out.name[i] ?? "") : "",
-      });
-    }
-    state.infra = { route_infra: segs };
-    emit();
-  };
-
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -372,7 +352,6 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
-      if (files["infra.parquet"]) tasks.push(loadInfra());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
@@ -386,4 +365,84 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
   return () => {
     cancelled = true;
   };
+}
+
+// ---------------------------------------------------------------------------
+// Bike-infrastructure track geometry.
+//
+// A snapshot's segments are drawn as *track-style bookends*: two parallel
+// gray polylines offset to either side of the OSM way's centerline, so the
+// corridor reads like train tracks framing the red traffic routes instead of
+// a gray line painted on top of them. Offsets are physical (meters, converted
+// per-point with the local latitude's lng shrink), so the corridor keeps a
+// road-like width at every zoom.
+// ---------------------------------------------------------------------------
+
+const M_PER_DEG_LAT = 111320;
+
+/**
+ * Offset a [[lng, lat], ...] path sideways by ``offsetM`` meters.
+ * ``side`` +1 draws the left of travel, -1 the right. Per-point central-
+ * difference direction, one-sided at the ends; degenerate (zero-length)
+ * steps carry the previous normal through instead of producing NaNs.
+ */
+export function offsetPath(path, offsetM, side) {
+  const n = path.length;
+  if (n < 2) return null;
+  const out = [];
+  let prevN = null; // last usable unit normal (meters space)
+  for (let i = 0; i < n; i += 1) {
+    const [lng, lat] = path[i];
+    const a = path[Math.max(0, i - 1)];
+    const b = path[Math.min(n - 1, i + 1)];
+    const k = Math.max(1e-6, Math.cos((lat * Math.PI) / 180)); // lng shrink here
+    const dx = (b[0] - a[0]) * k * M_PER_DEG_LAT;
+    const dy = (b[1] - a[1]) * M_PER_DEG_LAT;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-9) {
+      if (!prevN) {
+        out.push([lng, lat]);
+        continue;
+      }
+      out.push([
+        lng + (side * offsetM * prevN[0]) / (k * M_PER_DEG_LAT),
+        lat + (side * offsetM * prevN[1]) / M_PER_DEG_LAT,
+      ]);
+      continue;
+    }
+    const nx = -dy / len;
+    const ny = dx / len;
+    prevN = [nx, ny];
+    out.push([
+      lng + (side * offsetM * nx) / (k * M_PER_DEG_LAT),
+      lat + (side * offsetM * ny) / M_PER_DEG_LAT,
+    ]);
+  }
+  return out;
+}
+
+/**
+ * Decode infra snapshot columns (``coords``/``kind``/``name``) into track
+ * bookends: ``[{kind, name, left, right}, ...]`` with each side a
+ * ``[lng, lat]`` polyline offset ``offsetM`` meters from the centerline.
+ * Malformed/degenerate segments are skipped.
+ */
+export function infraTracksFromColumns(cols, { offsetM = 10 } = {}) {
+  const { flat, offsets } = listParts(cols.coords);
+  const paths = reshapeCoords(flat, offsets, cols.kind.length);
+  const tracks = [];
+  for (let i = 0; i < cols.kind.length; i += 1) {
+    const path = paths[i];
+    if (!Array.isArray(path) || path.length < 2) continue;
+    const left = offsetPath(path, offsetM, +1);
+    const right = offsetPath(path, offsetM, -1);
+    if (!left || !right) continue;
+    tracks.push({
+      kind: String(cols.kind[i] || "path"),
+      name: cols.name ? String(cols.name[i] ?? "") : "",
+      left,
+      right,
+    });
+  }
+  return tracks;
 }

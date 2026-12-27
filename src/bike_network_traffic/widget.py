@@ -50,6 +50,19 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # pages raise it to 11.5 (~3x closer) so Bluebikes' compact
     # Boston/Cambridge footprint opens with street names legible.
     fit_zoom_min = traitlets.Float(10.0).tag(sync=True)
+    # Bike-infrastructure snapshot registry (data/<city>/infra/index.json,
+    # written by scripts/export_bike_infra.py): {"city": ..., "latest":
+    # "YYYY-MM", "snapshots": [{"month", "file", "rows", "bytes", "source"},
+    # ...]}. The JS topbar shows an "Infra" month dropdown when snapshots
+    # ship with the page; selecting one streams <infra_base><file> (a parquet
+    # of gray track-bookend segments framing the red routes). Empty = hidden.
+    infra_index = traitlets.Dict(default_value={}).tag(sync=True)
+    # Currently selected snapshot month ("YYYY-MM"); the demo-page generator
+    # defaults it to the registry's latest. Empty = load nothing.
+    infra_month = traitlets.Unicode("").tag(sync=True)
+    # Base URL for snapshot parquet files, resolved relative to the sidecar
+    # URL (e.g. "../infra/" from the data/<city>/<YYYY-MM>/ demo pages).
+    infra_base = traitlets.Unicode("").tag(sync=True)
     # Deprecated / no-op: the *simulated* markov ride swarm (dots drawn from
     # the transition distribution) was removed from the front-end; real-ride
     # playback (``rides_payload`` / ``show_real_rides``) is the only ride

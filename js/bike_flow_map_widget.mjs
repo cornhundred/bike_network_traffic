@@ -6,7 +6,7 @@ import {
   ScatterplotLayer,
   TileLayer,
 } from 'deck.gl';
-import { loadParquetSidecar } from './parquet_loader.mjs';
+import { infraTracksFromColumns, loadParquetSidecar, readParquetRows } from './parquet_loader.mjs';
 
 const Observable = (initialValue) => {
   let value = initialValue;
@@ -68,6 +68,14 @@ const createStore = () => ({
   // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
   // pages raise it to ~11.5 for a street-level opening view.
   fit_zoom_min: Observable(10),
+  // Bike-infrastructure snapshot registry (data/<city>/infra/index.json,
+  // embedded at page build): {city, latest, snapshots: [{month, file, rows,
+  // bytes, source}, ...]}. The topbar "Infra" dropdown lists the months; the
+  // selected snapshot streams from <infra_base><file> and draws as gray
+  // track-style bookends framing the red routes. Null/empty = no dropdown.
+  infra_index: Observable(null),
+  infra_month: Observable(''),
+  infra_base: Observable(''),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -89,7 +97,8 @@ const createStore = () => ({
   //   route_by_od    — {"origin||dest": pathIndex} lookup (selection highlight)
   //   route_edges    — [{path, volume}] aggregated street-traffic segments
   //   route_hotspots — [{lng, lat, volume}] busy intersections
-  //   route_infra    — [{path, kind, name}] OSM bike infrastructure shadow
+  //   route_infra    — [{kind, name, left, right}] gray track-bookend
+  //                    infrastructure segments (infra snapshot registry)
   // Empty payload = no routes shipped; the street overlays stay hidden.
   routes_payload: Observable({}),
   show_routes: Observable(true),
@@ -754,30 +763,38 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
 }
 
 // ---------------------------------------------------------------------------
-// Mapped bike infrastructure (route_infra from infra.parquet): a gray
-// "shadow" framing the red traffic network — protected lanes (physically
-// separated) draw darkest/thickest, painted lanes mid-gray, sharrows
-// (shared-lane markings) faintest, dedicated paths in between. Kept thin
-// and low-alpha so the volume-coded red routes stay the primary signal.
+// Mapped bike infrastructure (route_infra from the infra snapshot registry):
+// drawn as *track-style bookends* — two parallel gray lines offset to either
+// side of each OSM way's centerline (see infraTracksFromColumns), so the
+// corridor frames the red traffic routes instead of painting over them.
+// Protected lanes (physically separated) draw darkest/thickest, painted lanes
+// mid-gray, sharrows (shared-lane markings) faintest. Kept thin and
+// low-alpha so the volume-coded red routes stay the primary signal.
 // ---------------------------------------------------------------------------
 
 const INFRA_STYLES = {
-  protected: { rgb: [64, 66, 72], alpha: 150, width: 3.0 },
-  lane: { rgb: [100, 103, 110], alpha: 110, width: 2.2 },
-  contraflow: { rgb: [100, 103, 110], alpha: 85, width: 1.8 },
-  path: { rgb: [122, 125, 131], alpha: 95, width: 2.0 },
-  shared: { rgb: [140, 143, 149], alpha: 65, width: 1.4 },
+  protected: { rgb: [64, 66, 72], alpha: 165, width: 1.9 },
+  lane: { rgb: [100, 103, 110], alpha: 125, width: 1.5 },
+  contraflow: { rgb: [100, 103, 110], alpha: 100, width: 1.3 },
+  path: { rgb: [122, 125, 131], alpha: 110, width: 1.4 },
+  shared: { rgb: [140, 143, 149], alpha: 80, width: 1.1 },
 };
 
-/** Gray infrastructure underlay; one PathLayer, style per segment `kind`. */
+/** Gray track bookends: two parallel datums per segment, style per `kind`. */
 function makeInfraLayer(payload, geoAlpha) {
-  const segs = payload && payload.route_infra;
-  if (!Array.isArray(segs) || !segs.length) return null;
+  const tracks = payload && payload.route_infra;
+  if (!Array.isArray(tracks) || !tracks.length) return null;
   const fade = Math.max(0, Math.min(1, geoAlpha));
   if (fade <= 0) return null;
+  const data = [];
+  for (const t of tracks) {
+    if (Array.isArray(t.left) && t.left.length >= 2) data.push({ path: t.left, kind: t.kind });
+    if (Array.isArray(t.right) && t.right.length >= 2) data.push({ path: t.right, kind: t.kind });
+  }
+  if (!data.length) return null;
   return new PathLayer({
     id: 'bike-infra',
-    data: segs,
+    data,
     pickable: false,
     widthUnits: 'pixels',
     widthMinPixels: 1,
@@ -1175,13 +1192,13 @@ function render({ model, el }) {
   // share a consistent label width within its column.
   const TOPBAR_ROW_HEIGHT = 20;
   // Buttons are smaller than slider rows — a slider needs vertical room
-  // for its thumb, a button doesn't. Toggle column has 3 stacked buttons;
-  // the right column's 3 slider rows (Radius / Map / Opacity) set the
-  // height. The toggle column distributes its buttons via
-  // justify-content: space-between so they spread evenly across the same
-  // height.
+  // for its thumb, a button doesn't. Toggle column has 3 stacked buttons
+  // plus the infra month dropdown (4 compact rows); the right column's
+  // 3 slider rows (Radius / Map / Opacity) set the height. The toggle
+  // column distributes its rows via justify-content: space-between so
+  // they spread evenly across the same height.
   const TOGGLE_BUTTON_HEIGHT = 18;
-  const TOPBAR_HEIGHT = 72;
+  const TOPBAR_HEIGHT = 90;
   const topbar = document.createElement('div');
   topbar.style.cssText =
     'flex:0 0 auto;height:' + TOPBAR_HEIGHT + 'px;box-sizing:border-box;' +
@@ -1410,6 +1427,53 @@ function render({ model, el }) {
   colToggles.appendChild(makeToggle('NBHD', store.show_neighborhoods, 'show_neighborhoods'));
   colToggles.appendChild(makeToggle('Stations', store.show_stations, 'show_stations'));
   colToggles.appendChild(makeToggle('Routes', store.show_routes, 'show_routes'));
+
+  // Bike-infrastructure month dropdown: populated from the embedded snapshot
+  // registry (infra_index traitlet). Hidden unless the page ships snapshots;
+  // picking a month streams that snapshot's parquet and swaps the gray
+  // track-style bookends (refreshInfra, wired to the model below).
+  const infraSelect = document.createElement('select');
+  infraSelect.title = 'Bike-infrastructure snapshot month';
+  infraSelect.style.cssText =
+    'width:' + TOGGLE_WIDTH + 'px;height:' + TOGGLE_BUTTON_HEIGHT + 'px;' +
+    'padding:0 2px;border:1px solid #ccc;border-radius:3px;' +
+    'background:#fff;color:#444;font:11px system-ui,sans-serif;' +
+    'cursor:pointer;box-sizing:border-box;display:none;';
+  const refreshInfraSelect = () => {
+    const idx = store.infra_index.get();
+    const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
+    infraSelect.textContent = '';
+    if (!snaps.length) {
+      infraSelect.style.display = 'none';
+      return;
+    }
+    const sorted = [...snaps].sort((a, b) => String(b.month).localeCompare(String(a.month)));
+    for (const s of sorted) {
+      const opt = document.createElement('option');
+      opt.value = String(s.month);
+      opt.textContent = String(s.month);
+      infraSelect.appendChild(opt);
+    }
+    const cur = String(store.infra_month.get() || '');
+    infraSelect.value = sorted.some((s) => String(s.month) === cur)
+      ? cur
+      : String(sorted[0].month);
+    infraSelect.style.display = '';
+  };
+  infraSelect.addEventListener('change', () => {
+    model.set('infra_month', infraSelect.value);
+    model.save_changes();
+    scheduleRender();
+  });
+  store.infra_index.subscribe(refreshInfraSelect, { immediate: true });
+  store.infra_month.subscribe(
+    () => {
+      const cur = String(store.infra_month.get() || '');
+      if (cur && infraSelect.value !== cur) infraSelect.value = cur;
+    },
+    { immediate: false },
+  );
+  colToggles.appendChild(infraSelect);
 
   // Every slider row uses the same label width and the same fixed
   // input-track width so the bars line up perfectly across columns and
@@ -3444,13 +3508,12 @@ function render({ model, el }) {
       onUpdate: (s) => {
         if (s.routes) store.routes_payload.set(s.routes);
         if (s.rides) store.rides_payload.set(s.rides);
-        if (s.edges || s.hotspots || s.infra) {
+        if (s.edges || s.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
             ...base,
             ...(s.edges || {}),
             ...(s.hotspots || {}),
-            ...(s.infra || {}),
           });
         }
         __dbg.sidecar = {
@@ -3472,6 +3535,75 @@ function render({ model, el }) {
         log(store, 'parquet sidecar error', String(err));
       },
     });
+  };
+
+  // ---- Bike-infrastructure snapshot fetching ------------------------------
+  // The registry (infra_index traitlet) ships embedded with the page; the
+  // selected month's parquet streams from <infra_base><file>, resolved
+  // relative to the sidecar URL when that is absolute (harness/notebook
+  // embeds) or the document base otherwise (live pages use parquet_url
+  // "./"). Decoded tracks land in routes_payload.route_infra and draw as
+  // gray track-style bookends (makeInfraLayer). Month switches swap the
+  // layer in place; an empty/invalid registry clears it. Fetches are guarded
+  // by the resolved URL so a mid-flight month switch can't land stale data.
+  let infraLoadedUrl = null;
+  const resolveInfraUrl = () => {
+    const idx = store.infra_index.get();
+    const month = String(store.infra_month.get() || '');
+    const base = String(store.infra_base.get() || '');
+    if (!idx || !Array.isArray(idx.snapshots) || !month || !base) return null;
+    const snap = idx.snapshots.find((s) => String(s.month) === month);
+    if (!snap || !snap.file) return null;
+    let pq;
+    try {
+      pq = new URL(
+        String(store.parquet_url.get() || ''),
+        typeof document !== 'undefined' ? document.baseURI : undefined,
+      );
+    } catch {
+      return null;
+    }
+    try {
+      return new URL(String(base) + String(snap.file), pq).toString();
+    } catch {
+      return null;
+    }
+  };
+  const clearInfraPayload = () => {
+    const base = store.routes_payload.get() || {};
+    if ('route_infra' in base) {
+      const rest = { ...base };
+      delete rest.route_infra;
+      store.routes_payload.set(rest);
+    }
+  };
+  const refreshInfra = async () => {
+    const url = resolveInfraUrl();
+    if (!url) {
+      if (infraLoadedUrl !== null) {
+        infraLoadedUrl = null;
+        clearInfraPayload();
+        scheduleSidecarRender();
+      }
+      return;
+    }
+    if (url === infraLoadedUrl) return;
+    infraLoadedUrl = url; // in-flight + loaded guard
+    try {
+      const idx = store.infra_index.get();
+      const month = String(store.infra_month.get() || '');
+      const snap = idx.snapshots.find((s) => String(s.month) === month) || {};
+      const { out } = await readParquetRows(url, Number(snap.bytes) || 0);
+      if (resolveInfraUrl() !== url) return; // month changed mid-flight
+      const tracks = infraTracksFromColumns(out);
+      const base = store.routes_payload.get() || {};
+      store.routes_payload.set({ ...base, route_infra: tracks });
+      log(store, 'infra snapshot loaded', month, tracks.length);
+      scheduleSidecarRender();
+    } catch (err) {
+      if (infraLoadedUrl === url) infraLoadedUrl = null;
+      log(store, 'infra snapshot load failed', String(err));
+    }
   };
 
   const syncFromModel = () => {
@@ -3505,6 +3637,10 @@ function render({ model, el }) {
     store.full_page.set(Boolean(model.get('full_page') ?? false));
     const fzm = Number(model.get('fit_zoom_min'));
     store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
+    const ii = model.get('infra_index');
+    store.infra_index.set(ii && typeof ii === 'object' ? ii : null);
+    store.infra_month.set(String(model.get('infra_month') || ''));
+    store.infra_base.set(String(model.get('infra_base') || ''));
     // In sidecar mode the streamed parquet owns routes_payload /
     // rides_payload: the Python traitlets stay empty, and copying them
     // over would wipe the streamed routes/rides on *every* model change
@@ -3581,10 +3717,21 @@ function render({ model, el }) {
     'basemap_attribution_url',
   ].forEach((name) => model.on(`change:${name}`, syncFromModel));
 
+  // Infra registry changes need the snapshot refetch too, not just the store
+  // sync (the dropdown's month write flows through model.set -> here).
+  const infraChanged = () => {
+    syncFromModel();
+    refreshInfra();
+  };
+  model.on('change:infra_index', infraChanged);
+  model.on('change:infra_month', infraChanged);
+  model.on('change:infra_base', infraChanged);
+
   model.on('change:cg_row_names', () => scheduleRender());
   model.on('change:cg_col_names', () => scheduleRender());
 
   syncFromModel();
+  refreshInfra();
 
   return () => {
     clearTimeout(hoverTimer);
