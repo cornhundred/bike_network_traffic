@@ -840,6 +840,28 @@ function topkDestIndex(topk) {
   return map;
 }
 
+/** In/out edge list for one station from transition_topk — the map-only
+ * equivalent of the Clustergram's row/col slice response (same wire shape
+ * getLinkedWeights consumes): outbound = top-K destinations of the focus,
+ * inbound = top-K origins whose distribution lists the focus, each capped
+ * at MAP_STATION_SLICE_TOP_K and sorted by weight so the cap keeps the
+ * strongest flows. */
+function topkEdgesForStation(topk, name) {
+  const edges = [];
+  const cap = (entries) =>
+    (entries || [])
+      .map((e) => [String(e[0]), Number(e[1]) || 0])
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAP_STATION_SLICE_TOP_K);
+  for (const [dest, p] of cap(topk && topk[name])) {
+    edges.push({ source_name: name, target_name: dest, direction: 'out', weight: p });
+  }
+  for (const [origin, p] of cap(topkDestIndex(topk).get(name))) {
+    edges.push({ source_name: origin, target_name: name, direction: 'in', weight: p });
+  }
+  return edges;
+}
+
 /**
  * OD rows from routes_payload.route_by_od matching `routeHighlight`, each
  * paired with its shared polyline and (when `topk` provides them) the
@@ -2722,6 +2744,20 @@ function render({ model, el }) {
         }
         const rowNames = model.get('cg_row_names') || [];
         const colNames = model.get('cg_col_names') || [];
+        // Map-only mode (demo_map_only.html): no Clustergram is linked, so
+        // the axis lists are empty and a slice request would have no
+        // responder. The transition matrix's top-K table still ships
+        // (transition_topk), so focus the station directly and synthesize
+        // the in/out edges the slice would have returned — same Doppler
+        // route highlight + hub/neighbor blending as the linked view.
+        if (!rowNames.length && !colNames.length) {
+          const edges = topkEdgesForStation(store.transition_topk.get() || {}, n);
+          setDerivedState(store, { focus: n, highlights: [n], edges });
+          lastActionKey = null;
+          scheduleRender();
+          log(store, 'map click (map-only) -> station focus', n, 'edges', edges.length);
+          return;
+        }
         const rowIx = findAxisIndex(rowNames, n);
         const colIx = findAxisIndex(colNames, n);
         // Streets-matrix map click: the row axis holds street names, so a

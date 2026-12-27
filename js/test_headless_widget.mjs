@@ -3,6 +3,9 @@
 // what the widget actually does on load (auto-start, pool seeding, tick
 // spawning, 'real-rides' layer visibility). Diagnostic only — not shipped.
 // Usage: node js/test_headless_widget.mjs [relative sidecar dir]
+// NYC-scale sidecars need a bigger heap for check 4 (it parses the ~40 MB
+// demo page for the real transition_topk and runs a second widget instance):
+//   node --max-old-space-size=8192 js/test_headless_widget.mjs ../data/nyc/2026-03
 import { build } from 'esbuild';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -99,14 +102,17 @@ const DECK_STUB = `
 export class Deck {
   constructor(props) {
     globalThis.__deckCalls = globalThis.__deckCalls || [];
+    globalThis.__deckSeq = (globalThis.__deckSeq || 0) + 1;
+    this.deckId = globalThis.__deckSeq;
+    globalThis.__deckLastId = this.deckId;
     this.props = props;
     this._viewState = props.initialViewState || { zoom: 10 };
-    globalThis.__deckCalls.push({ kind: 'init', layers: props.layers || [], viewState: this._viewState });
+    globalThis.__deckCalls.push({ kind: 'init', deckId: this.deckId, layers: props.layers || [], viewState: this._viewState });
   }
   setProps(p) {
     Object.assign(this.props, p);
     if (p.viewState) this._viewState = { ...this._viewState, ...p.viewState };
-    globalThis.__deckCalls.push({ kind: 'setProps', layers: p.layers || null, viewState: this._viewState });
+    globalThis.__deckCalls.push({ kind: 'setProps', deckId: this.deckId, layers: p.layers || null, viewState: this._viewState });
   }
   redraw() { globalThis.__redraws = (globalThis.__redraws || 0) + 1; }
   finalize() {}
@@ -242,6 +248,110 @@ if (stationLayer && stationLayer.onClick && names.length) {
   );
 } else {
   console.log('[check] station click: could not invoke (no bike-stations layer/onClick)');
+}
+
+// --- check 4: map-only mode (no Clustergram linked) -------------------------
+// demo_map_only.html ships no cg_row_names/cg_col_names, so the station
+// onClick must fall back to transition_topk: focus the station, hide the
+// red traffic layer, draw Doppler in/out routes, and synthesize the
+// hub/neighbor edge weights the Clustergram slice would have returned.
+{
+  // Pull the real transition_topk out of the generated demo page (the exact
+  // widget state the wide-map view loads), falling back to a synthetic one.
+  let topk = {};
+  try {
+    const page = readFileSync(join(REL, 'demo_map_only.html'), 'utf8');
+    const tag = '<script type="application/vnd.jupyter.widget-state+json">';
+    const i = page.indexOf(tag);
+    if (i >= 0) {
+      const state = JSON.parse(page.slice(i + tag.length, page.indexOf('</script>', i)));
+      for (const m of Object.values(state.state || {})) {
+        if (m.state && m.state.transition_topk && Object.keys(m.state.transition_topk).length) {
+          topk = m.state.transition_topk;
+          break;
+        }
+      }
+    }
+  } catch { /* fall through to synthetic */ }
+  if (!Object.keys(topk).length) {
+    const a = names[0];
+    const b = names[1];
+    topk = { [a]: [[b, 0.4]], [b]: [[a, 0.3]] };
+  }
+  // Pick a station that has both outbound and inbound top-K entries so the
+  // check exercises both Doppler directions.
+  const destCount = {};
+  for (const pairs of Object.values(topk)) for (const [d] of pairs) destCount[d] = (destCount[d] || 0) + 1;
+  const target = names.find((n) => (topk[n] || []).length && destCount[n]);
+  if (!target) {
+    console.log('[check] map-only station click: no station with in+out topk; skipped');
+  } else {
+    // Instance 1's ride loop keeps ticking (and __bikeMapDbg is shared), so
+    // isolate instance 2 by its Deck id: wait for its own deck to appear and
+    // its sidecar routes to land, then click through *its* station layer.
+    const idsBefore = new Set(
+      (globalThis.__deckCalls || []).map((c) => c.deckId).filter((x) => x != null),
+    );
+    const model2 = makeModel({
+      click_info: {}, selected_rows: [], selected_cols: [], matrix_axis_slice: {},
+      stations, palette_rgb: [], edge_index: {},
+      width: 900, height: 600, debug: false, spatial_mix: 0.0,
+      cluster_polygons: {}, alpha_index: 6,
+      show_neighborhoods: true, show_stations: true, full_page: true,
+      routes_payload: {}, show_routes: true, rides_payload: {}, show_real_rides: false,
+      transition_topk: topk, parquet_url: SIDECAR_URL,
+      basemap_url: '', basemap_tile_size: 256,
+      basemap_attribution: '', basemap_attribution_url: '',
+      cg_row_names: [], cg_col_names: [],
+    });
+    render({ model: model2, el: makeEl('div') });
+    let deck2Id = null;
+    let pre = null;
+    for (let i = 0; i < 60; i += 1) {
+      await sleep(500);
+      const cs = (globalThis.__deckCalls || []).filter((c) => c.layers);
+      const mine = cs.filter((c) => c.deckId != null && !idsBefore.has(c.deckId));
+      if (mine.length) deck2Id = mine[mine.length - 1].deckId;
+      const lastMine = deck2Id == null ? null : mine[mine.length - 1];
+      const streetsLayer = lastMine
+        && (lastMine.layers || []).find(
+          (l) => l.id === 'bike-route-streets' && l.data && l.data.length,
+        );
+      if (streetsLayer) { pre = lastMine; break; }
+    }
+    if (!pre) {
+      console.log('[check] map-only station click: instance-2 sidecar never lit up; skipped');
+    } else {
+      const stLayer2 = (pre.layers || []).find((l) => l.id === 'bike-stations');
+      const streetsBefore2 = (pre.layers || []).some((l) => l.id === 'bike-route-streets');
+      if (stLayer2 && stLayer2.onClick) {
+        stLayer2.onClick({ object: { name: target } });
+        await sleep(800);
+        const cs2 = (globalThis.__deckCalls || []).filter(
+          (c) => c.deckId === deck2Id && c.layers,
+        );
+        const post = cs2[cs2.length - 1];
+        const layers = post.layers || [];
+        const streets = layers.some((l) => l.id === 'bike-route-streets');
+        const hl = layers.find((l) => l.id === 'bike-route-highlight');
+        let nOut = 0; let nIn = 0;
+        if (hl && hl.data && hl.getColor) {
+          for (const row of hl.data) {
+            const c = hl.getColor(row);
+            if (c[0] > 200 && c[2] < 60) nOut += 1;
+            else if (c[2] > 200 && c[0] < 60) nIn += 1;
+          }
+        }
+        const ok = streetsBefore2 && !streets && hl && hl.data && hl.data.length && nOut && nIn;
+        console.log(
+          `[check] map-only click '${target}': streetsBefore=${streetsBefore2} streetsAfter=${streets} ` +
+          `highlight=${hl ? hl.data.length : 'NO'} out=${nOut} in=${nIn} -> ${ok ? 'OK' : 'FAIL'}`,
+        );
+      } else {
+        console.log('[check] map-only station click: could not invoke (no bike-stations layer)');
+      }
+    }
+  }
 }
 
 server.close();

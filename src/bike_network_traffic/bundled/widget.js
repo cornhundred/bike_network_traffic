@@ -54470,6 +54470,17 @@ function topkDestIndex(topk) {
   _topkDestCache = { src: topk, map: map3 };
   return map3;
 }
+function topkEdgesForStation(topk, name2) {
+  const edges = [];
+  const cap = (entries) => (entries || []).map((e2) => [String(e2[0]), Number(e2[1]) || 0]).sort((a2, b2) => b2[1] - a2[1]).slice(0, MAP_STATION_SLICE_TOP_K);
+  for (const [dest, p2] of cap(topk && topk[name2])) {
+    edges.push({ source_name: name2, target_name: dest, direction: "out", weight: p2 });
+  }
+  for (const [origin, p2] of cap(topkDestIndex(topk).get(name2))) {
+    edges.push({ source_name: origin, target_name: name2, direction: "in", weight: p2 });
+  }
+  return edges;
+}
 function computeHighlightRows(payload, routeHighlight, topk) {
   const { origins, destinations, exact, streets, focus } = routeHighlight || {};
   const hasTopk = Boolean(topk) && Object.keys(topk).length > 0;
@@ -55881,6 +55892,14 @@ function render({ model, el }) {
         }
         const rowNames = model.get("cg_row_names") || [];
         const colNames = model.get("cg_col_names") || [];
+        if (!rowNames.length && !colNames.length) {
+          const edges = topkEdgesForStation(store.transition_topk.get() || {}, n3);
+          setDerivedState(store, { focus: n3, highlights: [n3], edges });
+          lastActionKey = null;
+          scheduleRender();
+          log3(store, "map click (map-only) -> station focus", n3, "edges", edges.length);
+          return;
+        }
         const rowIx = findAxisIndex(rowNames, n3);
         const colIx = findAxisIndex(colNames, n3);
         if (rowIx >= 0 && colIx < 0) {
