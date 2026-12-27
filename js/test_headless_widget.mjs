@@ -366,25 +366,38 @@ if (stationLayer && stationLayer.onClick && names.length) {
 // ---- infra bookend check ---------------------------------------------------
 // The infra snapshot fetch is async and independent of the sidecar stream:
 // poll until the gray track-bookend layer shows up (2 datums per segment).
+// Then assert the FINAL state still carries it: the traffic sidecar keeps
+// emitting routes updates while it streams, and a routes emit that clobbers
+// route_infra would drop the layer after it first appears (the live
+// flash-then-disappear bug) — a history scan alone would miss that.
 {
+  const findInfra = (calls) => {
+    for (let j = calls.length - 1; j >= 0; j -= 1) {
+      const l = (calls[j].layers || []).find((x) => x.id === 'bike-infra');
+      if (l && l.data && l.data.length) return l;
+    }
+    return null;
+  };
   let infra = null;
   for (let i = 0; i < 20 && !infra; i += 1) {
     await sleep(500);
-    const cs = (globalThis.__deckCalls || []).filter((c) => c.layers);
-    for (let j = cs.length - 1; j >= 0 && !infra; j -= 1) {
-      const l = (cs[j].layers || []).find((x) => x.id === 'bike-infra');
-      if (l && l.data && l.data.length) infra = l;
-    }
+    infra = findInfra((globalThis.__deckCalls || []).filter((c) => c.layers));
   }
   if (!infraIndex) {
     console.log('[check] infra bookends: no registry for this city; skipped');
   } else if (infra) {
     const c0 = infra.getColor(infra.data[0]);
     const grayish = Math.abs(c0[0] - c0[1]) < 15 && Math.abs(c0[1] - c0[2]) < 15;
-    const ok = grayish && c0[3] > 0
-      && infra.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
+    const shapeOk = infra.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
+    // Let any in-flight/last sidecar emits + coalesced renders land, then
+    // require the most recent deck call to still carry the layer.
+    await sleep(2500);
+    const finalCalls = (globalThis.__deckCalls || []).filter((c) => c.layers);
+    const still = findInfra(finalCalls.slice(Math.max(0, finalCalls.length - 5)));
+    const ok = grayish && c0[3] > 0 && shapeOk && Boolean(still);
     console.log(
-      `[check] infra bookends: data=${infra.data.length} color=${JSON.stringify(c0)} -> ${ok ? 'OK' : 'FAIL'}`,
+      `[check] infra bookends: data=${infra.data.length} color=${JSON.stringify(c0)} ` +
+      `finalState=${still ? 'present' : 'CLOBBERED'} -> ${ok ? 'OK' : 'FAIL'}`,
     );
   } else {
     console.log('[check] infra bookends: bike-infra layer never appeared -> FAIL');

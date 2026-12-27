@@ -56491,7 +56491,11 @@ function render({ model, el }) {
     if (!url) return;
     parquetCancel = loadParquetSidecar(url, {
       onUpdate: (s2) => {
-        if (s2.routes) store.routes_payload.set(s2.routes);
+        if (s2.routes) {
+          const base = store.routes_payload.get() || {};
+          const keepInfra = "route_infra" in base ? { route_infra: base.route_infra } : {};
+          store.routes_payload.set({ ...keepInfra, ...s2.routes });
+        }
         if (s2.rides) store.rides_payload.set(s2.rides);
         if (s2.edges || s2.hotspots) {
           const base = store.routes_payload.get() || {};

@@ -3506,7 +3506,15 @@ function render({ model, el }) {
     if (!url) return;
     parquetCancel = loadParquetSidecar(url, {
       onUpdate: (s) => {
-        if (s.routes) store.routes_payload.set(s.routes);
+        if (s.routes) {
+          // The stream owns the routes slice, but route_infra belongs to the
+          // (independent) infra snapshot registry — carrying it across keeps
+          // the gray bookends from vanishing on every routes emit that lands
+          // after the infra parquet (the flash-then-disappear race).
+          const base = store.routes_payload.get() || {};
+          const keepInfra = 'route_infra' in base ? { route_infra: base.route_infra } : {};
+          store.routes_payload.set({ ...keepInfra, ...s.routes });
+        }
         if (s.rides) store.rides_payload.set(s.rides);
         if (s.edges || s.hotspots) {
           const base = store.routes_payload.get() || {};
