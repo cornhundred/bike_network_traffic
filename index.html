@@ -248,10 +248,10 @@
       <span>
         <label for="city-select">City:</label>
         <select id="city-select" aria-label="Choose a city to display">
-          <option value="boston"  data-embedded="Boston_widget.html">Boston — Bluebikes</option>
-          <option value="nyc"     data-embedded="NYC_widget.html">New York — Citi Bike</option>
-          <option value="dc"      data-embedded="DC_widget.html">Washington, DC — Capital Bikeshare</option>
-          <option value="chicago" data-embedded="Chicago_widget.html">Chicago — Divvy</option>
+          <option value="boston">Boston — Bluebikes</option>
+          <option value="nyc">New York — Citi Bike</option>
+          <option value="dc">Washington, DC — Capital Bikeshare</option>
+          <option value="chicago">Chicago — Divvy</option>
         </select>
         <label for="mode-select" style="margin-left:14px">View:</label>
         <select id="mode-select" aria-label="Choose view mode">
@@ -261,8 +261,6 @@
       </span>
       <span class="openlink">
         <a id="open-widget" href="data/boston/2026-03/demo_map_only.html" target="_blank" rel="noopener">open standalone ↗</a>
-        &nbsp;·&nbsp;
-        <a id="open-embedded" href="Boston_widget.html" target="_blank" rel="noopener">embedded build ↗</a>
       </span>
     </div>
     <iframe id="city-frame" class="map-full" src="data/boston/2026-03/demo_map_only.html"
@@ -272,9 +270,9 @@
   <p style="font-size: 0.88rem; color: var(--fg-muted); margin-top: 10px;">
     The dropdowns swap city and view mode. Each option loads a small page whose
     <code>parquet_url</code> traitlet streams <code>data/&lt;city&gt;/2026-03/</code> over HTTP
-    range requests; the <em>embedded build</em> link opens the older self-contained page
-    (everything inlined as JSON — large, but works from any static host). Use the
-    <strong>Routes</strong> toggle to switch the street-level traffic overlays on and off.
+    range requests. Use the <strong>Routes</strong> toggle to switch the
+    street-level traffic overlays on and off; the gray underlay frames them with
+    the mapped bike infrastructure (protected lanes / lanes / sharrows / paths).
   </p>
 </section>
 
@@ -284,7 +282,6 @@
     var mode = document.getElementById('mode-select');
     var frame = document.getElementById('city-frame');
     var openWidget = document.getElementById('open-widget');
-    var openEmbedded = document.getElementById('open-embedded');
     function refresh() {
       var city = sel.value;
       var url = 'data/' + city + '/2026-03/' +
@@ -292,7 +289,6 @@
       frame.classList.toggle('map-full', mode.value === 'map');
       frame.src = url;
       openWidget.href = url;
-      openEmbedded.href = sel.options[sel.selectedIndex].dataset.embedded;
     }
     sel.addEventListener('change', refresh);
     mode.addEventListener('change', refresh);

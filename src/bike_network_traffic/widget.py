@@ -44,6 +44,12 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # layout box. Set by the sidecar exporter for demo_map_only.html; the
     # quad view uses its own ?quad=1 URL flag instead.
     full_page = traitlets.Bool(False).tag(sync=True)
+    # Floor for the JS auto-fit landing zoom (fitViewState in the widget JS),
+    # computed from the stations' extent. Higher = the map opens closer to
+    # street level. Default 10 = city-level view; the Boston sidecar demo
+    # pages raise it to 11.5 (~3x closer) so Bluebikes' compact
+    # Boston/Cambridge footprint opens with street names legible.
+    fit_zoom_min = traitlets.Float(10.0).tag(sync=True)
     # Deprecated / no-op: the *simulated* markov ride swarm (dots drawn from
     # the transition distribution) was removed from the front-end; real-ride
     # playback (``rides_payload`` / ``show_real_rides``) is the only ride

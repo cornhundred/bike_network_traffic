@@ -64,6 +64,10 @@ const createStore = () => ({
   // (fixed positioning) instead of sitting inside its ipywidgets layout box.
   // Set by the sidecar exporter for demo_map_only.html.
   full_page: Observable(false),
+  // Floor for the JS auto-fit landing zoom (fitViewState), synced from the
+  // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
+  // pages raise it to ~11.5 for a street-level opening view.
+  fit_zoom_min: Observable(10),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -85,6 +89,7 @@ const createStore = () => ({
   //   route_by_od    — {"origin||dest": pathIndex} lookup (selection highlight)
   //   route_edges    — [{path, volume}] aggregated street-traffic segments
   //   route_hotspots — [{lng, lat, volume}] busy intersections
+  //   route_infra    — [{path, kind, name}] OSM bike infrastructure shadow
   // Empty payload = no routes shipped; the street overlays stay hidden.
   routes_payload: Observable({}),
   show_routes: Observable(true),
@@ -748,6 +753,44 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Mapped bike infrastructure (route_infra from infra.parquet): a gray
+// "shadow" framing the red traffic network — protected lanes (physically
+// separated) draw darkest/thickest, painted lanes mid-gray, sharrows
+// (shared-lane markings) faintest, dedicated paths in between. Kept thin
+// and low-alpha so the volume-coded red routes stay the primary signal.
+// ---------------------------------------------------------------------------
+
+const INFRA_STYLES = {
+  protected: { rgb: [64, 66, 72], alpha: 150, width: 3.0 },
+  lane: { rgb: [100, 103, 110], alpha: 110, width: 2.2 },
+  contraflow: { rgb: [100, 103, 110], alpha: 85, width: 1.8 },
+  path: { rgb: [122, 125, 131], alpha: 95, width: 2.0 },
+  shared: { rgb: [140, 143, 149], alpha: 65, width: 1.4 },
+};
+
+/** Gray infrastructure underlay; one PathLayer, style per segment `kind`. */
+function makeInfraLayer(payload, geoAlpha) {
+  const segs = payload && payload.route_infra;
+  if (!Array.isArray(segs) || !segs.length) return null;
+  const fade = Math.max(0, Math.min(1, geoAlpha));
+  if (fade <= 0) return null;
+  return new PathLayer({
+    id: 'bike-infra',
+    data: segs,
+    pickable: false,
+    widthUnits: 'pixels',
+    widthMinPixels: 1,
+    widthMaxPixels: 4,
+    getPath: (d) => d.path,
+    getWidth: (d) => (INFRA_STYLES[d.kind] || INFRA_STYLES.path).width,
+    getColor: (d) => {
+      const s = INFRA_STYLES[d.kind] || INFRA_STYLES.path;
+      return [s.rgb[0], s.rgb[1], s.rgb[2], Math.round(s.alpha * fade)];
+    },
+  });
+}
+
 /**
  * Resolve the current selection into station-name Sets for the route
  * highlight. Selection kinds map to axes as follows:
@@ -1053,7 +1096,7 @@ function makeRouteHighlightLayers(data, geoAlpha) {
   ];
 }
 
-function fitViewState(stations) {
+function fitViewState(stations, zoomMin = 10) {
   if (!stations.length) return { longitude: -73.98, latitude: 40.75, zoom: 10.5, pitch: 0, bearing: 0 };
   let minLat = Infinity; let maxLat = -Infinity; let minLng = Infinity; let maxLng = -Infinity;
   for (const s of stations) {
@@ -1065,7 +1108,10 @@ function fitViewState(stations) {
   const latitude = (minLat + maxLat) / 2;
   const longitude = (minLng + maxLng) / 2;
   const span = Math.max(maxLat - minLat, maxLng - minLng, 0.02);
-  const zoom = Math.min(14, Math.max(10, 13 - Math.log2(span * 80)));
+  // Floor comes from the synced `fit_zoom_min` traitlet (default 10 = the
+  // old city-level clamp; Boston's demo pages use 11.5 ≈ 3x closer).
+  const floor = Math.max(10, Number(zoomMin) || 10);
+  const zoom = Math.min(14, Math.max(floor, 13 - Math.log2(span * 80)));
   return { latitude, longitude, zoom, pitch: 0, bearing: 0 };
 }
 
@@ -2817,6 +2863,11 @@ function render({ model, el }) {
     const routeStreetLayer = routesActive && !selHidesTraffic
       ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
       : null;
+    // Gray infrastructure shadow: independent of the Routes toggle and of
+    // selections (it stays visible while a selection hides the red network —
+    // it *is* the geographic framing), but hidden in the UMAP morph like the
+    // other geographic overlays.
+    const infraLayer = spatialMix < 0.02 ? makeInfraLayer(routesPayload, 1 - spatialMix) : null;
     // Selection rule: a single station or single matrix cell draws its real
     // route(s); a *multi-station* selection (neighborhood polygon, dendrogram
     // branch, category band) instead filters the real-ride player to trips
@@ -2847,6 +2898,7 @@ function render({ model, el }) {
         Number(store.basemap_tile_size.get()) || 256,
       ),
       polygons,
+      ...(infraLayer ? [infraLayer] : []),
       ...(routeStreetLayer ? [routeStreetLayer] : []),
       ...(highlightLayers || []),
       points,
@@ -2948,7 +3000,7 @@ function render({ model, el }) {
     };
 
     if (!deck) {
-      deck = new Deck({ ...props, initialViewState: fitViewState(stations) });
+      deck = new Deck({ ...props, initialViewState: fitViewState(stations, store.fit_zoom_min.get()) });
       log(store, 'deck init', 'stations', stations.length);
       pendingProps = null;
       return;
@@ -3392,12 +3444,13 @@ function render({ model, el }) {
       onUpdate: (s) => {
         if (s.routes) store.routes_payload.set(s.routes);
         if (s.rides) store.rides_payload.set(s.rides);
-        if (s.edges || s.hotspots) {
+        if (s.edges || s.hotspots || s.infra) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
             ...base,
             ...(s.edges || {}),
             ...(s.hotspots || {}),
+            ...(s.infra || {}),
           });
         }
         __dbg.sidecar = {
@@ -3450,6 +3503,8 @@ function render({ model, el }) {
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
     store.show_stations.set(Boolean(model.get('show_stations') ?? true));
     store.full_page.set(Boolean(model.get('full_page') ?? false));
+    const fzm = Number(model.get('fit_zoom_min'));
+    store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
     // In sidecar mode the streamed parquet owns routes_payload /
     // rides_payload: the Python traitlets stay empty, and copying them
     // over would wipe the streamed routes/rides on *every* model change
@@ -3513,6 +3568,7 @@ function render({ model, el }) {
     'show_neighborhoods',
     'show_stations',
     'full_page',
+    'fit_zoom_min',
     'routes_payload',
     'show_routes',
     'rides_payload',

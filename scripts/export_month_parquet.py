@@ -170,6 +170,12 @@ def _write_demo_page(
         parquet_url=sidecar_base.rstrip("/") + "/",
         neighborhood_refs=neighborhood_refs,
     )
+    # Boston's footprint (Boston + Cambridge + Somerville stations) is compact
+    # enough that the generic auto-fit lands too far out to read streets; open
+    # the Boston demo pages ~3x closer (zoom 10 -> 11.5). Other cities keep the
+    # default city-level landing view.
+    if not synthetic and str(manifest.get("city", "")).lower() == "boston":
+        flow.fit_zoom_min = 11.5
 
     from ipywidgets import HBox, Layout
 

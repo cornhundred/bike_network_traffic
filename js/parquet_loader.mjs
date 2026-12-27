@@ -11,6 +11,7 @@
 //   <base>/rides.parquet   — one row group per calendar day (real-ride player)
 //   <base>/edges.parquet   — street-traffic segments (busiest first)
 //   <base>/hotspots.parquet— busy intersections
+//   <base>/infra.parquet   — OSM bike infrastructure (lanes/protected/sharrows)
 //
 // Fetch strategy: files at or below WHOLE_FILE_BYTES are downloaded once
 // and decoded from memory — a single round-trip beats N sequential range
@@ -230,6 +231,7 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     routes: null,
     edges: null,
     hotspots: null,
+    infra: null,
     rides: null,
     totalRoutes: 0,
     loadedRoutes: 0,
@@ -331,6 +333,29 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     emit();
   };
 
+  // Mapped bike infrastructure (whole file; small — lanes / protected lanes /
+  // sharrows / paths as gray-shadow polylines under the red traffic layer).
+  const loadInfra = async () => {
+    const inf = state.manifest.files["infra.parquet"];
+    if (!inf || !(Number(inf.bytes) > 0)) return;
+    const { out } = await readParquetRows(`${base}/infra.parquet`, Number(inf.bytes));
+    if (cancelled) return;
+    const { flat, offsets } = listParts(out.coords);
+    const paths = reshapeCoords(flat, offsets, out.kind.length);
+    const segs = [];
+    for (let i = 0; i < out.kind.length; i += 1) {
+      const path = paths[i];
+      if (!Array.isArray(path) || path.length < 2) continue;
+      segs.push({
+        path,
+        kind: String(out.kind[i] || "path"),
+        name: out.name ? String(out.name[i] ?? "") : "",
+      });
+    }
+    state.infra = { route_infra: segs };
+    emit();
+  };
+
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -347,6 +372,7 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
+      if (files["infra.parquet"]) tasks.push(loadInfra());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;

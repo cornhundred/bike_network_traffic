@@ -53776,6 +53776,7 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     routes: null,
     edges: null,
     hotspots: null,
+    infra: null,
     rides: null,
     totalRoutes: 0,
     loadedRoutes: 0
@@ -53864,6 +53865,26 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     state.hotspots = { route_hotspots: spots };
     emit();
   };
+  const loadInfra = async () => {
+    const inf = state.manifest.files["infra.parquet"];
+    if (!inf || !(Number(inf.bytes) > 0)) return;
+    const { out } = await readParquetRows(`${base}/infra.parquet`, Number(inf.bytes));
+    if (cancelled) return;
+    const { flat, offsets } = listParts(out.coords);
+    const paths = reshapeCoords(flat, offsets, out.kind.length);
+    const segs = [];
+    for (let i2 = 0; i2 < out.kind.length; i2 += 1) {
+      const path = paths[i2];
+      if (!Array.isArray(path) || path.length < 2) continue;
+      segs.push({
+        path,
+        kind: String(out.kind[i2] || "path"),
+        name: out.name ? String(out.name[i2] ?? "") : ""
+      });
+    }
+    state.infra = { route_infra: segs };
+    emit();
+  };
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -53877,6 +53898,7 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
+      if (files["infra.parquet"]) tasks.push(loadInfra());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r2) => r2.status === "rejected");
       if (failed) throw failed.reason;
@@ -53946,6 +53968,10 @@ var createStore = () => ({
   // (fixed positioning) instead of sitting inside its ipywidgets layout box.
   // Set by the sidecar exporter for demo_map_only.html.
   full_page: Observable(false),
+  // Floor for the JS auto-fit landing zoom (fitViewState), synced from the
+  // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
+  // pages raise it to ~11.5 for a street-level opening view.
+  fit_zoom_min: Observable(10),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -53967,6 +53993,7 @@ var createStore = () => ({
   //   route_by_od    — {"origin||dest": pathIndex} lookup (selection highlight)
   //   route_edges    — [{path, volume}] aggregated street-traffic segments
   //   route_hotspots — [{lng, lat, volume}] busy intersections
+  //   route_infra    — [{path, kind, name}] OSM bike infrastructure shadow
   // Empty payload = no routes shipped; the street overlays stay hidden.
   routes_payload: Observable({}),
   show_routes: Observable(true),
@@ -54420,6 +54447,33 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
     }
   });
 }
+var INFRA_STYLES = {
+  protected: { rgb: [64, 66, 72], alpha: 150, width: 3 },
+  lane: { rgb: [100, 103, 110], alpha: 110, width: 2.2 },
+  contraflow: { rgb: [100, 103, 110], alpha: 85, width: 1.8 },
+  path: { rgb: [122, 125, 131], alpha: 95, width: 2 },
+  shared: { rgb: [140, 143, 149], alpha: 65, width: 1.4 }
+};
+function makeInfraLayer(payload, geoAlpha) {
+  const segs = payload && payload.route_infra;
+  if (!Array.isArray(segs) || !segs.length) return null;
+  const fade = Math.max(0, Math.min(1, geoAlpha));
+  if (fade <= 0) return null;
+  return new path_layer_default({
+    id: "bike-infra",
+    data: segs,
+    pickable: false,
+    widthUnits: "pixels",
+    widthMinPixels: 1,
+    widthMaxPixels: 4,
+    getPath: (d2) => d2.path,
+    getWidth: (d2) => (INFRA_STYLES[d2.kind] || INFRA_STYLES.path).width,
+    getColor: (d2) => {
+      const s2 = INFRA_STYLES[d2.kind] || INFRA_STYLES.path;
+      return [s2.rgb[0], s2.rgb[1], s2.rgb[2], Math.round(s2.alpha * fade)];
+    }
+  });
+}
 function buildRouteHighlight(kind, focus, highlights) {
   if (!kind) return { origins: null, destinations: null, exact: false, streets: null };
   const hl = (highlights || []).filter(Boolean).map((x2) => String(x2).trim());
@@ -54603,7 +54657,7 @@ function makeRouteHighlightLayers(data, geoAlpha) {
     })
   ];
 }
-function fitViewState(stations) {
+function fitViewState(stations, zoomMin = 10) {
   if (!stations.length) return { longitude: -73.98, latitude: 40.75, zoom: 10.5, pitch: 0, bearing: 0 };
   let minLat = Infinity;
   let maxLat = -Infinity;
@@ -54621,7 +54675,8 @@ function fitViewState(stations) {
   const latitude = (minLat + maxLat) / 2;
   const longitude = (minLng + maxLng) / 2;
   const span = Math.max(maxLat - minLat, maxLng - minLng, 0.02);
-  const zoom = Math.min(14, Math.max(10, 13 - Math.log2(span * 80)));
+  const floor4 = Math.max(10, Number(zoomMin) || 10);
+  const zoom = Math.min(14, Math.max(floor4, 13 - Math.log2(span * 80)));
   return { latitude, longitude, zoom, pitch: 0, bearing: 0 };
 }
 function render({ model, el }) {
@@ -55939,6 +55994,7 @@ function render({ model, el }) {
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
     const selHidesTraffic = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size) || selectionKind === "station" && Boolean(String(focus || "").trim());
     const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
+    const infraLayer = spatialMix < 0.02 ? makeInfraLayer(routesPayload, 1 - spatialMix) : null;
     const multiStationSel = isMultiStationSelection(selectionKind);
     const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel ? computeHighlightRows(
       routesPayload,
@@ -55953,6 +56009,7 @@ function render({ model, el }) {
         Number(store.basemap_tile_size.get()) || 256
       ),
       polygons,
+      ...infraLayer ? [infraLayer] : [],
       ...routeStreetLayer ? [routeStreetLayer] : [],
       ...highlightLayers || [],
       points
@@ -56025,7 +56082,7 @@ function render({ model, el }) {
       }
     };
     if (!deck) {
-      deck = new deck_default({ ...props, initialViewState: fitViewState(stations) });
+      deck = new deck_default({ ...props, initialViewState: fitViewState(stations, store.fit_zoom_min.get()) });
       log3(store, "deck init", "stations", stations.length);
       pendingProps = null;
       return;
@@ -56353,12 +56410,13 @@ function render({ model, el }) {
       onUpdate: (s2) => {
         if (s2.routes) store.routes_payload.set(s2.routes);
         if (s2.rides) store.rides_payload.set(s2.rides);
-        if (s2.edges || s2.hotspots) {
+        if (s2.edges || s2.hotspots || s2.infra) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
             ...base,
             ...s2.edges || {},
-            ...s2.hotspots || {}
+            ...s2.hotspots || {},
+            ...s2.infra || {}
           });
         }
         __dbg.sidecar = {
@@ -56410,6 +56468,8 @@ function render({ model, el }) {
     store.show_neighborhoods.set(Boolean(model.get("show_neighborhoods") ?? true));
     store.show_stations.set(Boolean(model.get("show_stations") ?? true));
     store.full_page.set(Boolean(model.get("full_page") ?? false));
+    const fzm = Number(model.get("fit_zoom_min"));
+    store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
     if (!Boolean(store.parquet_url.get())) {
       const rp = model.get("routes_payload") || {};
       store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
@@ -56464,6 +56524,7 @@ function render({ model, el }) {
     "show_neighborhoods",
     "show_stations",
     "full_page",
+    "fit_zoom_min",
     "routes_payload",
     "show_routes",
     "rides_payload",
