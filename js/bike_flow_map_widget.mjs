@@ -57,9 +57,13 @@ const createStore = () => ({
   // Pre-computed alpha-shape neighborhoods keyed by cluster_id, sliced by alpha_index.
   // See nbhd.compute_cluster_alpha_shapes for the wire format.
   cluster_polygons: Observable({ levels_miles: [], polygons: [] }),
-  alpha_index: Observable(4),
+  alpha_index: Observable(6),
   show_neighborhoods: Observable(true),
-  show_stations: Observable(true),
+  show_stations: Observable(false),
+  // Map-only full-page mode: the widget fills the whole browser viewport
+  // (fixed positioning) instead of sitting inside its ipywidgets layout box.
+  // Set by the sidecar exporter for demo_map_only.html.
+  full_page: Observable(false),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -67,6 +71,10 @@ const createStore = () => ({
   // synced to Python traitlets — they tweak the visual treatment without
   // changing the semantic state of the map.
   station_size_mult: Observable(1.0),
+  // Ride-dot radius multiplier (topbar "Dots" slider). Purely client-side,
+  // like the other cosmetic knobs — it scales REAL_RIDE_DOT_RADIUS_PX without
+  // touching the payload or any synced traitlet.
+  ride_dot_scale: Observable(1.0),
   // Keep the geographic context present but subdued by default, so the
   // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
@@ -380,6 +388,12 @@ const OD_KEY_SEP = '||';
 const REAL_RIDE_LIFE_S_PER_HOUR = 16;
 const REAL_RIDE_LIFE_FLOOR_S = 1.5;
 const REAL_RIDE_LIFE_MAX_S = 20;
+// Global playback-rate scale. The speed selector/parent broadcast a *label*
+// (1x, 2x, ...); the effective simulated rate is label * this scale. Set to
+// 0.5 so the "1x" button runs at half the old pace (the user found the bikes
+// too fast). Because dot lifetimes divide by the same effective speed, pool
+// density stays constant while each dot sweeps its polyline at half speed.
+const REAL_RIDE_PLAYBACK_SCALE = 0.5;
 // No pool cap: every ride that is in flight at the current playhead is spawned
 // and drawn, so the on-screen density is the true concurrent traffic of the
 // month (NYC peaks at ~49k simultaneous rides — see the scale table in
@@ -403,6 +417,10 @@ const REAL_RIDE_SEED_CAP = 1e9;
 // so zooming back in reveals the mid-flight rides).
 const REAL_RIDE_DOT_ZOOM_OUT = 8.5;
 const REAL_RIDE_DOT_ZOOM_IN = 10.0;
+// Base ride-dot radius in pixels. Scaled live by the topbar "Dots" slider
+// (a pure client-side store knob, not a synced traitlet) so users can shrink
+// the dots to a finer grain or fatten them into a denser swarm.
+const REAL_RIDE_DOT_RADIUS_PX = 1.7;
 
 // ---------------------------------------------------------------------------
 // Street-network route geometry for ride playback (routes_payload from
@@ -559,6 +577,37 @@ function upperBoundSorted(arr, x) {
 }
 
 /**
+ * Where to open the playhead for a freshly-loaded rides payload.
+ *
+ * Some months begin with a near-empty head — a partial first day where the
+ * first ~10 simulated hours hold a single ride (Boston 2026-03: ride #1 at
+ * t=532s, ride #2 not until t=34989s). Starting playback at t=0 then renders
+ * an empty map for the first ~10-20 real seconds, which reads as "rides are
+ * broken". This walks the start-time-sorted `t` array in 1-hour windows and
+ * returns the start of the first window carrying real traffic, so playback
+ * opens on visible dots. Returns 0 when the month is dense from the start (or
+ * the payload is too small to judge), so nothing is skipped in that case.
+ */
+function initialPlayheadT(p) {
+  const t = p && p.t;
+  if (!Array.isArray(t) || t.length < 2) return 0;
+  const HOUR = 3600;
+  // An order of magnitude above an empty head (0-1 rides/hour) and far below
+  // a typical busy hour (hundreds), so it trips only on a genuinely sparse
+  // stretch rather than ordinary overnight lows.
+  const MIN_RIDES_PER_HOUR = 25;
+  const n = t.length;
+  let i = 0;
+  while (i < n) {
+    const j = upperBoundSorted(t, t[i] + HOUR);
+    if (j - i >= MIN_RIDES_PER_HOUR) return t[i];
+    i = j;
+    if (i >= n) break;
+  }
+  return 0;
+}
+
+/**
  * Wall-clock label for a playback epoch-second. Python builds `t0` from
  * naive vendor timestamps, so formatting as UTC reproduces the original
  * local wall clock ("03-08 14:00").
@@ -570,12 +619,27 @@ function fmtPlayerTime(epochSec) {
 }
 
 /**
+ * Selection kinds that select *multiple* stations at once (a neighborhood
+ * polygon, a dendrogram branch, or a category band). Per the selection rule,
+ * these do NOT draw route polylines — they instead filter the real-ride player
+ * to trips touching the set in either direction (inbound or outbound). The
+ * single-station ('station') and single-route ('mat_cell') kinds keep their
+ * route highlights.
+ */
+const MULTI_STATION_KINDS = new Set(['col_dendro', 'row_dendro', 'cat_value', 'nbhd_cluster']);
+function isMultiStationSelection(kind) {
+  return MULTI_STATION_KINDS.has(kind);
+}
+
+/**
  * Derive a real-ride origin/destination filter from the current selection.
  *
- * When a station, neighborhood polygon, or dendrogram branch is selected, the
- * real-ride player shows only the *actual observed trips* that start (or, for
- * row/dendro-dest selections, end) inside the selection. Returns `null` for
- * ambient mode (no selection) or selections without a usable station set.
+ * Single station  -> trips starting at it (origins). Single matrix cell -> the
+ * exact OD pair. Street -> null (no station set; the street polyline glows).
+ * Multi-station (neighborhood / dendrogram / category) -> a `touch` filter:
+ * keep trips whose origin OR destination is in the set, so you see both the
+ * rides leaving and the rides arriving at that neighborhood. Returns `null`
+ * for ambient mode (no selection).
  */
 function realRideFilterForSelection(store) {
   const kind = store.selection_kind.get();
@@ -590,22 +654,24 @@ function realRideFilterForSelection(store) {
     // keep animating while the street polyline glows.
     return null;
   }
-  if (!hl.length) return null;
-  if (kind === 'row_dendro') {
-    // Destination selection: keep real trips that *end* inside the set.
-    return { origins: null, dests: new Set(hl) };
+  if (isMultiStationSelection(kind)) {
+    // Neighborhood / dendrogram / category: filter to trips touching the set
+    // in either direction, and suppress the route polylines (see buildLayers).
+    return hl.length ? { touch: new Set(hl) } : null;
   }
+  if (!hl.length) return null;
   if (kind === 'mat_cell' && hl.length >= 2) {
     // Matrix-cell click: highlights are [origin, dest] — exact OD pair.
     return { origins: new Set([hl[0]]), dests: new Set([hl[1]]) };
   }
-  // col_dendro / cat_value / nbhd_cluster: selected stations are origins.
+  // Fallback for any other single-set kind: selected stations are origins.
   return { origins: new Set(hl), dests: null };
 }
 
 /** Stable string signature of a real-ride filter, for change detection. */
 function realFilterSig(f) {
   if (!f) return '';
+  if (f.touch) return `touch:${Array.from(f.touch).sort().join(',')}`;
   const o = f.origins ? Array.from(f.origins).sort().join(',') : '*';
   const d = f.dests ? Array.from(f.dests).sort().join(',') : '*';
   return `${o}=>${d}`;
@@ -886,16 +952,17 @@ function computeHighlightRows(payload, routeHighlight, topk) {
 }
 
 /**
- * Selection-driven route highlight: Doppler-colored polylines (dark casing
- * underneath) for the OD rows from computeHighlightRows. Hue encodes
- * direction — `dir: 'out'` is red (redshift: rides receding from the
- * selection), `'in'` is blue (blueshift: rides approaching it), direction-less
- * rows stay a neutral amber. Within each hue, opacity AND width ramp with ride
- * volume (the OD's transition probability, sqrt-scaled against the selection's
- * max) so busier routes glow brighter — the same "more rides = stronger" read
- * as the always-on red street layer. The right-side offset already separates
- * the two directions onto opposite sides of each street. Returns null when
- * there are no rows — the common case.
+ * Selection-driven route highlight for the OD rows from computeHighlightRows.
+ * Styled to match the always-on red street layer (thin strokes, volume read
+ * through opacity rather than width) so a station click reads like the normal
+ * routes rather than a heavy overlay. Hue encodes direction — `dir: 'out'` is
+ * red (redshift: rides receding from the selection), `'in'` is blue (blueshift:
+ * rides approaching it), direction-less rows stay a neutral amber. Within each
+ * hue, opacity ramps with ride volume (the OD's transition probability,
+ * sqrt-scaled against the selection's max) so busier routes read stronger —
+ * width stays thin and essentially constant. The right-side offset already
+ * separates the two directions onto opposite sides of each street. Returns null
+ * when there are no rows — the common case.
  */
 function makeRouteHighlightLayers(data, geoAlpha) {
   const alpha = Math.round(235 * Math.max(0, Math.min(1, geoAlpha)));
@@ -915,41 +982,26 @@ function makeRouteHighlightLayers(data, geoAlpha) {
     d.dir === 'out' ? DIR_RGB_OUT : d.dir === 'in' ? DIR_RGB_IN : DIR_RGB_NEUTRAL;
   return [
     new PathLayer({
-      id: 'bike-route-highlight-casing',
-      data,
-      pickable: false,
-      widthUnits: 'pixels',
-      widthMinPixels: 2,
-      widthMaxPixels: 12,
-      getPath: (d) => d.path,
-      // Casing tracks the route width so the dark rim stays a constant margin
-      // around every highlighted polyline (keeps red-on-red readable over the
-      // street layer beneath).
-      getWidth: (d) => {
-        const t = tFor(d);
-        return t == null ? 5 : 3.2 + 4 * t;
-      },
-      getColor: [13, 17, 23, Math.round(alpha * 0.4)],
-    }),
-    new PathLayer({
       id: 'bike-route-highlight',
       data,
       pickable: false,
       widthUnits: 'pixels',
-      widthMinPixels: 1.5,
-      widthMaxPixels: 10,
+      widthMinPixels: 1,
+      widthMaxPixels: 4,
       getPath: (d) => d.path,
-      // Volume reads through width and opacity: busier ODs are heavier and
-      // brighter within their direction's hue.
+      // Thin strokes: volume reads through opacity, not width — matching the
+      // always-on street layer so a selection looks like the normal routes.
       getWidth: (d) => {
         const t = tFor(d);
-        return t == null ? 3 : 1.8 + 3.2 * t;
+        return t == null ? 1.6 : 1.2 + 1.6 * t;
       },
       getColor: (d) => {
         const [r, g, b] = dirRgb(d);
         const t = tFor(d);
+        // Opacity carries the volume: faint for rare ODs, near-solid for the
+        // selection's strongest routes (sqrt-scaled against the max).
         const a =
-          t == null ? Math.round(alpha * 0.85) : Math.round(alpha * (0.4 + 0.6 * t));
+          t == null ? Math.round(alpha * 0.7) : Math.round(alpha * (0.25 + 0.75 * t));
         return [r, g, b, a];
       },
     }),
@@ -984,6 +1036,12 @@ function render({ model, el }) {
   const quadMode =
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).has('quad');
+  // Map-only full-page mode (demo_map_only.html): same viewport-filling
+  // treatment as quad, but the widget keeps its own topbar + playback bar
+  // (it *is* the whole page — there is no parent chrome). Read straight from
+  // the model: the flag is static per page, and the DOM-construction block
+  // below runs before the first syncFromModel() would populate the store.
+  const fullPage = !quadMode && Boolean(model.get('full_page'));
   // Shared wall-clock reference for drift-free sync across the quad iframes.
   // While the parent is playing, the playhead is derived from
   // (Date.now() - wallStart) instead of integrating per-frame dt, so all four
@@ -1041,14 +1099,15 @@ function render({ model, el }) {
     'font:12px system-ui,sans-serif;color:#333;user-select:none;';
   root.appendChild(topbar);
 
-  if (quadMode) {
+  if (quadMode || fullPage) {
     // Quad view: no per-widget chrome — the parent page owns the controls and
     // the map should fill its iframe cell edge to edge on a white page.
-    topbar.style.display = 'none';
+    // Map-only full-page mode: same viewport fill, but the topbar stays (its
+    // toggles/sliders are the only controls on this page).
+    if (quadMode) topbar.style.display = 'none';
     root.style.background = '#ffffff';
-    // Fill the iframe viewport (the quad page sizes the iframes). Fixed
-    // positioning escapes the ipywidgets layout box so the map is never
-    // clipped by the container's fixed 820px height.
+    // Fill the iframe/viewport. Fixed positioning escapes the ipywidgets
+    // layout box so the map is never clipped by the container's fixed height.
     root.style.position = 'fixed';
     root.style.top = '0';
     root.style.left = '0';
@@ -1164,6 +1223,43 @@ function render({ model, el }) {
     'border-radius:2px;background:rgba(255,255,255,0.82);color:#333;' +
     'font:10px/14px system-ui,sans-serif;text-decoration:none;';
   mapHolder.appendChild(attribution);
+
+  // Floating neighborhood-name tooltip, shown when hovering an alpha-shape
+  // polygon (or a station, which highlights its cluster). The name comes from
+  // ``cluster_polygons.names`` (computed in Python from the cluster's member
+  // station names). Positioned in mapHolder pixel space near the cursor.
+  const nbhdTip = document.createElement('div');
+  nbhdTip.style.cssText =
+    'position:absolute;display:none;z-index:3;pointer-events:none;' +
+    'padding:3px 8px;border-radius:4px;background:rgba(20,24,31,0.9);color:#fff;' +
+    'font:600 12px system-ui,sans-serif;white-space:nowrap;' +
+    'box-shadow:0 1px 4px rgba(0,0,0,0.3);';
+  mapHolder.appendChild(nbhdTip);
+
+  /** Show the neighborhood name for `cid` near the cursor; hide if unnamed. */
+  const showNbhdTip = (cid, x, y) => {
+    // Names are a geographic concept — don't show them in the UMAP morph.
+    if ((store.spatial_mix.get() || 0) > 0.5 || cid == null) {
+      nbhdTip.style.display = 'none';
+      return;
+    }
+    const names = (store.cluster_polygons.get() || {}).names || {};
+    const name = names[cid] != null ? names[cid] : names[String(cid)];
+    if (!name) {
+      nbhdTip.style.display = 'none';
+      return;
+    }
+    nbhdTip.textContent = name;
+    nbhdTip.style.display = 'block';
+    // Clamp so the label stays inside the map pane.
+    const w = mapHolder.clientWidth || 0;
+    const h = mapHolder.clientHeight || 0;
+    nbhdTip.style.left = Math.max(4, Math.min((x || 0) + 14, w - 130)) + 'px';
+    nbhdTip.style.top = Math.max(4, Math.min((y || 0) - 10, h - 30)) + 'px';
+  };
+  const hideNbhdTip = () => {
+    nbhdTip.style.display = 'none';
+  };
 
   // Attribution text/href follow the `basemap_attribution*` traitlets so a
   // custom tile provider's required credits are displayed (and an empty
@@ -1281,6 +1377,22 @@ function render({ model, el }) {
     sizeRow.input.disabled = !on;
   }, { immediate: true });
 
+  // ---- Ride-dot size (left column, under Size) ----------------------------
+  // Scales REAL_RIDE_DOT_RADIUS_PX live. Purely cosmetic (client-side store
+  // knob, not a synced traitlet). Dimmed/disabled when the ride layer is off.
+  const dotRow = makeSliderRow('Dots');
+  dotRow.input.min = '0.3'; dotRow.input.max = '3'; dotRow.input.step = '0.05';
+  dotRow.input.value = String(store.ride_dot_scale.get());
+  dotRow.input.addEventListener('input', () => {
+    store.ride_dot_scale.set(parseFloat(dotRow.input.value));
+    scheduleRender();
+  });
+  colStation.appendChild(dotRow.row);
+  store.show_real_rides.subscribe((on) => {
+    dotRow.row.style.opacity = on ? '1' : '0.4';
+    dotRow.input.disabled = !on;
+  }, { immediate: true });
+
   // ---- Right column: alpha-shape Radius, basemap opacity, NBHD opacity ----
   // Radius slider indexes into cluster_polygons.levels_miles. Hidden when
   // no neighborhoods are precomputed for this city.
@@ -1326,9 +1438,10 @@ function render({ model, el }) {
   });
   colNbhd.appendChild(mapRow.row);
 
-  // Opacity slider: full range 0 → 1 so the user can make NBHDs entirely
-  // transparent or fully opaque. Default 0.4 lands on the subtle look that
-  // works well as a starting point.
+  // Opacity slider: full range 0 → 1 so the user can make the neighborhood
+  // fills entirely transparent or fully opaque. It scales the FILL alpha (the
+  // outlines are disabled). Default 0.4 lands on the subtle look that works
+  // well as a starting point.
   const opacityRow = makeSliderRow('Opacity');
   opacityRow.input.min = '0'; opacityRow.input.max = '1'; opacityRow.input.step = '0.05';
   opacityRow.input.value = String(store.nbhd_opacity_mult.get());
@@ -1355,6 +1468,7 @@ function render({ model, el }) {
 
   mapHolder.addEventListener('mouseleave', () => {
     clearTimeout(hoverTimer);
+    hideNbhdTip();
     if (store.hovered_cluster.get() != null) {
       store.hovered_cluster.set(null);
       scheduleRender();
@@ -1792,7 +1906,7 @@ function render({ model, el }) {
   const realPlayer = {
     playing: false,
     simT: 0,
-    speed: 1,
+    speed: REAL_RIDE_PLAYBACK_SCALE,
     lastFrameTs: 0,
     spawnCursor: 0,
     pool: [],
@@ -1835,11 +1949,17 @@ function render({ model, el }) {
     const from = p.stations[p.o[idx]];
     const to = p.stations[p.d[idx]];
     // Selection filter (see realRideFilterForSelection): drop trips that
-    // don't touch the selected stations. Cheap check before the lookups.
+    // don't touch the selection. `touch` keeps trips whose origin OR
+    // destination is in the set (neighborhood/dendrogram in+out view); the
+    // origins/dests form is the AND-style single-station / exact-OD filter.
     const f = ctx.filter;
     if (f) {
-      if (f.origins && !f.origins.has(from)) return null;
-      if (f.dests && !f.dests.has(to)) return null;
+      if (f.touch) {
+        if (!f.touch.has(from) && !f.touch.has(to)) return null;
+      } else {
+        if (f.origins && !f.origins.has(from)) return null;
+        if (f.dests && !f.dests.has(to)) return null;
+      }
     }
     if (!from || !to || !ctx.posLookup[from] || !ctx.posLookup[to]) return null;
     // No-crow-flight invariant: a ride only spawns when its OD pair has a
@@ -1976,10 +2096,6 @@ function render({ model, el }) {
     }
     pool.length = w;
     realRidesFrame += 1;
-    if (!pool.length) {
-      __dbg.lastRealLayer = { t: Math.round(now), pool: 0, note: 'empty' };
-      return null;
-    }
     // Zoom-gated visibility (see REAL_RIDE_DOT_ZOOM_*): the rides tick runs
     // every frame, so reading deck.viewState here keeps the fade current
     // without any view-state event plumbing.
@@ -1993,24 +2109,36 @@ function render({ model, el }) {
           ),
         )
       : 1;
-    if (zoomFade <= 0.02) {
-      __dbg.lastRealLayer = { t: Math.round(now), pool: pool.length, note: 'zoomed out', zoom };
-      return null;
-    }
+    // The layer stays MOUNTED whenever rides are active — even when zoomed out
+    // or the pool is momentarily empty — it is just hidden via `visible`. Two
+    // independent writers call deck.setProps with a freshly built rides layer
+    // (the render pass via buildLayers, and the animation loop via ridesTick);
+    // if this function returned null in either, that writer would strip the
+    // 'real-rides' layer from the deck for a frame and the other would re-add
+    // it — the flicker where the moving dots blink out on a map hover, or stay
+    // absent until the next interaction. A mounted-but-hidden layer (empty
+    // data / visible:false) renders nothing yet keeps deck.gl's layer diff
+    // stable, so the dots never churn in and out.
+    const visible = zoomFade > 0.02 && pool.length > 0;
     __dbg.lastRealLayer = {
       t: Math.round(now),
       pool: pool.length,
       zoomFade: Math.round(zoomFade * 100) / 100,
+      visible,
       firstPos: pool[0] ? pool[0].position.map((v) => Math.round(v * 1e4) / 1e4) : null,
     };
     return new ScatterplotLayer({
       id: 'real-rides',
       data: pool,
+      visible,
       pickable: false,
       radiusUnits: 'pixels',
-      radiusMinPixels: 1.0,
-      radiusMaxPixels: 3.0,
-      getRadius: 1.7,
+      radiusMinPixels: 0.6,
+      radiusMaxPixels: 6.0,
+      getRadius: () => {
+        const m = Number(store.ride_dot_scale.get()) || 1;
+        return REAL_RIDE_DOT_RADIUS_PX * m;
+      },
       getPosition: (d) => d.position,
       getFillColor: (d) => [d.color[0], d.color[1], d.color[2], Math.round(235 * zoomFade)],
       // No dark casing: each dot is a solid fill in its origin station's
@@ -2020,6 +2148,7 @@ function render({ model, el }) {
       updateTriggers: {
         getPosition: realRidesFrame,
         getFillColor: realRidesFrame,
+        getRadius: store.ride_dot_scale.get(),
       },
     });
   };
@@ -2320,23 +2449,25 @@ function render({ model, el }) {
     // Linear fade as we morph toward UMAP — geo alpha shapes lose meaning once
     // they're warped, so by spatial_mix=1 the layer is fully invisible. The
     // user-controlled nbhd_opacity_mult (0..1) is folded into the same scalar
-    // so the slider acts on both fill and stroke uniformly: 0 = fully
-    // transparent, 1 = full opacity, default 0.4 = subtle.
+    // so the slider acts on the FILL alpha: 0 = fully transparent, 1 = full
+    // opacity, default 0.4 = subtle. (Neighborhoods are filled-only now — the
+    // outline/stroke is disabled — so the slider has a single thing to scale.)
     const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = Math.max(0, 1 - spatialMix) * nbhdOpacityMult;
-    // Neighborhoods render as OUTLINES only (the fill is transparent — see
-    // getFillColor below), so the border carries the whole visual. Highlight
-    // pushes the border (width + alpha) so selected NBHDs read as outlined
-    // regions and the stations inside stay legible. Alpha values are chosen so
-    // that at the slider's maximum (nbhdOpacityMult=1.0) the border saturates
-    // at 255; at the default 0.4 it sits at ~40%. Hover state is
-    // differentiated from idle primarily via line width (3.2px vs 0.8px).
-    const NBHD_LINE_IDLE_ALPHA = 200;
-    const NBHD_LINE_HOVER_ALPHA = 255;
-    const NBHD_LINE_DIM_ALPHA = 80;
-    const NBHD_LINE_IDLE_W = 0.8;
-    const NBHD_LINE_HOVER_W = 3.2;
-    const NBHD_LINE_DIM_W = 0.4;
+    // Neighborhoods render as FILLED polygons (no outline — the stroke is
+    // disabled below), so the fill carries the whole visual. The user's
+    // opacity slider (nbhdOpacityMult, folded into nbhdFade above) scales the
+    // FILL alpha: 0 = fully transparent, 1 = full opacity, default 0.4 =
+    // subtle. Highlight pushes the hovered/selected fill brighter (and dims
+    // the rest when a cluster is derived) so selected regions read as filled
+    // areas while the stations inside stay legible.
+    //
+    // IMPORTANT: the opacity slider scales the fill ALPHA only. Alpha alone
+    // still takes the fills to fully transparent at slider=0, so the slider
+    // keeps full control without any width games.
+    const NBHD_FILL_IDLE_ALPHA = 150;
+    const NBHD_FILL_HOVER_ALPHA = 215;
+    const NBHD_FILL_DIM_ALPHA = 55;
     // Including alphaIdx in the layer id means a resolution change replaces
     // the layer wholesale instead of streaming new polygon buffers into the
     // existing one. Without this, deck.gl tries to interpolate attribute
@@ -2350,27 +2481,27 @@ function render({ model, el }) {
       // and not dialed to (near-)transparent. The opacity threshold is
       // intentionally low so hover still works at the default 0.4.
       pickable: (1 - spatialMix) > 0.5 && nbhdOpacityMult > 0.05,
-      stroked: true,
+      // Filled-only neighborhoods: the stroke is off so no outline reads, and
+      // the fill carries the visual. `filled` stays true so the interior is
+      // pickable and NBHD polygon clicks keep working.
+      stroked: false,
       filled: true,
       lineWidthUnits: 'pixels',
       getPolygon: (d) => d.polygon,
-      // Outline-only neighborhoods: the fill is fully transparent so just the
-      // stroke reads. `filled` stays true (above) so the interior is still
-      // pickable and NBHD polygon clicks keep working.
-      getFillColor: () => [0, 0, 0, 0],
-      getLineColor: (d) => {
+      getFillColor: (d) => {
         const [r, g, b] = clusterRgbFromId(d.cluster_id, palRgb);
         const a = !hasDerived
-          ? NBHD_LINE_IDLE_ALPHA
-          : isDerived(d.cluster_id) ? NBHD_LINE_HOVER_ALPHA : NBHD_LINE_DIM_ALPHA;
+          ? NBHD_FILL_IDLE_ALPHA
+          : isDerived(d.cluster_id) ? NBHD_FILL_HOVER_ALPHA : NBHD_FILL_DIM_ALPHA;
         return [r, g, b, Math.round(a * nbhdFade)];
       },
-      getLineWidth: (d) => {
-        const w = !hasDerived
-          ? NBHD_LINE_IDLE_W
-          : isDerived(d.cluster_id) ? NBHD_LINE_HOVER_W : NBHD_LINE_DIM_W;
-        return w * nbhdFade;
+      getLineColor: (d) => {
+        // Stroke is disabled (stroked: false), but keep a sane color so any
+        // future re-enable doesn't fall back to black.
+        const [r, g, b] = clusterRgbFromId(d.cluster_id, palRgb);
+        return [r, g, b, 0];
       },
+      getLineWidth: () => 0,
       transitions: {
         getFillColor: 250,
         getLineColor: 250,
@@ -2391,6 +2522,8 @@ function render({ model, el }) {
           store.hovered_cluster.set(cid);
           scheduleRender();
         }
+        if (cid != null) showNbhdTip(cid, info.x, info.y);
+        else hideNbhdTip();
       },
       onClick: (info) => {
         if (!info.object) return;
@@ -2536,6 +2669,8 @@ function render({ model, el }) {
           store.hovered_cluster.set(cid);
           scheduleRender();
         }
+        if (cid != null) showNbhdTip(cid, info.x, info.y);
+        else hideNbhdTip();
       },
       onClick: (info) => {
         if (!info.object) return;
@@ -2606,7 +2741,13 @@ function render({ model, el }) {
     const routeStreetLayer = routesActive
       ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
       : null;
-    const highlightData = routesActive && spatialMix < 0.5
+    // Selection rule: a single station or single matrix cell draws its real
+    // route(s); a *multi-station* selection (neighborhood polygon, dendrogram
+    // branch, category band) instead filters the real-ride player to trips
+    // touching the set (see realRideFilterForSelection) and draws no route
+    // polylines — the filtered ride dots *are* the in/out traffic view.
+    const multiStationSel = isMultiStationSelection(selectionKind);
+    const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel
       ? computeHighlightRows(
           routesPayload,
           routeHighlight,
@@ -2636,7 +2777,11 @@ function render({ model, el }) {
     ];
     cachedNonRidesLayers = nonRides;
     const extraLayers = [];
-    if (realRidesCtx.active) {
+    // Match the animation loop's condition (ridesTick uses
+    // `show_real_rides && active`) so the render pass and the loop never
+    // disagree about whether the rides layer is present — divergence here is
+    // what let one writer strip the layer the other had just added.
+    if (store.show_real_rides.get() && realRidesCtx.active) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
     }
@@ -2663,10 +2808,11 @@ function render({ model, el }) {
 
   const prepareDeckProps = () => {
     const stations = store.stations.get() || [];
-    // Quad mode fills the iframe, so size the canvas to the iframe viewport;
-    // solo mode uses the synced width/height traitlets.
-    const w = quadMode ? window.innerWidth : Number(store.width.get() || 560);
-    const h = quadMode ? window.innerHeight : Number(store.height.get() || 800);
+    // Quad and map-only full-page modes fill the viewport, so size the canvas
+    // to the window; solo mode uses the synced width/height traitlets.
+    const fillsViewport = quadMode || fullPage;
+    const w = fillsViewport ? window.innerWidth : Number(store.width.get() || 560);
+    const h = fillsViewport ? window.innerHeight : Number(store.height.get() || 800);
     root.style.width = `${w}px`;
     root.style.height = `${h}px`;
     // Canvas takes whatever's left after the toolbar (and the playback bar
@@ -2916,7 +3062,10 @@ function render({ model, el }) {
     stylePlayerPlayBtn();
   });
   playerSpeedSel.addEventListener('change', () => {
-    realPlayer.speed = Math.max(0.1, parseFloat(playerSpeedSel.value) || 1);
+    realPlayer.speed = Math.max(
+      0.1,
+      REAL_RIDE_PLAYBACK_SCALE * (parseFloat(playerSpeedSel.value) || 1),
+    );
   });
   playerScrub.addEventListener('input', () => {
     const p = realRidesCtx.payload || store.rides_payload.get();
@@ -2949,15 +3098,28 @@ function render({ model, el }) {
       playerBarVisible = Boolean(valid) && !quadMode;
       realPlayer.playing = false;
       realPlayer.lastFrameTs = 0;
-      realPlayer.simT = 0;
-      realPlayer.spawnCursor = 0;
       clearRealRidePool();
       if (valid) {
+        // Open the playhead on the first hour carrying real traffic instead of
+        // t=0. Months that begin with a partial, near-empty first day (Boston
+        // 2026-03: a single ride in the first ~10 hours) would otherwise render
+        // an empty map for the first ~10-20 seconds of playback and read as
+        // broken. initialPlayheadT returns 0 for months dense from the start,
+        // so nothing is skipped in that case.
+        const startT = initialPlayheadT(p);
+        realPlayer.simT = startT;
+        realPlayer.spawnCursor = upperBoundSorted(p.t, startT);
+        // Seed the rides in flight at the new playhead. The render context may
+        // not be live yet (the payload can land before the first buildLayers),
+        // so buildLayers consumes pendingSeed on its next pass.
+        realPlayer.pendingSeed = true;
         playerScrub.max = String(Math.max(0, (Number(p.hours) | 0) - 1));
-        playerScrub.value = '0';
+        playerScrub.value = String(Math.max(0, Math.floor(startT / 3600)));
         playerScrub.disabled = false;
-        playerTimeEl.textContent = fmtPlayerTime(Number(p.t0) || 0);
+        playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + startT);
       } else {
+        realPlayer.simT = 0;
+        realPlayer.spawnCursor = 0;
         playerScrub.disabled = true;
         playerTimeEl.textContent = '--';
       }
@@ -3192,7 +3354,8 @@ function render({ model, el }) {
     const ai = Number(model.get('alpha_index'));
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
-    store.show_stations.set(Boolean(model.get('show_stations') ?? true));
+    store.show_stations.set(Boolean(model.get('show_stations') ?? false));
+    store.full_page.set(Boolean(model.get('full_page') ?? false));
     // In sidecar mode the streamed parquet owns routes_payload /
     // rides_payload: the Python traitlets stay empty, and copying them
     // over would wipe the streamed routes/rides on *every* model change
@@ -3255,6 +3418,7 @@ function render({ model, el }) {
     'alpha_index',
     'show_neighborhoods',
     'show_stations',
+    'full_page',
     'routes_payload',
     'show_routes',
     'rides_payload',

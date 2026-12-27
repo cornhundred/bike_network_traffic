@@ -133,6 +133,12 @@
     border: 0;
     background: var(--bg-card);
   }
+  /* Map-only mode: the embedded page fills its own viewport, so give the
+     iframe nearly the whole screen instead of the fixed 880px. */
+  .embed iframe.map-full {
+    height: calc(100vh - 140px);
+    min-height: 620px;
+  }
 
   .city-grid {
     display: grid;
@@ -295,6 +301,7 @@
       var city = sel.value;
       var url = 'data/' + city + '/2026-03/' +
         (mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html');
+      frame.classList.toggle('map-full', mode.value === 'map');
       frame.src = url;
       openWidget.href = url;
       openEmbedded.href = sel.options[sel.selectedIndex].dataset.embedded;

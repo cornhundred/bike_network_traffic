@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 from bike_network_traffic.nbhd import (
     DEFAULT_LEVELS_MILES,
     compute_cluster_alpha_shapes,
+    compute_cluster_color_list,
+    compute_cluster_names,
 )
 from bike_network_traffic.util import (
     DEFAULT_STATION_PALETTE_HEX,
@@ -212,6 +214,7 @@ def make_station_clustergram(
     n_clusters: int = 30,
     *,
     palette: list[str] | None = None,
+    stations: "pd.DataFrame | None" = None,
 ) -> tuple[Any, Any, dict[str, int]]:
     """Two-pass clustering -> (matrix, Clustergram, cluster_map).
 
@@ -224,6 +227,12 @@ def make_station_clustergram(
     palette
         Hex colors used to color the ``station_cluster`` metadata band; defaults
         to Okabe-Ito + the Celldega categorical palette.
+    stations
+        Optional station table (``station_name``/``lat``/``lng``). When given,
+        the metadata band is colored with the same adjacency-aware per-cluster
+        palette ``make_flow_widget`` puts on the map, so a cluster's color
+        matches across the clustergram and the map. Without it the band falls
+        back to plain ``palette[cid % len]`` cycling.
 
     Returns
     -------
@@ -268,8 +277,20 @@ def make_station_clustergram(
 
     max_c = int(max(cluster_map.values(), default=0))
     cat_colors: dict[str, str] = {"0": "#b0b4be"}
+    # Adjacency-aware band colors when station coords are available, so the
+    # clustergram matches the map's neighborhood colors (make_flow_widget
+    # computes the identical list from the same stations + cluster_map).
+    color_list = (
+        compute_cluster_color_list(stations, cluster_map, hex_palette_to_rgb(palette))
+        if stations is not None
+        else None
+    )
     for cid in range(1, max_c + 1):
-        cat_colors[str(cid)] = palette[(cid - 1) % len(palette)]
+        if color_list is not None and cid - 1 < len(color_list):
+            c = color_list[cid - 1]
+            cat_colors[str(cid)] = "#%02x%02x%02x" % (int(c[0]), int(c[1]), int(c[2]))
+        else:
+            cat_colors[str(cid)] = palette[(cid - 1) % len(palette)]
     mat.set_global_cat_colors(cat_colors)
     mat.make_viz()
 
@@ -316,7 +337,7 @@ def make_flow_widget(
     umap_neighbors: int = 8,
     umap_min_dist: float = 0.3,
     nbhd_levels_miles: tuple[float, ...] | None = None,
-    nbhd_default_index: int = 4,
+    nbhd_default_index: int = 6,
     routes: Any = None,
     rides: Any = None,
     parquet_url: str | None = None,
@@ -324,6 +345,7 @@ def make_flow_widget(
     basemap_tile_size: int | None = None,
     basemap_attribution: str | None = None,
     basemap_attribution_url: str | None = None,
+    neighborhood_refs: "list[dict] | None" = None,
 ) -> BikeFlowMapWidget:
     """Build a :class:`BikeFlowMapWidget` populated from a stations + matrix pair.
 
@@ -407,7 +429,13 @@ def make_flow_widget(
         flow.basemap_attribution = str(basemap_attribution)
     if basemap_attribution_url:
         flow.basemap_attribution_url = str(basemap_attribution_url)
-    flow.palette_rgb = hex_palette_to_rgb(palette or list(DEFAULT_STATION_PALETTE_HEX))
+    # Adjacency-aware per-cluster colors (compute_cluster_color_list):
+    # palette_rgb becomes a list indexed by cluster_id-1, so the widget's
+    # palette[(id-1) % len] lookup resolves each neighborhood to its own
+    # contrasty color instead of the old geography-blind palette[id % 42]
+    # cycling (which gave e.g. Kendall Square and South End twin pinks).
+    pal_rgb = hex_palette_to_rgb(palette or list(DEFAULT_STATION_PALETTE_HEX))
+    flow.palette_rgb = compute_cluster_color_list(stations, cluster_map or {}, pal_rgb)
     flow.stations = [
         {
             "name": str(r.station_name),
@@ -457,12 +485,22 @@ def make_flow_widget(
         flow.parquet_url = str(parquet_url)
 
     levels = nbhd_levels_miles or DEFAULT_LEVELS_MILES
-    flow.cluster_polygons = compute_cluster_alpha_shapes(
+    polygons = compute_cluster_alpha_shapes(
         stations,
         cluster_map,
         levels_miles=levels,
         umap_lookup=umap_lookup or None,
     )
+    # Human-readable neighborhood names, shown on polygon hover. Keyed by
+    # cluster_id to match the polygon wire format; the JS side reads
+    # ``cluster_polygons.names``. When ``neighborhood_refs`` is given (the
+    # name/lat/lng lists from scripts/fetch_neighborhood_refs.py — official
+    # NYC NTAs, DC Neighborhood Clusters, curated Greater Boston/Chicago),
+    # those real names win over station-name-derived labels.
+    polygons["names"] = compute_cluster_names(
+        stations, cluster_map, neighborhood_refs
+    )
+    flow.cluster_polygons = polygons
     flow.alpha_index = max(0, min(int(nbhd_default_index), len(levels) - 1))
     return flow
 

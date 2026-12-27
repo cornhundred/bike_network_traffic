@@ -132,6 +132,7 @@ def _write_demo_page(
     if synthetic:
         trips, stations, _ = _synthetic_dataset()
         tp = _demo_matrix(stations, trips)
+        neighborhood_refs = None
     else:
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         ds = get_bike_data(
@@ -141,11 +142,25 @@ def _write_demo_page(
             return_trips=True,
         )
         trips, stations, tp = ds.trips, ds.stations, ds.transition_prob
+        # Official/curated neighborhood reference points (name/lat/lng) for
+        # real neighborhood labels — see scripts/fetch_neighborhood_refs.py.
+        # Optional: pages build fine without them (station-name fallback).
+        refs_path = (
+            Path(__file__).resolve().parents[1]
+            / "data" / "neighborhood_refs" / f"{manifest['city']}.json"
+        )
+        neighborhood_refs = (
+            json.loads(refs_path.read_text(encoding="utf-8"))
+            if refs_path.exists()
+            else None
+        )
 
     # The clustering still runs in map-only mode — make_flow_widget needs
     # cluster_map for station colors/neighborhoods — but the clustergram
     # panes (and the street matrix) are skipped entirely.
-    od_mat, _, cluster_map = make_station_clustergram(tp, n_clusters=100)
+    od_mat, _, cluster_map = make_station_clustergram(
+        tp, n_clusters=100, stations=stations
+    )
     flow = make_flow_widget(
         stations,
         tp,
@@ -153,13 +168,17 @@ def _write_demo_page(
         trips=trips,
         height=700,
         parquet_url=sidecar_base.rstrip("/") + "/",
+        neighborhood_refs=neighborhood_refs,
     )
 
     from ipywidgets import HBox, Layout
 
     if map_only:
         # Full-page map: the widget takes the whole frame, no clustergram.
+        # full_page=True makes the JS pin itself to the whole browser viewport
+        # (fixed positioning), escaping the ipywidgets layout box.
         flow.layout = Layout(width="100%", height="820px")
+        flow.full_page = True
         demo = out / "demo_map_only.html"
         # drop_defaults=False is load-bearing: anywidget stores the widget JS in
         # the synced `_esm` trait with the JS text as the trait's *default* value,

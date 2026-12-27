@@ -53939,9 +53939,13 @@ var createStore = () => ({
   // Pre-computed alpha-shape neighborhoods keyed by cluster_id, sliced by alpha_index.
   // See nbhd.compute_cluster_alpha_shapes for the wire format.
   cluster_polygons: Observable({ levels_miles: [], polygons: [] }),
-  alpha_index: Observable(4),
+  alpha_index: Observable(6),
   show_neighborhoods: Observable(true),
-  show_stations: Observable(true),
+  show_stations: Observable(false),
+  // Map-only full-page mode: the widget fills the whole browser viewport
+  // (fixed positioning) instead of sitting inside its ipywidgets layout box.
+  // Set by the sidecar exporter for demo_map_only.html.
+  full_page: Observable(false),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -53949,6 +53953,10 @@ var createStore = () => ({
   // synced to Python traitlets — they tweak the visual treatment without
   // changing the semantic state of the map.
   station_size_mult: Observable(1),
+  // Ride-dot radius multiplier (topbar "Dots" slider). Purely client-side,
+  // like the other cosmetic knobs — it scales REAL_RIDE_DOT_RADIUS_PX without
+  // touching the payload or any synced traitlet.
+  ride_dot_scale: Observable(1),
   // Keep the geographic context present but subdued by default, so the
   // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
@@ -54204,10 +54212,12 @@ var OD_KEY_SEP = "||";
 var REAL_RIDE_LIFE_S_PER_HOUR = 16;
 var REAL_RIDE_LIFE_FLOOR_S = 1.5;
 var REAL_RIDE_LIFE_MAX_S = 20;
+var REAL_RIDE_PLAYBACK_SCALE = 0.5;
 var REAL_RIDE_MAX_DUR_SECS = 7200;
 var REAL_RIDE_SEED_CAP = 1e9;
 var REAL_RIDE_DOT_ZOOM_OUT = 8.5;
 var REAL_RIDE_DOT_ZOOM_IN = 10;
+var REAL_RIDE_DOT_RADIUS_PX = 1.7;
 var ROUTE_SIDE_OFFSET_M = 10;
 function offsetPathRight(coords, meters) {
   if (!Array.isArray(coords) || coords.length < 2 || !(meters > 0)) return coords;
@@ -54318,10 +54328,29 @@ function upperBoundSorted(arr, x2) {
   }
   return lo;
 }
+function initialPlayheadT(p2) {
+  const t2 = p2 && p2.t;
+  if (!Array.isArray(t2) || t2.length < 2) return 0;
+  const HOUR = 3600;
+  const MIN_RIDES_PER_HOUR = 25;
+  const n2 = t2.length;
+  let i2 = 0;
+  while (i2 < n2) {
+    const j2 = upperBoundSorted(t2, t2[i2] + HOUR);
+    if (j2 - i2 >= MIN_RIDES_PER_HOUR) return t2[i2];
+    i2 = j2;
+    if (i2 >= n2) break;
+  }
+  return 0;
+}
 function fmtPlayerTime(epochSec) {
   const d2 = new Date(epochSec * 1e3);
   const p2 = (x2) => String(x2).padStart(2, "0");
   return `${p2(d2.getUTCMonth() + 1)}-${p2(d2.getUTCDate())} ${p2(d2.getUTCHours())}:${p2(d2.getUTCMinutes())}`;
+}
+var MULTI_STATION_KINDS = /* @__PURE__ */ new Set(["col_dendro", "row_dendro", "cat_value", "nbhd_cluster"]);
+function isMultiStationSelection(kind) {
+  return MULTI_STATION_KINDS.has(kind);
 }
 function realRideFilterForSelection(store) {
   const kind = store.selection_kind.get();
@@ -54334,10 +54363,10 @@ function realRideFilterForSelection(store) {
   if (kind === "street") {
     return null;
   }
-  if (!hl.length) return null;
-  if (kind === "row_dendro") {
-    return { origins: null, dests: new Set(hl) };
+  if (isMultiStationSelection(kind)) {
+    return hl.length ? { touch: new Set(hl) } : null;
   }
+  if (!hl.length) return null;
   if (kind === "mat_cell" && hl.length >= 2) {
     return { origins: /* @__PURE__ */ new Set([hl[0]]), dests: /* @__PURE__ */ new Set([hl[1]]) };
   }
@@ -54345,6 +54374,7 @@ function realRideFilterForSelection(store) {
 }
 function realFilterSig(f2) {
   if (!f2) return "";
+  if (f2.touch) return `touch:${Array.from(f2.touch).sort().join(",")}`;
   const o2 = f2.origins ? Array.from(f2.origins).sort().join(",") : "*";
   const d2 = f2.dests ? Array.from(f2.dests).sort().join(",") : "*";
   return `${o2}=>${d2}`;
@@ -54529,40 +54559,23 @@ function makeRouteHighlightLayers(data, geoAlpha) {
   const dirRgb = (d2) => d2.dir === "out" ? DIR_RGB_OUT : d2.dir === "in" ? DIR_RGB_IN : DIR_RGB_NEUTRAL;
   return [
     new path_layer_default({
-      id: "bike-route-highlight-casing",
-      data,
-      pickable: false,
-      widthUnits: "pixels",
-      widthMinPixels: 2,
-      widthMaxPixels: 12,
-      getPath: (d2) => d2.path,
-      // Casing tracks the route width so the dark rim stays a constant margin
-      // around every highlighted polyline (keeps red-on-red readable over the
-      // street layer beneath).
-      getWidth: (d2) => {
-        const t2 = tFor(d2);
-        return t2 == null ? 5 : 3.2 + 4 * t2;
-      },
-      getColor: [13, 17, 23, Math.round(alpha * 0.4)]
-    }),
-    new path_layer_default({
       id: "bike-route-highlight",
       data,
       pickable: false,
       widthUnits: "pixels",
-      widthMinPixels: 1.5,
-      widthMaxPixels: 10,
+      widthMinPixels: 1,
+      widthMaxPixels: 4,
       getPath: (d2) => d2.path,
-      // Volume reads through width and opacity: busier ODs are heavier and
-      // brighter within their direction's hue.
+      // Thin strokes: volume reads through opacity, not width — matching the
+      // always-on street layer so a selection looks like the normal routes.
       getWidth: (d2) => {
         const t2 = tFor(d2);
-        return t2 == null ? 3 : 1.8 + 3.2 * t2;
+        return t2 == null ? 1.6 : 1.2 + 1.6 * t2;
       },
       getColor: (d2) => {
         const [r2, g2, b2] = dirRgb(d2);
         const t2 = tFor(d2);
-        const a2 = t2 == null ? Math.round(alpha * 0.85) : Math.round(alpha * (0.4 + 0.6 * t2));
+        const a2 = t2 == null ? Math.round(alpha * 0.7) : Math.round(alpha * (0.25 + 0.75 * t2));
         return [r2, g2, b2, a2];
       }
     })
@@ -54592,6 +54605,7 @@ function fitViewState(stations) {
 function render({ model, el }) {
   const store = createStore();
   const quadMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("quad");
+  const fullPage = !quadMode && Boolean(model.get("full_page"));
   const quadSync = {
     active: false,
     // the parent has taken over the clock
@@ -54622,8 +54636,8 @@ function render({ model, el }) {
   const topbar = document.createElement("div");
   topbar.style.cssText = "flex:0 0 auto;height:" + TOPBAR_HEIGHT + "px;box-sizing:border-box;display:flex;flex-direction:row;align-items:stretch;gap:12px;padding:4px 10px;background:#f5f6f8;border-bottom:1px solid #d0d3d8;font:12px system-ui,sans-serif;color:#333;user-select:none;";
   root.appendChild(topbar);
-  if (quadMode) {
-    topbar.style.display = "none";
+  if (quadMode || fullPage) {
+    if (quadMode) topbar.style.display = "none";
     root.style.background = "#ffffff";
     root.style.position = "fixed";
     root.style.top = "0";
@@ -54702,6 +54716,30 @@ function render({ model, el }) {
   attribution.textContent = "\xA9 OpenStreetMap contributors";
   attribution.style.cssText = "position:absolute;right:4px;bottom:4px;z-index:2;padding:1px 4px;border-radius:2px;background:rgba(255,255,255,0.82);color:#333;font:10px/14px system-ui,sans-serif;text-decoration:none;";
   mapHolder.appendChild(attribution);
+  const nbhdTip = document.createElement("div");
+  nbhdTip.style.cssText = "position:absolute;display:none;z-index:3;pointer-events:none;padding:3px 8px;border-radius:4px;background:rgba(20,24,31,0.9);color:#fff;font:600 12px system-ui,sans-serif;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.3);";
+  mapHolder.appendChild(nbhdTip);
+  const showNbhdTip = (cid, x2, y2) => {
+    if ((store.spatial_mix.get() || 0) > 0.5 || cid == null) {
+      nbhdTip.style.display = "none";
+      return;
+    }
+    const names = (store.cluster_polygons.get() || {}).names || {};
+    const name2 = names[cid] != null ? names[cid] : names[String(cid)];
+    if (!name2) {
+      nbhdTip.style.display = "none";
+      return;
+    }
+    nbhdTip.textContent = name2;
+    nbhdTip.style.display = "block";
+    const w2 = mapHolder.clientWidth || 0;
+    const h2 = mapHolder.clientHeight || 0;
+    nbhdTip.style.left = Math.max(4, Math.min((x2 || 0) + 14, w2 - 130)) + "px";
+    nbhdTip.style.top = Math.max(4, Math.min((y2 || 0) - 10, h2 - 30)) + "px";
+  };
+  const hideNbhdTip = () => {
+    nbhdTip.style.display = "none";
+  };
   const applyAttribution = () => {
     const txt = String(store.basemap_attribution.get() || "");
     const href = String(store.basemap_attribution_url.get() || "");
@@ -54789,6 +54827,20 @@ function render({ model, el }) {
     sizeRow.row.style.opacity = on ? "1" : "0.4";
     sizeRow.input.disabled = !on;
   }, { immediate: true });
+  const dotRow = makeSliderRow("Dots");
+  dotRow.input.min = "0.3";
+  dotRow.input.max = "3";
+  dotRow.input.step = "0.05";
+  dotRow.input.value = String(store.ride_dot_scale.get());
+  dotRow.input.addEventListener("input", () => {
+    store.ride_dot_scale.set(parseFloat(dotRow.input.value));
+    scheduleRender();
+  });
+  colStation.appendChild(dotRow.row);
+  store.show_real_rides.subscribe((on) => {
+    dotRow.row.style.opacity = on ? "1" : "0.4";
+    dotRow.input.disabled = !on;
+  }, { immediate: true });
   const radiusRow = makeSliderRow("Radius");
   radiusRow.input.min = "0";
   radiusRow.input.max = "0";
@@ -54854,6 +54906,7 @@ function render({ model, el }) {
   }, { immediate: true });
   mapHolder.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
+    hideNbhdTip();
     if (store.hovered_cluster.get() != null) {
       store.hovered_cluster.set(null);
       scheduleRender();
@@ -55217,7 +55270,7 @@ function render({ model, el }) {
   const realPlayer = {
     playing: false,
     simT: 0,
-    speed: 1,
+    speed: REAL_RIDE_PLAYBACK_SCALE,
     lastFrameTs: 0,
     spawnCursor: 0,
     pool: [],
@@ -55248,8 +55301,12 @@ function render({ model, el }) {
     const to = p2.stations[p2.d[idx]];
     const f2 = ctx2.filter;
     if (f2) {
-      if (f2.origins && !f2.origins.has(from)) return null;
-      if (f2.dests && !f2.dests.has(to)) return null;
+      if (f2.touch) {
+        if (!f2.touch.has(from) && !f2.touch.has(to)) return null;
+      } else {
+        if (f2.origins && !f2.origins.has(from)) return null;
+        if (f2.dests && !f2.dests.has(to)) return null;
+      }
     }
     if (!from || !to || !ctx2.posLookup[from] || !ctx2.posLookup[to]) return null;
     const path = routeForOd(ctx2.routeGeom, from, to);
@@ -55351,10 +55408,6 @@ function render({ model, el }) {
     }
     pool.length = w2;
     realRidesFrame += 1;
-    if (!pool.length) {
-      __dbg.lastRealLayer = { t: Math.round(now), pool: 0, note: "empty" };
-      return null;
-    }
     const zoom = deck && deck.viewState ? Number(deck.viewState.zoom) : NaN;
     const zoomFade = Number.isFinite(zoom) ? Math.max(
       0,
@@ -55363,24 +55416,26 @@ function render({ model, el }) {
         (zoom - REAL_RIDE_DOT_ZOOM_OUT) / (REAL_RIDE_DOT_ZOOM_IN - REAL_RIDE_DOT_ZOOM_OUT)
       )
     ) : 1;
-    if (zoomFade <= 0.02) {
-      __dbg.lastRealLayer = { t: Math.round(now), pool: pool.length, note: "zoomed out", zoom };
-      return null;
-    }
+    const visible = zoomFade > 0.02 && pool.length > 0;
     __dbg.lastRealLayer = {
       t: Math.round(now),
       pool: pool.length,
       zoomFade: Math.round(zoomFade * 100) / 100,
+      visible,
       firstPos: pool[0] ? pool[0].position.map((v2) => Math.round(v2 * 1e4) / 1e4) : null
     };
     return new scatterplot_layer_default({
       id: "real-rides",
       data: pool,
+      visible,
       pickable: false,
       radiusUnits: "pixels",
-      radiusMinPixels: 1,
-      radiusMaxPixels: 3,
-      getRadius: 1.7,
+      radiusMinPixels: 0.6,
+      radiusMaxPixels: 6,
+      getRadius: () => {
+        const m2 = Number(store.ride_dot_scale.get()) || 1;
+        return REAL_RIDE_DOT_RADIUS_PX * m2;
+      },
       getPosition: (d2) => d2.position,
       getFillColor: (d2) => [d2.color[0], d2.color[1], d2.color[2], Math.round(235 * zoomFade)],
       // No dark casing: each dot is a solid fill in its origin station's
@@ -55389,7 +55444,8 @@ function render({ model, el }) {
       // speck on top of the red street lines.
       updateTriggers: {
         getPosition: realRidesFrame,
-        getFillColor: realRidesFrame
+        getFillColor: realRidesFrame,
+        getRadius: store.ride_dot_scale.get()
       }
     });
   };
@@ -55612,12 +55668,9 @@ function render({ model, el }) {
     const isDerived = (cid) => derivedClusters.has(cid);
     const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = Math.max(0, 1 - spatialMix) * nbhdOpacityMult;
-    const NBHD_LINE_IDLE_ALPHA = 200;
-    const NBHD_LINE_HOVER_ALPHA = 255;
-    const NBHD_LINE_DIM_ALPHA = 80;
-    const NBHD_LINE_IDLE_W = 0.8;
-    const NBHD_LINE_HOVER_W = 3.2;
-    const NBHD_LINE_DIM_W = 0.4;
+    const NBHD_FILL_IDLE_ALPHA = 150;
+    const NBHD_FILL_HOVER_ALPHA = 215;
+    const NBHD_FILL_DIM_ALPHA = 55;
     const polygons = new polygon_layer_default({
       id: `bike-cluster-nbhd-${alphaIdx}`,
       data: polyData,
@@ -55626,23 +55679,23 @@ function render({ model, el }) {
       // and not dialed to (near-)transparent. The opacity threshold is
       // intentionally low so hover still works at the default 0.4.
       pickable: 1 - spatialMix > 0.5 && nbhdOpacityMult > 0.05,
-      stroked: true,
+      // Filled-only neighborhoods: the stroke is off so no outline reads, and
+      // the fill carries the visual. `filled` stays true so the interior is
+      // pickable and NBHD polygon clicks keep working.
+      stroked: false,
       filled: true,
       lineWidthUnits: "pixels",
       getPolygon: (d2) => d2.polygon,
-      // Outline-only neighborhoods: the fill is fully transparent so just the
-      // stroke reads. `filled` stays true (above) so the interior is still
-      // pickable and NBHD polygon clicks keep working.
-      getFillColor: () => [0, 0, 0, 0],
-      getLineColor: (d2) => {
+      getFillColor: (d2) => {
         const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
-        const a2 = !hasDerived ? NBHD_LINE_IDLE_ALPHA : isDerived(d2.cluster_id) ? NBHD_LINE_HOVER_ALPHA : NBHD_LINE_DIM_ALPHA;
+        const a2 = !hasDerived ? NBHD_FILL_IDLE_ALPHA : isDerived(d2.cluster_id) ? NBHD_FILL_HOVER_ALPHA : NBHD_FILL_DIM_ALPHA;
         return [r2, g2, b2, Math.round(a2 * nbhdFade)];
       },
-      getLineWidth: (d2) => {
-        const w2 = !hasDerived ? NBHD_LINE_IDLE_W : isDerived(d2.cluster_id) ? NBHD_LINE_HOVER_W : NBHD_LINE_DIM_W;
-        return w2 * nbhdFade;
+      getLineColor: (d2) => {
+        const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
+        return [r2, g2, b2, 0];
       },
+      getLineWidth: () => 0,
       transitions: {
         getFillColor: 250,
         getLineColor: 250,
@@ -55663,6 +55716,8 @@ function render({ model, el }) {
           store.hovered_cluster.set(cid);
           scheduleRender();
         }
+        if (cid != null) showNbhdTip(cid, info.x, info.y);
+        else hideNbhdTip();
       },
       onClick: (info) => {
         if (!info.object) return;
@@ -55789,6 +55844,8 @@ function render({ model, el }) {
           store.hovered_cluster.set(cid);
           scheduleRender();
         }
+        if (cid != null) showNbhdTip(cid, info.x, info.y);
+        else hideNbhdTip();
       },
       onClick: (info) => {
         if (!info.object) return;
@@ -55844,7 +55901,8 @@ function render({ model, el }) {
     );
     const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
     const routeStreetLayer = routesActive ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
-    const highlightData = routesActive && spatialMix < 0.5 ? computeHighlightRows(
+    const multiStationSel = isMultiStationSelection(selectionKind);
+    const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel ? computeHighlightRows(
       routesPayload,
       routeHighlight,
       store.transition_topk.get()
@@ -55863,7 +55921,7 @@ function render({ model, el }) {
     ];
     cachedNonRidesLayers = nonRides;
     const extraLayers = [];
-    if (realRidesCtx.active) {
+    if (store.show_real_rides.get() && realRidesCtx.active) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
     }
@@ -55880,8 +55938,9 @@ function render({ model, el }) {
   let pendingProps = null;
   const prepareDeckProps = () => {
     const stations = store.stations.get() || [];
-    const w2 = quadMode ? window.innerWidth : Number(store.width.get() || 560);
-    const h2 = quadMode ? window.innerHeight : Number(store.height.get() || 800);
+    const fillsViewport = quadMode || fullPage;
+    const w2 = fillsViewport ? window.innerWidth : Number(store.width.get() || 560);
+    const h2 = fillsViewport ? window.innerHeight : Number(store.height.get() || 800);
     root.style.width = `${w2}px`;
     root.style.height = `${h2}px`;
     const canvasH = quadMode ? h2 : Math.max(
@@ -56081,7 +56140,10 @@ function render({ model, el }) {
     stylePlayerPlayBtn();
   });
   playerSpeedSel.addEventListener("change", () => {
-    realPlayer.speed = Math.max(0.1, parseFloat(playerSpeedSel.value) || 1);
+    realPlayer.speed = Math.max(
+      0.1,
+      REAL_RIDE_PLAYBACK_SCALE * (parseFloat(playerSpeedSel.value) || 1)
+    );
   });
   playerScrub.addEventListener("input", () => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
@@ -56104,15 +56166,19 @@ function render({ model, el }) {
       playerBarVisible = Boolean(valid) && !quadMode;
       realPlayer.playing = false;
       realPlayer.lastFrameTs = 0;
-      realPlayer.simT = 0;
-      realPlayer.spawnCursor = 0;
       clearRealRidePool();
       if (valid) {
+        const startT = initialPlayheadT(p2);
+        realPlayer.simT = startT;
+        realPlayer.spawnCursor = upperBoundSorted(p2.t, startT);
+        realPlayer.pendingSeed = true;
         playerScrub.max = String(Math.max(0, (Number(p2.hours) | 0) - 1));
-        playerScrub.value = "0";
+        playerScrub.value = String(Math.max(0, Math.floor(startT / 3600)));
         playerScrub.disabled = false;
-        playerTimeEl.textContent = fmtPlayerTime(Number(p2.t0) || 0);
+        playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + startT);
       } else {
+        realPlayer.simT = 0;
+        realPlayer.spawnCursor = 0;
         playerScrub.disabled = true;
         playerTimeEl.textContent = "--";
       }
@@ -56295,7 +56361,8 @@ function render({ model, el }) {
     const ai = Number(model.get("alpha_index"));
     store.alpha_index.set(Number.isFinite(ai) ? ai | 0 : 4);
     store.show_neighborhoods.set(Boolean(model.get("show_neighborhoods") ?? true));
-    store.show_stations.set(Boolean(model.get("show_stations") ?? true));
+    store.show_stations.set(Boolean(model.get("show_stations") ?? false));
+    store.full_page.set(Boolean(model.get("full_page") ?? false));
     if (!Boolean(store.parquet_url.get())) {
       const rp = model.get("routes_payload") || {};
       store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
@@ -56349,6 +56416,7 @@ function render({ model, el }) {
     "alpha_index",
     "show_neighborhoods",
     "show_stations",
+    "full_page",
     "routes_payload",
     "show_routes",
     "rides_payload",

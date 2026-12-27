@@ -126,7 +126,11 @@
 
   var masterT = 0;     // playhead, seconds since the month's t0
   var playing = false;
-  var speed = 4;
+  // Playback-rate scale, mirrored from the widget's REAL_RIDE_PLAYBACK_SCALE.
+  // `speed` holds the *effective* simulated rate (label x scale) so the
+  // parent's time label / loop point and the children's playheads all agree.
+  var PLAYBACK_SCALE = 0.5;
+  var speed = 4 * PLAYBACK_SCALE;
   var wallStart = 0;   // Date.now() at the start of the current play segment
   var simStart = 0;    // masterT at wallStart
   var loopT = 0;       // loop point in seconds (min city hours * 3600)
@@ -240,7 +244,7 @@
   });
 
   speedSel.addEventListener('change', function () {
-    speed = Math.max(0.1, parseFloat(speedSel.value) || 1);
+    speed = Math.max(0.1, PLAYBACK_SCALE * (parseFloat(speedSel.value) || 1));
     if (playing) { // re-anchor so the playhead doesn't jump when speed changes
       simStart = currentT();
       wallStart = Date.now();
