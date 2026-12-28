@@ -275,7 +275,7 @@ def _first_meaningful_segment(raw) -> str:
 
 
 def _ref_names_for_clusters(
-    df: "pd.DataFrame", refs: list[dict], max_dist_m: float = 2500.0
+    df: pd.DataFrame, refs: list[dict], max_dist_m: float = 2500.0
 ) -> dict[int, str]:
     """Name clusters from official neighborhood reference points.
 
@@ -321,9 +321,9 @@ def _ref_names_for_clusters(
 
 
 def compute_cluster_names(
-    stations: "pd.DataFrame",
+    stations: pd.DataFrame,
     cluster_map: dict[str, int],
-    neighborhood_refs: "list[dict] | None" = None,
+    neighborhood_refs: list[dict] | None = None,
 ) -> dict[int, str]:
     """Human-readable name per cluster.
 
@@ -403,7 +403,7 @@ def _lab_dist(a, b):
 
 
 def compute_cluster_color_list(
-    stations: "pd.DataFrame",
+    stations: pd.DataFrame,
     cluster_map: dict[str, int],
     palette_rgb,
     *,
@@ -427,7 +427,6 @@ def compute_cluster_color_list(
 
     Falls back to the plain cycling palette when there is nothing clustered.
     """
-    import numpy as np
 
     pal = [[int(v) for v in c] for c in (palette_rgb or [])]
     df = stations[["station_name", "lat", "lng"]].dropna()
@@ -508,7 +507,7 @@ def compute_cluster_color_list(
 
 
 def compute_cluster_alpha_shapes(
-    stations: "pd.DataFrame",
+    stations: pd.DataFrame,
     cluster_map: dict[str, int],
     *,
     levels_miles: tuple[float, ...] | None = None,
@@ -565,8 +564,8 @@ def compute_cluster_alpha_shapes(
     # to (lng, lat). libpysal's alpha shapes return vertices that are exactly
     # the input points, so this lookup maps ring vertices back to geography.
     df = df.assign(
-        x_m=[project(lng, lat)[0] for lng, lat in zip(df["lng"], df["lat"])],
-        y_m=[project(lng, lat)[1] for lng, lat in zip(df["lng"], df["lat"])],
+        x_m=[project(lng, lat)[0] for lng, lat in zip(df["lng"], df["lat"], strict=True)],
+        y_m=[project(lng, lat)[1] for lng, lat in zip(df["lng"], df["lat"], strict=True)],
     )
 
     coord_lookup: dict[tuple[float, float], tuple[float, float]] = {}
@@ -640,11 +639,11 @@ def _col_linkage_from_matrix(mat) -> np.ndarray | None:
 
 
 def compute_nbhd_resolutions(
-    transition_prob: "pd.DataFrame",
-    stations: "pd.DataFrame",
+    transition_prob: pd.DataFrame,
+    stations: pd.DataFrame,
     *,
     resolutions: tuple[int, ...] | None = None,
-    neighborhood_refs: "list[dict] | None" = None,
+    neighborhood_refs: list[dict] | None = None,
     alpha_miles: float = FIXED_NBHD_ALPHA_MILES,
     min_stations: int = 3,
 ) -> list[dict]:

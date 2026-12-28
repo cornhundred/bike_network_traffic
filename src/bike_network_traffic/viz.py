@@ -32,14 +32,14 @@ __all__ = [
     "compute_transition_topk",
     "filter_top_destinations",
     "flat_clusters_from_matrix",
-    "make_station_clustergram",
-    "make_flow_widget",
     "link_flow_to_clustergram",
+    "make_flow_widget",
+    "make_station_clustergram",
 ]
 
 
 def compute_station_outflow(
-    trips: "pd.DataFrame",
+    trips: pd.DataFrame,
     *,
     station_col: str = "start_station_name",
 ) -> dict[str, int]:
@@ -58,7 +58,7 @@ def compute_station_outflow(
 
 
 def compute_transition_topk(
-    transition_prob: "pd.DataFrame",
+    transition_prob: pd.DataFrame,
     k: int = 50,
     *,
     min_weight: float = 1e-4,
@@ -207,11 +207,11 @@ def _station_palette_hex() -> list[str]:
 
 
 def make_station_clustergram(
-    transition_prob: "pd.DataFrame",
+    transition_prob: pd.DataFrame,
     n_clusters: int = 30,
     *,
     palette: list[str] | None = None,
-    stations: "pd.DataFrame | None" = None,
+    stations: pd.DataFrame | None = None,
 ) -> tuple[Any, Any, dict[str, int]]:
     """Two-pass clustering -> (matrix, Clustergram, cluster_map).
 
@@ -285,7 +285,7 @@ def make_station_clustergram(
     for cid in range(1, max_c + 1):
         if color_list is not None and cid - 1 < len(color_list):
             c = color_list[cid - 1]
-            cat_colors[str(cid)] = "#%02x%02x%02x" % (int(c[0]), int(c[1]), int(c[2]))
+            cat_colors[str(cid)] = f"#{int(c[0]):02x}{int(c[1]):02x}{int(c[2]):02x}"
         else:
             cat_colors[str(cid)] = palette[(cid - 1) % len(palette)]
     mat.set_global_cat_colors(cat_colors)
@@ -322,11 +322,11 @@ def make_stacked_clustergram(
 
 
 def make_flow_widget(
-    stations: "pd.DataFrame",
-    transition_prob: "pd.DataFrame",
+    stations: pd.DataFrame,
+    transition_prob: pd.DataFrame,
     cluster_map: dict[str, int] | None = None,
     *,
-    trips: "pd.DataFrame | None" = None,
+    trips: pd.DataFrame | None = None,
     width: int = 560,
     height: int = 700,
     palette: list[str] | None = None,
@@ -337,14 +337,14 @@ def make_flow_widget(
     routes: Any = None,
     rides: Any = None,
     parquet_url: str | None = None,
-    infra_index: "dict | None" = None,
+    infra_index: dict | None = None,
     infra_month: str = "",
     infra_base: str = "",
     basemap_url: str | None = None,
     basemap_tile_size: int | None = None,
     basemap_attribution: str | None = None,
     basemap_attribution_url: str | None = None,
-    neighborhood_refs: "list[dict] | None" = None,
+    neighborhood_refs: list[dict] | None = None,
 ) -> BikeFlowMapWidget:
     """Build a :class:`BikeFlowMapWidget` populated from a stations + matrix pair.
 
