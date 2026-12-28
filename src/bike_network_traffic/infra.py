@@ -24,7 +24,12 @@ kind                    OSM tags
                         with ``bicycle=`` ``designated``/``permissive``/
                         ``yes`` (shared / multi-use / bike-designated
                         walk-only paths — greenways, rail-trails, the West
-                        Side Bike Highway, the Minuteman Branch, ...)
+                        Side Bike Highway, the Minuteman Branch, ...), or
+                        ``construction=cycleway`` (a dedicated cycleway under
+                        construction / conversion — e.g. Cambridge's Alewife
+                        Linear Park, an abandoned B&M rail trail tagged
+                        ``highway=construction`` + ``construction=cycleway``
+                        while the conversion is pending; ``bicycle=no`` vetoes)
 ======================  ==================================================
 
 Output rows are ``{coords: [lng, lat, ...], kind, name}`` — the same
@@ -108,6 +113,14 @@ def classify_bike_infra(tags: dict[str, str]) -> str | None:
         consider("protected")
     bicycle = (tags.get("bicycle") or "").strip().lower()
     if highway in _WALK_HIGHWAYS and bicycle in _BIKE_WAY_VALUES:
+        consider("path")
+
+    # A ``construction=cycleway`` way IS bike infrastructure — a dedicated
+    # cycleway under construction or conversion. Cambridge's Alewife Linear
+    # Park (an abandoned B&M rail trail) is tagged this way for most of its
+    # length while the conversion is pending, and without this rule the whole
+    # corridor silently vanishes from the snapshot. ``bicycle=no`` vetoes.
+    if (tags.get("construction") or "").strip() == "cycleway" and bicycle != "no":
         consider("path")
 
     if (tags.get("cycle_street") or "").strip() == "shared_lane_markings":

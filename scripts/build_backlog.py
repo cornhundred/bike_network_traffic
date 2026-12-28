@@ -41,6 +41,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPORT_SCRIPT = REPO_ROOT / "scripts" / "export_month_parquet.py"
+# The processed dataset lives in the companion data repo; committed pages
+# stream it through GitHub's raw endpoint (CORS `*` + range requests).
+DEFAULT_DATA_BASE = (
+    "https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main"
+)
 
 
 def _published_months(city: str) -> list[tuple[int, int]]:
@@ -110,7 +115,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pages-relative", action="store_true",
                     help=("write demo pages with parquet_url '.' (relative to the page "
                           "itself) — the committed-pages mode for data/<city>/<YYYY-MM>/ "
-                          "dirs served by GitHub Pages; implies --map-only-page"))
+                          "dirs served by GitHub Pages; implies --map-only-page. With "
+                          "--data-base set (the default), committed pages instead stream "
+                          "the dataset from the data repo's raw endpoint."))
+    ap.add_argument("--data-base", default=DEFAULT_DATA_BASE, metavar="URL",
+                    help=("absolute base URL of the processed-dataset repo the committed "
+                          "pages stream from (default: the bike_network_traffic_data raw "
+                          "endpoint; pass '' for legacy page-relative sidecars)"))
     ap.add_argument("--map-only-page", action="store_true",
                     help="with --parquet-url-base, also write demo_map_only.html")
     ap.add_argument("--force-rerun", action="store_true",
@@ -160,9 +171,14 @@ def main(argv: list[str] | None = None) -> int:
             "--compression", args.compression,
         ]
         if args.pages_relative:
-            # Committed-pages mode: parquet_url "." resolves next to the page
-            # itself, so it works on localhost AND GitHub Pages alike.
-            cmd += ["--parquet-url", ".", "--map-only-page"]
+            if args.data_base:
+                # Committed-pages mode: the dataset lives in the data repo —
+                # the exporter derives parquet_url = <data-base>/<city>/<YYYY-MM>/
+                # and the infra base from --data-base.
+                cmd += ["--data-base", args.data_base, "--map-only-page"]
+            else:
+                # Legacy: parquet_url "." resolves next to the page itself.
+                cmd += ["--parquet-url", ".", "--map-only-page"]
         elif args.parquet_url_base:
             base = args.parquet_url_base.rstrip("/")
             cmd += ["--parquet-url", f"{base}/{args.city}/{year}-{month:02d}"]

@@ -41,13 +41,17 @@ import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    import numpy as np
     import pandas as pd
 
 __all__ = [
     "DEFAULT_LEVELS_MILES",
+    "DEFAULT_NBHD_RESOLUTIONS",
+    "FIXED_NBHD_ALPHA_MILES",
     "compute_cluster_alpha_shapes",
     "compute_cluster_color_list",
     "compute_cluster_names",
+    "compute_nbhd_resolutions",
 ]
 
 # Log-spaced from 0.05 mi (~80m, block-scale) to 5 mi (cross-borough).
@@ -66,6 +70,18 @@ DEFAULT_LEVELS_MILES: tuple[float, ...] = (
 )
 
 _MILES_TO_METERS = 1609.344
+
+# Hierarchical-clustering resolutions for the multi-resolution neighborhood
+# layer (the widget's "NBHD size" slider): cluster counts to cut the station
+# dendrogram at, coarse -> fine. 8 stops, ~log-spaced, bracketing the
+# pipeline's usual n_clusters=100 primary cut.
+DEFAULT_NBHD_RESOLUTIONS: tuple[int, ...] = (10, 20, 35, 55, 80, 100, 140, 190)
+
+# The alpha-shape radius stays CONSTANT across resolutions (the widget's old
+# alpha-level slider was removed; index 6 of DEFAULT_LEVELS_MILES — ~1.1 mi —
+# is the default the single-resolution layer has always shipped at). The
+# resolution slider changes *how stations group*, never the hull smoothness.
+FIXED_NBHD_ALPHA_MILES: float = DEFAULT_LEVELS_MILES[6]
 
 # Alpha shapes at/above this radius converge to the convex hull, so an empty
 # alpha shape there is safely replaced by the hull (see
@@ -602,3 +618,113 @@ def compute_cluster_alpha_shapes(
             out_polys.append({"cluster_id": int(cid), "by_level": by_level})
 
     return {"levels_miles": list(levels), "polygons": out_polys}
+
+
+def _col_linkage_from_matrix(mat) -> np.ndarray | None:
+    """The clustered Matrix's column linkage (scipy Z form), or None.
+
+    Mirrors ``viz.flat_clusters_from_matrix``'s extraction (col linkage
+    first, row fallback) but returns the raw Z so several resolutions can be
+    cut from ONE clustering pass.
+    """
+    import numpy as np
+
+    if mat is None or getattr(mat, "data", None) is None:
+        return None
+    linkage_bundle = mat.viz.get("linkage") or {}
+    for axis in ("col", "row"):
+        Z = np.asarray(linkage_bundle.get(axis) or [], dtype=float)
+        if Z.size:
+            return Z
+    return None
+
+
+def compute_nbhd_resolutions(
+    transition_prob: "pd.DataFrame",
+    stations: "pd.DataFrame",
+    *,
+    resolutions: tuple[int, ...] | None = None,
+    neighborhood_refs: "list[dict] | None" = None,
+    alpha_miles: float = FIXED_NBHD_ALPHA_MILES,
+    min_stations: int = 3,
+) -> list[dict]:
+    """Neighborhood polygons at several hierarchical-clustering resolutions.
+
+    Clusters ``transition_prob`` ONCE with celldega (same parameters as
+    ``viz.make_station_clustergram``: cosine distance / average linkage),
+    then cuts the column dendrogram at each cluster count in ``resolutions``
+    (default :data:`DEFAULT_NBHD_RESOLUTIONS`) and computes, per resolution:
+
+    - alpha-shape polygons at the CONSTANT ``alpha_miles`` radius (the alpha
+      resolution never changes with the slider — only the grouping does),
+    - human-readable names (``compute_cluster_names`` cascade: official
+      reference-neighborhood API points first, station-name n-grams second),
+    - each cluster's member station names (``members``), so the widget's
+      polygon-click selection works even though a resolution's cluster ids
+      don't match the station dots' primary ``cluster_id``.
+
+    Returns a list of ``cluster_polygons``-shaped payloads —
+    ``{n_clusters, levels_miles: [alpha_miles], polygons, names}`` — coarse to
+    fine, ready for ``BikeFlowMapWidget.nbhd_resolutions`` (the JS "NBHD
+    size" slider walks them). Empty list when celldega is unavailable or the
+    matrix is empty.
+    """
+    from scipy.cluster.hierarchy import fcluster
+
+    try:
+        import celldega as dega
+    except Exception:
+        return []
+    if transition_prob is None or len(transition_prob) == 0:
+        return []
+
+    counts = [int(n) for n in (resolutions or DEFAULT_NBHD_RESOLUTIONS)]
+    counts = sorted({n for n in counts if n >= 2})
+    if not counts:
+        return []
+
+    # One clustering pass; every resolution is a cut of the same linkage.
+    probe = dega.clust.Matrix(transition_prob)
+    probe.cluster(force=True)
+    Z = _col_linkage_from_matrix(probe)
+    if Z is None or Z.size == 0:
+        return []
+    col_names = transition_prob.columns.astype(str).tolist()
+    if len(Z) + 1 != len(col_names):
+        # Linkage doesn't match the matrix (defensive): no resolutions.
+        return []
+
+    out: list[dict] = []
+    for n_clusters in counts:
+        try:
+            labels = fcluster(Z, t=n_clusters, criterion="maxclust")
+        except Exception:
+            continue
+        cluster_map = {str(name): int(cid) for name, cid in zip(col_names, labels, strict=True)}
+        polygons = compute_cluster_alpha_shapes(
+            stations,
+            cluster_map,
+            levels_miles=(alpha_miles,),
+            min_stations=min_stations,
+        )
+        # Members per cluster (station names) for polygon-click selection.
+        members: dict[int, list[str]] = {}
+        if stations is not None and len(stations):
+            df = stations[["station_name"]].dropna()
+            df = df.assign(
+                cid=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int)
+            )
+            for cid, sub in df[df["cid"] > 0].groupby("cid"):
+                members[int(cid)] = [str(s) for s in sub["station_name"]]
+        for entry in polygons.get("polygons", []):
+            entry["members"] = members.get(int(entry["cluster_id"]), [])
+        names = compute_cluster_names(stations, cluster_map, neighborhood_refs)
+        out.append(
+            {
+                "n_clusters": n_clusters,
+                "levels_miles": [alpha_miles],
+                "polygons": polygons.get("polygons", []),
+                "names": names,
+            }
+        )
+    return out

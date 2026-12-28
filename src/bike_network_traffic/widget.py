@@ -44,6 +44,19 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # layout box. Set by the sidecar exporter for demo_map_only.html; the
     # quad view uses its own ?quad=1 URL flag instead.
     full_page = traitlets.Bool(False).tag(sync=True)
+    # Split-view mode: size the widget's root to its ipywidgets container
+    # (100% x 100%) instead of the px ``width``/``height`` traitlets, so the
+    # map fills whatever viewport-fraction pane the demo page's CSS grid gives
+    # it (the celldega-app linked-panels pattern). Set by the sidecar
+    # exporter for the linked demo_widget.html split view.
+    fill_parent = traitlets.Bool(False).tag(sync=True)
+    # Multi-resolution neighborhood layer (the JS "NBHD size" slider): a list
+    # of ``cluster_polygons``-shaped payloads — one per hierarchical-
+    # clustering resolution — each ``{n_clusters, levels_miles, polygons,
+    # names}`` where every polygon entry may carry ``members`` (the cluster's
+    # station names). When non-empty it REPLACES ``cluster_polygons`` as the
+    # drawn layer. Built by ``nbhd.compute_nbhd_resolutions``.
+    nbhd_resolutions = traitlets.List(default_value=[]).tag(sync=True)
     # Floor for the JS auto-fit landing zoom (fitViewState in the widget JS),
     # computed from the stations' extent. Higher = the map opens closer to
     # street level. Default 10 = city-level view; the Boston sidecar demo

@@ -447,9 +447,7 @@ _BIKE_EXCLUDED_HIGHWAYS = frozenset(
 # unconditionally; the Overpass download path keeps that behavior — the
 # override applies to local-extract builds, and the infra-snapshot export
 # fetches bicycle=designated ways separately regardless.)
-_BICYCLE_ALLOWED_VALUES = frozenset(
-    {"designated", "designated_both_ways", "permissive", "yes"}
-)
+_BICYCLE_ALLOWED_VALUES = frozenset({"designated", "designated_both_ways", "permissive", "yes"})
 # Exclusions no bicycle tag can override (physically impassable / not a
 # finished way).
 _HARD_EXCLUDED_HIGHWAYS = frozenset(
@@ -493,7 +491,7 @@ def _tag_values(data: dict[str, Any], key: str) -> list[str]:
 _OVERPASS_BIKE_WAY_FILTER = (
     '["highway"]["area"!~"yes"]["access"!~"private"]'
     '["highway"!~"abandoned|bus_guideway|construction|corridor|elevator|'
-    'escalator|footway|motor|no|planned|platform|proposed|raceway|razed|'
+    "escalator|footway|motor|no|planned|platform|proposed|raceway|razed|"
     'rest_area|services|steps"]["bicycle"!~"no"]["service"!~"private"]'
 )
 _OVERPASS_BIKE_DESIGNATED_FILTER = (
@@ -760,8 +758,8 @@ def snap_stations(
 
 
 def estimate_routes(
-    trips: pd.DataFrame,
-    stations: pd.DataFrame,
+    trips: pd.DataFrame | None = None,
+    stations: pd.DataFrame | None = None,
     *,
     city: str | None = None,
     graph: nx.MultiDiGraph | None = None,
@@ -769,6 +767,7 @@ def estimate_routes(
     volume_coverage: float = _ROUTE_VOLUME_COVERAGE,
     max_routes: int | None = None,
     progress: bool = False,
+    od_counts: pd.DataFrame | None = None,
     **graph_kwargs: Any,
 ) -> RouteData:
     """Route observed OD pairs over the city street network.
@@ -784,6 +783,8 @@ def estimate_routes(
     trips
         Normalized trip table from :func:`bike_network_traffic.get_bike_data`
         (needs ``start_station_name`` / ``end_station_name`` columns).
+        Optional when ``od_counts`` is given — the year-aggregation path
+        sums monthly sidecar OD volumes instead of reading raw trips.
     stations
         Canonical station table (``station_name``, ``lat``, ``lng``).
     city
@@ -803,6 +804,13 @@ def estimate_routes(
         Hard cap on routed OD pairs.
     progress
         Print progress lines.
+    od_counts
+        Optional pre-aggregated OD demand table — ``origin`` /
+        ``destination`` (or ``start_station_name`` / ``end_station_name``)
+        plus ``trips`` columns. When given, ``trips`` is not read and
+        routing runs over these counts directly (the yearly-aggregation
+        path: sum monthly sidecar OD volumes, route the year in one pass
+        over the same cached graph).
     **graph_kwargs
         Forwarded to :func:`build_city_graph` when ``graph`` is None.
 
@@ -819,13 +827,22 @@ def estimate_routes(
         graph = build_city_graph(city, progress=progress, **graph_kwargs)
 
     # --- OD demand table ----------------------------------------------------
-    valid = trips.dropna(subset=["start_station_name", "end_station_name"])
-    counts = (
-        valid.groupby(["start_station_name", "end_station_name"], observed=True)
-        .size()
-        .rename("trips")
-        .reset_index()
-    )
+    if od_counts is not None:
+        counts = od_counts.rename(
+            columns={"origin": "start_station_name", "destination": "end_station_name"}
+        )
+        counts = counts[["start_station_name", "end_station_name", "trips"]].copy()
+        counts["trips"] = counts["trips"].astype(int)
+    else:
+        if trips is None:
+            raise ValueError("Pass either `trips` or a pre-aggregated `od_counts` table.")
+        valid = trips.dropna(subset=["start_station_name", "end_station_name"])
+        counts = (
+            valid.groupby(["start_station_name", "end_station_name"], observed=True)
+            .size()
+            .rename("trips")
+            .reset_index()
+        )
     counts = counts[counts["start_station_name"] != counts["end_station_name"]]
     counts = counts[counts["trips"] >= min_trips]
     counts = counts.sort_values("trips", ascending=False).reset_index(drop=True)

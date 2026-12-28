@@ -65,6 +65,7 @@ _QUERY_TEMPLATE = """[out:xml][timeout:240];
   way["separated"]({bbox});
   way["highway"="cycleway"]({bbox});
   way["bicycle"~"^(designated|designated_both_ways|permissive|yes)$"]({bbox});
+  way["construction"="cycleway"]({bbox});
 );
 out body geom;
 """
@@ -81,9 +82,17 @@ def _filter_to_osm_xml(osm_file: Path, dest: Path) -> Path:
         "w/separated",
         "w/highway=cycleway",
         # Bike-designated walk-only ways (greenways, rail-trails, the West
-        # Side Bike Highway, ...) — regex covers designated(_both_ways),
-        # permissive and yes (osmium tags-filter supports ~regex).
-        r"w/bicycle~^(designated|designated_both_ways|permissive|yes)$",
+        # Side Bike Highway, ...). NOTE: osmium tags-filter has NO regex
+        # support — `w/key~regex` is treated as a literal key match and
+        # silently matches nothing (the old `w/bicycle~^(...)$` selector
+        # dropped every bike-designated way from local-extract snapshots,
+        # e.g. Cambridge's Alewife Linear Park). Comma-separated exact
+        # values are the supported syntax.
+        "w/bicycle=designated,designated_both_ways,permissive,yes",
+        # Cycleways under construction / conversion (highway=construction +
+        # construction=cycleway) — rail-trails mid-conversion like the
+        # Alewife Linear Park. classify_bike_infra turns these into `path`.
+        "w/construction=cycleway",
     ]
     cmd = ["osmium", "tags-filter", str(osm_file), *selectors, "-o", str(dest)]
     subprocess.run(cmd, check=True)

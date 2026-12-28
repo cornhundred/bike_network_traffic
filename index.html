@@ -122,7 +122,9 @@
     background: var(--bg-card);
   }
   /* Map-only mode: the embedded page fills its own viewport, so give the
-     iframe nearly the whole screen instead of the fixed 880px. */
+     iframe nearly the whole screen instead of the fixed 880px. The linked
+     split view is viewport-filling too (celldega-app-style grid), so both
+     modes use the tall frame. */
   .embed iframe.map-full {
     height: calc(100vh - 140px);
     min-height: 620px;
@@ -259,6 +261,10 @@
         <select id="month-select" aria-label="Choose data month">
           <option value="2026-03" selected>Mar 2026</option>
         </select>
+        <label for="year-select" style="margin-left:14px">Year:</label>
+        <select id="year-select" aria-label="Choose data year (overrides month)">
+          <option value="" selected>— by month —</option>
+        </select>
       </span>
       <span class="openlink">
         <a id="open-widget" href="data/boston/2026-03/demo_map_only.html" target="_blank" rel="noopener">open standalone ↗</a>
@@ -282,8 +288,15 @@
     var sel = document.getElementById('city-select');
     var mode = document.getElementById('mode-select');
     var month = document.getElementById('month-select');
+    var year = document.getElementById('year-select');
     var frame = document.getElementById('city-frame');
     var openWidget = document.getElementById('open-widget');
+    // The processed dataset lives in the companion data repo and is served
+    // through GitHub's raw endpoint (CORS `*` + range requests, verified);
+    // registries are fetched from there first, falling back to the local
+    // data/ tree for dev checkouts.
+    var DATA_BASE =
+      'https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main';
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     function monthLabel(ym) {
@@ -291,13 +304,27 @@
       var name = MONTHS[Number(p[1]) - 1];
       return name ? name + ' ' + p[0] : ym;
     }
+    function fetchJson(urls) {
+      // Try each URL in order; resolve with the first OK response, null if
+      // all fail (catch -> next keeps the chain going on 404/network errors).
+      var i = 0;
+      function next() {
+        if (i >= urls.length) return Promise.resolve(null);
+        var u = urls[i++];
+        return fetch(u, { cache: 'no-store' })
+          .then(function (r) {
+            return r.ok ? r.json() : next();
+          })
+          .catch(next);
+      }
+      return next();
+    }
     // Populate the month dropdown from data/<city>/months.json (written by
     // scripts/write_month_registry.py after each backfill). Falls back to the
     // default 2026-03 option when the registry is missing (e.g. local dev
     // before the first export).
     function loadMonths(city) {
-      return fetch('data/' + city + '/months.json', { cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.json() : null; })
+      return fetchJson([DATA_BASE + '/' + city + '/months.json', 'data/' + city + '/months.json'])
         .then(function (reg) {
           var months = (reg && reg.months && reg.months.length) ? reg.months : ['2026-03'];
           month.textContent = '';
@@ -311,19 +338,57 @@
         })
         .catch(function () { /* keep the default option */ });
     }
+    // Year dropdown from data/<city>/years.json (written by
+    // scripts/export_year_parquet.py). Empty = "by month" (the default).
+    function loadYears(city) {
+      return fetchJson([DATA_BASE + '/' + city + '/years.json', 'data/' + city + '/years.json'])
+        .then(function (reg) {
+          var years = (reg && reg.years) || [];
+          year.textContent = '';
+          var def = document.createElement('option');
+          def.value = '';
+          def.textContent = '\u2014 by month \u2014';
+          year.appendChild(def);
+          years.forEach(function (y) {
+            var opt = document.createElement('option');
+            opt.value = String(y);
+            opt.textContent = String(y);
+            year.appendChild(opt);
+          });
+        })
+        .catch(function () { /* keep the default option */ });
+    }
     function refresh() {
       var city = sel.value;
-      var ym = month.value || '2026-03';
-      var url = 'data/' + city + '/' + ym + '/' +
-        (mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html');
-      frame.classList.toggle('map-full', mode.value === 'map');
+      var page = mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html';
+      var url;
+      if (year.value) {
+        // Year view: the year-aggregated sidecars + clustergrams.
+        url = 'data/' + city + '/years/' + year.value + '/' + page;
+      } else {
+        var ym = month.value || '2026-03';
+        url = 'data/' + city + '/' + ym + '/' + page;
+      }
+      // Both modes fill their viewport (the split view is a 100vh grid).
+      frame.classList.add('map-full');
       frame.src = url;
       openWidget.href = url;
+      // A chosen year overrides the month dropdown (and vice versa).
+      month.disabled = Boolean(year.value);
+      month.style.opacity = year.value ? '0.45' : '';
     }
-    sel.addEventListener('change', function () { loadMonths(sel.value).then(refresh); });
+    sel.addEventListener('change', function () {
+      loadMonths(sel.value).then(function () { return loadYears(sel.value); }).then(refresh);
+    });
     mode.addEventListener('change', refresh);
-    month.addEventListener('change', refresh);
-    loadMonths(sel.value);
+    month.addEventListener('change', function () {
+      if (month.value) { year.value = ''; }
+      refresh();
+    });
+    year.addEventListener('change', refresh);
+    loadMonths(sel.value)
+      .then(function () { return loadYears(sel.value); })
+      .then(refresh);
   })();
 </script>
 
@@ -410,6 +475,10 @@ jupyter lab</pre>
     <a href="https://bluebikes.com/system-data">Bluebikes</a>,
     <a href="https://capitalbikeshare.com/system-data">Capital Bikeshare</a>, and
     <a href="https://divvybikes.com/system-data">Divvy</a>.
+    Processed datasets (parquet sidecars, infra snapshots, year aggregates)
+    live in the companion
+    <a href="https://github.com/cornhundred/bike_network_traffic_data">bike_network_traffic_data</a>
+    repo (streamed via GitHub's raw endpoint).
     &nbsp;·&nbsp;
     <a href="https://github.com/broadinstitute/celldega/tree/bikes/notebooks">Source</a>
     &nbsp;·&nbsp;

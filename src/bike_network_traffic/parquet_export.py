@@ -342,12 +342,13 @@ def build_manifest(
     compression: str,
     route_row_group_size: int,
     files: dict[str, dict[str, Any]],
+    extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Manifest dict tying the sidecar files together (see module docstring)."""
     stations: list[str] = []
     if rides and rides.get("stations"):
         stations = [str(s) for s in rides["stations"]]
-    return {
+    manifest = {
         "schema_version": SCHEMA_VERSION,
         "city": str(city),
         "year": int(year),
@@ -363,6 +364,9 @@ def build_manifest(
         "route_row_group_size": int(route_row_group_size),
         "day_aligned_row_groups": True,
     }
+    if extra:
+        manifest.update(extra)
+    return manifest
 
 
 def export_month(
@@ -377,6 +381,7 @@ def export_month(
     route_row_group_size: int = DEFAULT_ROUTE_ROW_GROUP_SIZE,
     stations: pd.DataFrame | None = None,
     progress: bool = False,
+    manifest_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write ``routes``/``rides``/``edges``/``hotspots`` parquet + ``manifest.json``.
 
@@ -412,7 +417,7 @@ def export_month(
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    _, pq = _require_pyarrow()
+    pa, pq = _require_pyarrow()
 
     routes_tbl = routes_table(rd)
 
@@ -517,6 +522,31 @@ def export_month(
                 f"pairs ({streets_path.stat().st_size / 1e6:.1f} MB)"
             )
 
+    # Station table sidecar (name/lat/lng/id): tiny, but it lets year
+    # aggregation (scripts/export_year_parquet.py) rebuild widgets and
+    # neighborhoods from sidecars alone — no trip-data re-download for
+    # station coordinates.
+    if stations is not None and len(stations):
+        import numpy as np
+
+        st = stations.dropna(subset=["station_name"])
+        st_tbl = pa.table(
+            {
+                "station_id": np.asarray(st.get("station_id", [""] * len(st))).astype(str),
+                "station_name": st["station_name"].astype(str).to_numpy(),
+                "lat": st["lat"].astype(float).to_numpy(),
+                "lng": st["lng"].astype(float).to_numpy(),
+            }
+        )
+        stations_path = out / "stations.parquet"
+        pq.write_table(st_tbl, stations_path, compression=compression)
+        files["stations.parquet"] = {
+            "rows": int(st_tbl.num_rows),
+            "bytes": int(stations_path.stat().st_size),
+        }
+        if progress:
+            print(f"  stations.parquet: {st_tbl.num_rows} stations")
+
     manifest = build_manifest(
         city=city,
         year=year,
@@ -527,6 +557,7 @@ def export_month(
         compression=compression,
         route_row_group_size=int(route_row_group_size),
         files=files,
+        extra=manifest_extra,
     )
     manifest_path = out / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")

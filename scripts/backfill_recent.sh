@@ -7,8 +7,9 @@
 #   CITIES="nyc" FROM=2026-01 scripts/backfill_recent.sh
 #   MIN_FREE_GB=8 scripts/backfill_recent.sh   # abort below this many GB free
 #
-# Per month: export sidecars + demo pages (parquet_url "." — committed-pages
-# mode), recompute the GAPS candidates, refresh data/<city>/months.json, then
+# Per month: export sidecars + demo pages (committed-pages mode — the pages
+# stream the dataset from the data repo's raw endpoint unless DATA_BASE=''),
+# recompute the GAPS candidates, refresh data/<city>/months.json, then
 # delete that month's trip-data cache (zip + extracted) to bound disk usage.
 # Months whose sidecars already exist are skipped. Failures are logged and
 # the loop continues (re-run to retry). Idempotent / resumable.
@@ -18,6 +19,10 @@ PY=.venv/bin/python
 MIN_FREE_GB=${MIN_FREE_GB:-6}
 FROM=${FROM:-2025-01}
 CITIES=${CITIES:-"boston dc chicago nyc"}
+# Committed pages stream the processed dataset from the companion data repo
+# (raw.githubusercontent — CORS `*` + range requests). Set DATA_BASE='' for
+# legacy page-relative sidecars.
+DATA_BASE=${DATA_BASE-"https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main"}
 
 free_gb() { df -g . | awk 'NR==2 {print $4}'; }
 
@@ -43,8 +48,14 @@ for y, m in sorted(list_available_months('${city}'), reverse=True):
     y=${ymdir:0:4}
     m=${ymdir:5:2}
     echo "[build] ${city} ${ymdir} (${free}GB free)"
+    page_args=(--map-only-page)
+    if [ -n "$DATA_BASE" ]; then
+      page_args+=(--data-base "$DATA_BASE")
+    else
+      page_args+=(--parquet-url .)
+    fi
     if $PY scripts/export_month_parquet.py "$city" "$y" "$m" \
-        --out "$dir" --parquet-url . --map-only-page \
+        --out "$dir" "${page_args[@]}" \
       && $PY scripts/export_missing_candidates.py "$city" "$y" "$m"; then
       echo "[ok] ${city} ${ymdir}"
     else

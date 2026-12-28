@@ -62,12 +62,26 @@ const createStore = () => ({
   // See nbhd.compute_cluster_alpha_shapes for the wire format.
   cluster_polygons: Observable({ levels_miles: [], polygons: [] }),
   alpha_index: Observable(6),
+  // Multi-resolution neighborhood layer (the NBHD SIZE slider): a list of
+  // cluster_polygons-shaped payloads, one per hierarchical-clustering
+  // resolution — [{n_clusters, levels_miles, polygons (each entry may carry
+  // `members`: the cluster's station names), names}, ...]. When non-empty it
+  // REPLACES cluster_polygons as the drawn layer; `nbhd_resolution_index`
+  // (client-side) picks the entry. Empty = legacy single-resolution behavior.
+  nbhd_resolutions: Observable([]),
+  nbhd_resolution_index: Observable(0),
   show_neighborhoods: Observable(true),
   show_stations: Observable(true),
   // Map-only full-page mode: the widget fills the whole browser viewport
   // (fixed positioning) instead of sitting inside its ipywidgets layout box.
   // Set by the sidecar exporter for demo_map_only.html.
   full_page: Observable(false),
+  // Split-view mode: size the widget's root to its ipywidgets container
+  // (100% x 100%) instead of the px width/height traitlets, so the map fills
+  // whatever viewport-fraction pane the demo page's CSS grid gives it (the
+  // celldega-app linked-panels pattern). Set by the sidecar exporter for the
+  // linked demo_widget.html split view.
+  fill_parent: Observable(false),
   // Floor for the JS auto-fit landing zoom (fitViewState), synced from the
   // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
   // pages raise it to ~11.5 for a street-level opening view.
@@ -184,8 +198,17 @@ const log = (store, ...args) => {
 // flows — top-30 keeps the geometry readable instead of devolving into
 // spaghetti when a Manhattan hub has hundreds of non-trivial neighbors.
 const MAP_STATION_SLICE_TOP_K = 30;
-/** Station names belonging to `clusterId` (for NBHD polygon → dendro-style selection). */
-function highlightsForNbhdCluster(clusterId, store) {
+/** Station names belonging to `clusterId` (for NBHD polygon → dendro-style selection).
+ *
+ * When the active neighborhood resolution ships explicit `members` (station
+ * names per cluster — the multi-resolution payloads do, since their cluster
+ * ids don't match the station dots' primary `cluster_id`), those win; the
+ * station-scan fallback only applies to the legacy single-resolution layer.
+ */
+function highlightsForNbhdCluster(clusterId, store, members) {
+  if (Array.isArray(members) && members.length) {
+    return members.map((n) => String(n)).filter((n) => n.trim());
+  }
   const stations = store.stations.get() || [];
   const h = [];
   for (const s of stations) {
@@ -195,6 +218,24 @@ function highlightsForNbhdCluster(clusterId, store) {
     }
   }
   return h;
+}
+
+/** The neighborhood payload the NBHD layer draws right now.
+ *
+ * Multi-resolution wins when the page ships any (the NBHD SIZE slider picks
+ * the entry); otherwise the legacy single-resolution `cluster_polygons`.
+ * Returns `{levels_miles, polygons, names, n_clusters?}`.
+ */
+function activeNbhdPayload(store) {
+  const res = store.nbhd_resolutions.get();
+  if (Array.isArray(res) && res.length) {
+    const idx = Math.max(
+      0,
+      Math.min(res.length - 1, Number(store.nbhd_resolution_index.get()) | 0),
+    );
+    return res[idx] || res[0];
+  }
+  return store.cluster_polygons.get() || {};
 }
 
 /**
@@ -1288,12 +1329,13 @@ function render({ model, el }) {
   // Each layer row combines its visibility toggle and its slider: the row
   // title IS the toggle (Celldega text-button style, accent-colored when on)
   // and the range input beside it scales that layer's alpha (Rides: dot
-  // size). Sliders dim+disable while the layer is off. The infra month
-  // dropdown sits under the three rows. The middle column carries the
+  // size). Sliders dim+disable while the layer is off. The NBHD SIZE
+  // resolution slider sits under the NBHD row (hidden unless the page ships
+  // multiple clustering resolutions). The middle column carries the
   // bike-infrastructure controls and the right column the basemap opacity.
   const TOPBAR_ROW_HEIGHT = 20;
   // Slider rows are 20px (a slider needs vertical room for its thumb). The
-  // left column's 3 combined rows + the month dropdown and the middle
+  // left column's rows (NBHD + size / Stations / Routes) and the middle
   // column's 3 rows (Lanes / kind buttons / Rides) set the height; columns
   // distribute their rows via justify-content: space-between.
   const TOGGLE_BUTTON_HEIGHT = 18;
@@ -1490,7 +1532,7 @@ function render({ model, el }) {
       nbhdTip.style.display = 'none';
       return;
     }
-    const names = (store.cluster_polygons.get() || {}).names || {};
+    const names = activeNbhdPayload(store).names || {};
     const name = names[cid] != null ? names[cid] : names[String(cid)];
     if (!name) {
       nbhdTip.style.display = 'none';
@@ -1588,7 +1630,99 @@ function render({ model, el }) {
   };
 
   colToggles.appendChild(
-    makeToggleSliderRow('NBHD', store.show_neighborhoods, 'show_neighborhoods', store.nbhd_opacity_mult),
+    makeToggleSliderRow(
+      'NBHD',
+      store.show_neighborhoods,
+      'show_neighborhoods',
+      store.nbhd_opacity_mult,
+      { sliderTitle: 'NBHD opacity' },
+    ),
+  );
+
+  // NBHD SIZE: picks the hierarchical-clustering resolution the NBHD layer
+  // draws. The page ships pre-computed clusterings at several resolutions
+  // (nbhd.compute_nbhd_resolutions — one celldega Matrix dendrogram cut at
+  // 5-10 cluster counts); the slider walks them coarse -> fine. Hidden unless
+  // the page ships more than one; the label reads the active cluster count
+  // ("NBHD 100"). Celldega clerk naming: the pair reads as the "nbhd size" +
+  // "nbhd opacity" sliders.
+  let nbhdSizeTouched = false;
+  const nbhdSizeRow = document.createElement('div');
+  nbhdSizeRow.style.cssText =
+    'display:none;align-items:center;gap:6px;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
+  const nbhdSizeLab = document.createElement('span');
+  nbhdSizeLab.style.cssText =
+    'flex:0 0 ' + TOGGLE_LABEL_W + 'px;min-width:0;font-weight:bold;text-transform:uppercase;'
+    + 'letter-spacing:0.02em;font-size:10px;line-height:1;color:#444;white-space:nowrap;'
+    + 'overflow:hidden;';
+  nbhdSizeLab.textContent = 'NBHD size';
+  nbhdSizeLab.title = 'Neighborhood cluster resolution (number of clusters)';
+  const nbhdSizeInp = document.createElement('input');
+  nbhdSizeInp.type = 'range';
+  nbhdSizeInp.min = '0';
+  nbhdSizeInp.max = '0';
+  nbhdSizeInp.step = '1';
+  nbhdSizeInp.value = '0';
+  nbhdSizeInp.style.cssText =
+    'flex:0 0 ' + TOGGLE_SLIDER_W + 'px;width:' + TOGGLE_SLIDER_W + 'px;cursor:pointer;margin:0;';
+  nbhdSizeInp.title = 'NBHD size — neighborhood cluster resolution';
+  nbhdSizeInp.addEventListener('input', () => {
+    nbhdSizeTouched = true;
+    store.nbhd_resolution_index.set(parseInt(nbhdSizeInp.value, 10) || 0);
+    syncNbhdSizeLabel();
+    scheduleRender();
+  });
+  nbhdSizeRow.appendChild(nbhdSizeLab);
+  nbhdSizeRow.appendChild(nbhdSizeInp);
+  colToggles.appendChild(nbhdSizeRow);
+
+  const syncNbhdSizeLabel = () => {
+    const res = store.nbhd_resolutions.get() || [];
+    const idx = Math.max(
+      0,
+      Math.min(res.length - 1, Number(store.nbhd_resolution_index.get()) | 0),
+    );
+    const n = res[idx] && res[idx].n_clusters;
+    nbhdSizeLab.textContent = n ? `NBHD ${n}` : 'NBHD size';
+  };
+  const refreshNbhdSize = () => {
+    const res = store.nbhd_resolutions.get() || [];
+    if (res.length > 1) {
+      nbhdSizeRow.style.display = 'flex';
+      nbhdSizeInp.max = String(res.length - 1);
+      if (!nbhdSizeTouched) {
+        // Default: the resolution closest to the primary clustering the
+        // station dots carry (max cluster_id) — keeps the pre-slider look.
+        const stations = store.stations.get() || [];
+        let maxCid = 0;
+        for (const s of stations) maxCid = Math.max(maxCid, Number(s.cluster_id) | 0);
+        let best = 0;
+        if (maxCid > 0) {
+          let bestDist = Infinity;
+          res.forEach((r, i) => {
+            const d = Math.abs(Number(r && r.n_clusters) - maxCid);
+            if (d < bestDist) {
+              bestDist = d;
+              best = i;
+            }
+          });
+        }
+        store.nbhd_resolution_index.set(best);
+      }
+      nbhdSizeInp.value = String(
+        Math.max(0, Math.min(res.length - 1, Number(store.nbhd_resolution_index.get()) | 0)),
+      );
+      syncNbhdSizeLabel();
+    } else {
+      nbhdSizeRow.style.display = 'none';
+    }
+  };
+  store.nbhd_resolutions.subscribe(refreshNbhdSize, { immediate: true });
+  store.stations.subscribe(
+    () => {
+      if (!nbhdSizeTouched) refreshNbhdSize();
+    },
+    { immediate: false },
   );
   colToggles.appendChild(
     makeToggleSliderRow('Stations', store.show_stations, 'show_stations', store.station_opacity_mult),
@@ -1597,68 +1731,10 @@ function render({ model, el }) {
     makeToggleSliderRow('Routes', store.show_routes, 'show_routes', store.routes_opacity_mult),
   );
 
-  // Bike-infrastructure month dropdown: populated from the embedded snapshot
-  // registry (infra_index traitlet). Hidden unless the page ships snapshots;
-  // picking a month streams that snapshot's parquet and swaps the green
-  // track-style bookends (refreshInfra, wired to the model below).
-  const infraSelect = document.createElement('select');
-  infraSelect.title = 'Bike-infrastructure snapshot month';
-  // Celldega-style month-year text picker: borderless CAPITAL text with a
-  // small trailing triangle (matching the clerk-button aesthetic of the
-  // toggle labels), so "DEC 2026" + triangle read as one text control.
-  infraSelect.style.cssText =
-    'width:96px;height:' + TOGGLE_BUTTON_HEIGHT + 'px;' +
-    'padding:2px 16px 2px 0;border:none;border-radius:0;' +
-    'background:transparent url("data:image/svg+xml;charset=utf-8,' +
-    "%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6'%3E" +
-    "%3Cpath d='M0 0l4 6 4-6z' fill='%23666'/%3E%3C/svg%3E\") no-repeat right 2px center;" +
-    'color:#1f77b4;font-family:inherit;font-weight:bold;font-size:10px;' +
-    'letter-spacing:0.02em;text-transform:uppercase;' +
-    'appearance:none;-webkit-appearance:none;' +
-    'cursor:pointer;box-sizing:border-box;display:none;';
-  const refreshInfraSelect = () => {
-    const idx = store.infra_index.get();
-    const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
-    infraSelect.textContent = '';
-    if (!snaps.length) {
-      infraSelect.style.display = 'none';
-      return;
-    }
-    const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
-      'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-    // "2026-12" -> "DEC 2026": a readable month-year combo label.
-    const monthYear = (m) => {
-      const [y, mo] = String(m).split('-');
-      const name = MONTHS[Number(mo) - 1];
-      return name ? `${name} ${y}` : String(m).toUpperCase();
-    };
-    const sorted = [...snaps].sort((a, b) => String(b.month).localeCompare(String(a.month)));
-    for (const s of sorted) {
-      const opt = document.createElement('option');
-      opt.value = String(s.month);
-      opt.textContent = monthYear(s.month);
-      infraSelect.appendChild(opt);
-    }
-    const cur = String(store.infra_month.get() || '');
-    infraSelect.value = sorted.some((s) => String(s.month) === cur)
-      ? cur
-      : String(sorted[0].month);
-    infraSelect.style.display = '';
-  };
-  infraSelect.addEventListener('change', () => {
-    model.set('infra_month', infraSelect.value);
-    model.save_changes();
-    scheduleRender();
-  });
-  store.infra_index.subscribe(refreshInfraSelect, { immediate: true });
-  store.infra_month.subscribe(
-    () => {
-      const cur = String(store.infra_month.get() || '');
-      if (cur && infraSelect.value !== cur) infraSelect.value = cur;
-    },
-    { immediate: false },
-  );
-  colToggles.appendChild(infraSelect);
+  // (The bike-infrastructure month dropdown that used to sit under these
+  // rows was removed: month selection now lives outside the visualization
+  // — the homepage picks the month page — so the widget always draws the
+  // registry's latest snapshot, chosen by the Python-set 'infra_month'.)
 
   // Every slider row uses the same label width and the same fixed
   // input-track width so the bars line up perfectly across columns and
@@ -2720,12 +2796,19 @@ function render({ model, el }) {
     }
 
     // ---- Alpha-shape neighborhood polygons (rendered below stations) ----
-    const cp = store.cluster_polygons.get() || {};
+    // The NBHD SIZE slider picks the active hierarchical-clustering
+    // resolution (multi-resolution payloads); with none shipped this is the
+    // legacy single-resolution `cluster_polygons` sliced by alpha_index.
+    const cp = activeNbhdPayload(store);
+    const resList = store.nbhd_resolutions.get();
+    const hasRes = Array.isArray(resList) && resList.length > 0;
+    const resIdx = hasRes
+      ? Math.max(0, Math.min(resList.length - 1, Number(store.nbhd_resolution_index.get()) | 0))
+      : -1;
     const showNbhd = store.show_neighborhoods.get();
-    const alphaIdx = Math.max(0, Math.min(
-      (cp.levels_miles?.length || 1) - 1,
-      Number(store.alpha_index.get()) | 0,
-    ));
+    const alphaIdx = hasRes
+      ? 0 // resolution payloads carry a single fixed alpha level
+      : Math.max(0, Math.min((cp.levels_miles?.length || 1) - 1, Number(store.alpha_index.get()) | 0));
     // polyData: one entry per (cluster, polygon-part). Rings are geographic
     // only now (the old geo<->UMAP vertex morph went with the spatial_mix
     // slider); the Neighborhood opacity slider scales the fill alpha.
@@ -2775,7 +2858,7 @@ function render({ model, el }) {
     // transitions across mismatched vertex counts and you see a flicker on
     // every slider step.
     const polygons = new PolygonLayer({
-      id: `bike-cluster-nbhd-${alphaIdx}`,
+      id: `bike-cluster-nbhd-${resIdx}-${alphaIdx}`,
       data: polyData,
       visible: showNbhd && polyData.length > 0 && nbhdFade > 0.001,
       // Pick while the layer is meaningfully present: not dialed to
@@ -2845,7 +2928,11 @@ function render({ model, el }) {
           log(store, 'nbhd click -> unpin');
           return;
         }
-        const hl = highlightsForNbhdCluster(cid, store);
+        // Multi-resolution payloads carry each cluster's member station
+        // names (`members`) — their cluster ids don't match the station
+        // dots' primary cluster_id, so the highlight uses those directly.
+        const entry = (cp.polygons || []).find((p) => Number(p.cluster_id) === cid);
+        const hl = highlightsForNbhdCluster(cid, store, entry && entry.members);
         if (!hl.length) {
           store.pinned_cluster.set(null);
           scheduleRender();
@@ -3167,12 +3254,28 @@ function render({ model, el }) {
   const prepareDeckProps = () => {
     const stations = store.stations.get() || [];
     // Quad and map-only full-page modes fill the viewport, so size the canvas
-    // to the window; solo mode uses the synced width/height traitlets.
+    // to the window; split-view mode (fill_parent) fills its ipywidgets pane
+    // (the demo page's CSS grid owns the proportions); solo mode uses the
+    // synced width/height traitlets.
     const fillsViewport = quadMode || fullPage;
-    const w = fillsViewport ? window.innerWidth : Number(store.width.get() || 560);
-    const h = fillsViewport ? window.innerHeight : Number(store.height.get() || 800);
-    root.style.width = `${w}px`;
-    root.style.height = `${h}px`;
+    const fillPane = !fillsViewport && Boolean(store.fill_parent.get());
+    let w;
+    let h;
+    if (fillsViewport) {
+      w = window.innerWidth;
+      h = window.innerHeight;
+    } else if (fillPane) {
+      // The host div is sized by the page's layout (percentage/vh); take
+      // whatever it gives us, clamped so a collapsed box can't render NaN.
+      const host = root.parentElement;
+      w = Math.max(320, Math.round((host && host.clientWidth) || Number(store.width.get()) || 560));
+      h = Math.max(240, Math.round((host && host.clientHeight) || Number(store.height.get()) || 800));
+    } else {
+      w = Number(store.width.get() || 560);
+      h = Number(store.height.get() || 800);
+    }
+    root.style.width = fillPane ? '100%' : `${w}px`;
+    root.style.height = fillPane ? '100%' : `${h}px`;
     // Canvas takes whatever's left after the toolbar (and the playback bar
     // when a rides_payload ships); clamp to a sane minimum so very-short
     // widgets still render *something*. Quad mode hides both bars, so the
@@ -3315,6 +3418,9 @@ function render({ model, el }) {
     store.infra_opacity_mult,
     store.candidates,
     store.cluster_polygons,
+    store.nbhd_resolutions,
+    store.nbhd_resolution_index,
+    store.fill_parent,
     store.alpha_index,
     store.show_neighborhoods,
     store.show_stations,
@@ -3822,6 +3928,9 @@ function render({ model, el }) {
     store.debug.set(Boolean(model.get('debug')));
     const cp = model.get('cluster_polygons') || {};
     store.cluster_polygons.set(cp && typeof cp === 'object' ? cp : {});
+    const nr = model.get('nbhd_resolutions');
+    store.nbhd_resolutions.set(Array.isArray(nr) ? nr : []);
+    store.fill_parent.set(Boolean(model.get('fill_parent') ?? false));
     const ai = Number(model.get('alpha_index'));
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
     store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
@@ -3836,6 +3945,20 @@ function render({ model, el }) {
     const ii = model.get('infra_index');
     store.infra_index.set(ii && typeof ii === 'object' ? ii : null);
     store.infra_month.set(String(model.get('infra_month') || ''));
+    // If the page ships no explicit month but does ship a snapshot registry,
+    // fall back to the registry's newest snapshot (the month dropdown was
+    // removed — month selection lives on the homepage now).
+    if (!store.infra_month.get()) {
+      const idx = store.infra_index.get();
+      const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
+      if (snaps.length) {
+        const newest = [...snaps]
+          .map((s) => String(s.month))
+          .sort()
+          .pop();
+        store.infra_month.set(newest || '');
+      }
+    }
     store.infra_base.set(String(model.get('infra_base') || ''));
     // In sidecar mode the streamed parquet owns routes_payload /
     // rides_payload: the Python traitlets stay empty, and copying them
@@ -3895,6 +4018,8 @@ function render({ model, el }) {
     'palette_rgb',
     'matrix_axis_slice',
     'cluster_polygons',
+    'nbhd_resolutions',
+    'fill_parent',
     'alpha_index',
     'show_neighborhoods',
     'show_stations',

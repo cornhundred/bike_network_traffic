@@ -48,9 +48,23 @@ yarn-error.log*
 # get_bike_data() defaults to ~/.cache/bike_network_traffic, but if anyone
 # overrides BIKE_NETWORK_TRAFFIC_CACHE to a path inside the repo, ignore it.
 .cache/
+cache/
 data/raw/
 data/cache/
 *.zip
+
+# --- Processed dataset (lives in github.com/cornhundred/bike_network_traffic_data) ---
+# The parquet sidecars, manifests, infra snapshots and registries are synced
+# to the companion data repo by scripts/sync_data_repo.py and streamed to the
+# pages through GitHub's raw endpoint. This repo keeps the code + the
+# generated demo pages (data/<city>/<YYYY-MM>/demo_*.html); local copies of
+# the dataset files stay for dev (ignored, not deleted).
+data/**/*.parquet
+data/**/manifest.json
+data/**/index.json
+data/*/months.json
+data/*/years.json
+data/neighborhood_refs/
 
 # --- Giant generated widget HTMLs (local only) ---
 # build_widget_htmls.ipynb regenerates these self-contained pages; the

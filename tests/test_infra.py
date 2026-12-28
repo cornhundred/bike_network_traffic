@@ -47,9 +47,7 @@ def test_dedicated_cycleway_highway_is_protected():
     Path class) — dark-green protected, not a light-green shared path."""
     assert classify_bike_infra({"highway": "cycleway"}) == "protected"
     assert (
-        classify_bike_infra(
-            {"highway": "cycleway", "bicycle": "designated", "segregated": "no"}
-        )
+        classify_bike_infra({"highway": "cycleway", "bicycle": "designated", "segregated": "no"})
         == "protected"
     )
 
@@ -62,8 +60,7 @@ def test_footway_bicycle_designated_is_path():
     """Bike-designated walk-only ways (West Side Bike Highway class) count."""
     assert classify_bike_infra({"highway": "footway", "bicycle": "designated"}) == "path"
     assert (
-        classify_bike_infra({"highway": "pedestrian", "bicycle": "designated_both_ways"})
-        == "path"
+        classify_bike_infra({"highway": "pedestrian", "bicycle": "designated_both_ways"}) == "path"
     )
     assert classify_bike_infra({"highway": "footway", "bicycle": "permissive"}) == "path"
 
@@ -71,6 +68,63 @@ def test_footway_bicycle_designated_is_path():
 def test_footway_without_bicycle_tag_is_not_infra():
     assert classify_bike_infra({"highway": "footway"}) is None
     assert classify_bike_infra({"highway": "pedestrian", "bicycle": "no"}) is None
+
+
+def test_construction_cycleway_is_path():
+    """``construction=cycleway`` ways are bike infrastructure under conversion.
+
+    Cambridge's Alewife Linear Park (abandoned B&M rail trail) is tagged
+    ``highway=construction`` + ``construction=cycleway`` for most of its
+    length; without this rule the whole corridor vanished from snapshots.
+    """
+    assert (
+        classify_bike_infra(
+            {
+                "highway": "construction",
+                "construction": "cycleway",
+                "bicycle": "designated",
+                "foot": "designated",
+            }
+        )
+        == "path"
+    )
+    # No bicycle tag at all still counts (the construction tag says it IS a
+    # cycleway) — but an explicit bicycle=no vetoes.
+    assert classify_bike_infra({"highway": "construction", "construction": "cycleway"}) == "path"
+    assert (
+        classify_bike_infra(
+            {"highway": "construction", "construction": "cycleway", "bicycle": "no"}
+        )
+        is None
+    )
+    # Unrelated construction (buildings, roads) is not bike infrastructure.
+    assert classify_bike_infra({"highway": "construction", "construction": "residential"}) is None
+
+
+def test_osmium_selector_uses_no_regex():
+    """osmium tags-filter has no regex — `w/key~...` silently matches nothing.
+
+    The local-extract selector list must stick to exact/comma syntax; the old
+    `w/bicycle~^(...)$` regex selector dropped every bike-designated way
+    (Alewife Linear Park class) from local-file snapshots.
+    """
+    import importlib.util
+    import inspect
+    from pathlib import Path
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "export_bike_infra.py"
+    spec = importlib.util.spec_from_file_location("_ebi", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    src = inspect.getsource(mod._filter_to_osm_xml)
+    # Strip comments, then assert no regex-style selector survives.
+    code = "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
+    assert "~" not in code
+    assert "w/bicycle=designated,designated_both_ways,permissive,yes" in code
+    assert "w/construction=cycleway" in code
+    # The Overpass template does use regex (Overpass supports it) — make sure
+    # the construction=cycleway clause is there too.
+    assert 'way["construction"="cycleway"]' in mod._QUERY_TEMPLATE
 
 
 def test_plain_street_is_not_infra():

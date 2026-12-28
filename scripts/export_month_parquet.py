@@ -106,7 +106,13 @@ def _demo_matrix(stations: pd.DataFrame, trips: pd.DataFrame) -> Any:
 
 
 def _write_demo_page(
-    out: Path, sidecar_base: str, synthetic: bool = False, map_only: bool = False
+    out: Path,
+    sidecar_base: str,
+    synthetic: bool = False,
+    map_only: bool = False,
+    stations: pd.DataFrame | None = None,
+    tp: pd.DataFrame | None = None,
+    data_base: str = "",
 ) -> Path:
     """Write a demo page into ``out`` streaming the sidecar dir.
 
@@ -120,6 +126,14 @@ def _write_demo_page(
     for the homepage's "just the map" view. For real (non-synthetic) cities
     the station table + transition matrix come from cached trip data
     (``get_bike_data``); only routes/rides/edges/hotspots are streamed.
+
+    ``stations``/``tp`` override the trip-data fetch with precomputed tables
+    (the year-aggregation path: the year's matrix comes from the aggregated
+    sidecars, not a month of trips). ``data_base`` is the absolute base URL
+    of the processed-dataset repo (e.g. the raw.githubusercontent URL of
+    ``bike_network_traffic_data``); when set, the page's ``parquet_url`` and
+    infra snapshot base point there instead of at page-relative paths (the
+    pages live in the app repo, the dataset in the data repo).
     """
     from bike_network_traffic import get_bike_data, make_station_clustergram
     from bike_network_traffic.embed import save_minimal_html
@@ -135,13 +149,16 @@ def _write_demo_page(
         neighborhood_refs = None
     else:
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-        ds = get_bike_data(
-            manifest["city"],
-            year=manifest["year"],
-            month=manifest["month"],
-            return_trips=True,
-        )
-        trips, stations, tp = ds.trips, ds.stations, ds.transition_prob
+        if tp is None or stations is None:
+            ds = get_bike_data(
+                manifest["city"],
+                year=manifest["year"],
+                month=manifest["month"],
+                return_trips=True,
+            )
+            trips, stations, tp = ds.trips, ds.stations, ds.transition_prob
+        else:
+            trips = None
         # Official/curated neighborhood reference points (name/lat/lng) for
         # real neighborhood labels — see scripts/fetch_neighborhood_refs.py.
         # Optional: pages build fine without them (station-name fallback).
@@ -181,8 +198,10 @@ def _write_demo_page(
         flow.fit_center_lng = -71.078
 
     # Bike-infrastructure snapshot registry: embed data/<city>/infra/index.json
-    # so the widget's topbar offers the month dropdown; snapshot parquets
-    # stream from ../infra/ relative to this page's directory.
+    # so the widget draws the latest snapshot's track-style bookends (the
+    # month dropdown was removed — the homepage picks the month page). The
+    # snapshot parquets stream from the data base (absolute, when the dataset
+    # lives in the data repo) or from a page-relative path otherwise.
     if not synthetic:
         city_key = str(manifest.get("city", "")).lower()
         infra_index_path = (
@@ -191,7 +210,16 @@ def _write_demo_page(
         if infra_index_path.exists():
             flow.infra_index = json.loads(infra_index_path.read_text(encoding="utf-8"))
             flow.infra_month = str(flow.infra_index.get("latest") or "")
-            flow.infra_base = "../infra/"
+            if data_base:
+                flow.infra_base = data_base.rstrip("/") + f"/{city_key}/infra/"
+            else:
+                # Relative to this page's directory: month dirs sit one level
+                # under data/<city>/, year dirs (data/<city>/years/<YYYY>/)
+                # two levels under — relpath handles both.
+                import os
+
+                rel = Path(os.path.relpath(infra_index_path.parent, out)).as_posix()
+                flow.infra_base = rel + "/"
 
     from ipywidgets import HBox, Layout
 
@@ -216,21 +244,33 @@ def _write_demo_page(
         cgm = make_stacked_clustergram(od_mat, streets_mat)
         link_flow_to_clustergram(flow, cgm)
 
-        # Stable CSS hook so the injected <style> below can force the
-        # clustergram's background white (celldega draws its plot background
-        # as a semi-transparent white deck.gl layer, so it composites over
-        # whatever sits behind the canvas — an opaque white container makes it
-        # read pure white). _dom_classes lands on the widget's outer div.
+        # Split view, celldega-app style: the page is a full-viewport CSS grid
+        # (``.split-view``) with the map pane at ~45% and the clustergram pane
+        # at ~55% (min widths keep both readable; see the injected page CSS).
+        # The map widget fills its pane (``fill_parent`` — the JS sizes the
+        # deck canvas to the pane instead of fixed px); the clustergram pane
+        # scrolls when its canvas is wider than the pane. _dom_classes land on
+        # the widget views' root divs, which the grid CSS targets. Also keeps
+        # the clustergram's background white (celldega draws its plot
+        # background as a semi-transparent white deck.gl layer, so it
+        # composites over whatever sits behind the canvas — an opaque white
+        # container makes it read pure white).
         if cgm is not None:
-            cgm._dom_classes = ("clustergram-pane",)
-
-        flow.layout = Layout(width="560px", height="700px")
-        cgm.layout = Layout(width="720px", height="700px")
-        # Embed as one HBox view (map left, clustergram right). Passing both
-        # widgets as separate top-level views makes ipywidgets stack them in
-        # block-level divs (map above clustergram); the linked hover/click
-        # interactions only line up when the two panes sit side by side.
-        box = HBox([flow, cgm], layout=Layout(flex_flow="row nowrap"))
+            cgm._dom_classes = ("clustergram-pane", "cgm-pane")
+        flow._dom_classes = ("map-pane",)
+        flow.fill_parent = True
+        flow.layout = Layout(width="100%", height="100%")
+        cgm.layout = Layout(width="100%", height="100%")
+        # Embed as one HBox view (map left, clustergram right); the injected
+        # CSS turns it into the viewport-filling grid. Passing both widgets as
+        # separate top-level views makes ipywidgets stack them in block-level
+        # divs (map above clustergram); the linked hover/click interactions
+        # only line up when the two panes sit side by side.
+        box = HBox(
+            [flow, cgm],
+            layout=Layout(width="100vw", height="100vh", flex_flow="row nowrap"),
+        )
+        box._dom_classes = ("split-view",)
         demo = out / "demo_widget.html"
         # drop_defaults=False is load-bearing: anywidget stores the widget JS in
         # the synced `_esm` trait with the JS text as the trait's *default* value,
@@ -250,10 +290,25 @@ def _write_demo_page(
     # a future container reintroduces a tint.
     page_css = (
         "<style>\n"
-        "  html, body { background: #ffffff !important; }\n"
+        "  html, body { background: #ffffff !important; margin: 0 !important; }\n"
         "  .clustergram-pane,\n"
         "  .clustergram-pane > div,\n"
         "  .clustergram-pane canvas { background: #ffffff !important; }\n"
+        # Split view (celldega-app .linked-panels pattern): the embedded HBox
+        # becomes a full-viewport grid — map pane ~45%, clustergram pane ~55%,
+        # min widths so neither pane collapses below readable on narrow
+        # windows (the clustergram pane then scrolls the page instead).
+        "  .split-view {\n"
+        "    display: grid !important;\n"
+        "    grid-template-columns: minmax(420px, 45fr) minmax(560px, 55fr);\n"
+        "    width: 100vw !important;\n"
+        "    height: 100vh !important;\n"
+        "    gap: 0 !important;\n"
+        "    align-items: stretch;\n"
+        "  }\n"
+        "  .split-view > * { min-width: 0; min-height: 0; height: 100% !important; }\n"
+        "  .map-pane { overflow: hidden; }\n"
+        "  .cgm-pane { overflow: auto; border-left: 1px solid #e3e6ea; }\n"
         "</style>\n"
     )
     body = body.replace("</head>", f"{page_css}</head>", 1)
@@ -350,7 +405,23 @@ def main(argv: list[str] | None = None) -> int:
             "map, no clustergram) for the homepage's map-only view"
         ),
     )
+    ap.add_argument(
+        "--data-base",
+        default="",
+        help=(
+            "absolute base URL of the processed-dataset repo (e.g. "
+            "https://raw.githubusercontent.com/cornhundred/"
+            "bike_network_traffic_data/main). The page's bike-infrastructure "
+            "snapshot base resolves against it. When set and --parquet-url "
+            "is not, parquet_url defaults to <data-base>/<city>/<YYYY-MM>/"
+        ),
+    )
     args = ap.parse_args(argv)
+
+    if args.data_base and not args.parquet_url and not args.synthetic:
+        args.parquet_url = (
+            f"{args.data_base.rstrip('/')}/{args.city}/{args.year:04d}-{args.month:02d}"
+        )
 
     t0 = time.time()
 
@@ -363,12 +434,18 @@ def main(argv: list[str] | None = None) -> int:
             f"{manifest['n_routes']:,} routes, {manifest['n_rides']:,} rides"
         )
         if args.parquet_url:
-            demo = _write_demo_page(args.out, args.parquet_url, synthetic=args.synthetic)
+            demo = _write_demo_page(
+                args.out, args.parquet_url, synthetic=args.synthetic, data_base=args.data_base
+            )
             print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
             print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
             if args.map_only_page:
                 demo_mo = _write_demo_page(
-                    args.out, args.parquet_url, synthetic=args.synthetic, map_only=True
+                    args.out,
+                    args.parquet_url,
+                    synthetic=args.synthetic,
+                    map_only=True,
+                    data_base=args.data_base,
                 )
                 print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
         return 0
@@ -424,12 +501,18 @@ def main(argv: list[str] | None = None) -> int:
     print(f"done: {total:.1f} MB in {args.out} ({time.time() - t0:.0f}s)")
 
     if args.parquet_url:
-        demo = _write_demo_page(args.out, args.parquet_url, synthetic=args.synthetic)
+        demo = _write_demo_page(
+            args.out, args.parquet_url, synthetic=args.synthetic, data_base=args.data_base
+        )
         print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
         print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
         if args.map_only_page:
             demo_mo = _write_demo_page(
-                args.out, args.parquet_url, synthetic=args.synthetic, map_only=True
+                args.out,
+                args.parquet_url,
+                synthetic=args.synthetic,
+                map_only=True,
+                data_base=args.data_base,
             )
             print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
     return 0
