@@ -53777,6 +53777,7 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     edges: null,
     hotspots: null,
     rides: null,
+    candidates: null,
     totalRoutes: 0,
     loadedRoutes: 0
   };
@@ -53864,6 +53865,22 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     state.hotspots = { route_hotspots: spots };
     emit();
   };
+  const loadCandidates = async () => {
+    const cf = state.manifest.files["candidates.parquet"];
+    if (!cf || !(Number(cf.bytes) > 0)) return;
+    const { out } = await readParquetRows(`${base}/candidates.parquet`, Number(cf.bytes));
+    if (cancelled) return;
+    const { flat, offsets } = listParts(out.coords);
+    const paths = reshapeCoords(flat, offsets, out.trips.length);
+    const cands = [];
+    for (let i2 = 0; i2 < out.trips.length; i2 += 1) {
+      const path = paths[i2];
+      if (!Array.isArray(path) || path.length < 2) continue;
+      cands.push({ path, trips: Number(out.trips[i2]) || 0 });
+    }
+    state.candidates = cands;
+    emit();
+  };
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -53877,6 +53894,7 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
+      if (files["candidates.parquet"]) tasks.push(loadCandidates());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r2) => r2.status === "rejected");
       if (failed) throw failed.reason;
@@ -53988,7 +54006,6 @@ var createStore = () => ({
   deck_ready: Observable(false),
   palette_rgb: Observable([]),
   matrix_axis_slice: Observable({}),
-  spatial_mix: Observable(0),
   hovered_cluster: Observable(null),
   // Pre-computed alpha-shape neighborhoods keyed by cluster_id, sliced by alpha_index.
   // See nbhd.compute_cluster_alpha_shapes for the wire format.
@@ -54004,6 +54021,12 @@ var createStore = () => ({
   // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
   // pages raise it to ~11.5 for a street-level opening view.
   fit_zoom_min: Observable(10),
+  // Optional absolute center override for the auto-fit landing view
+  // (fitViewState). 0 = use the station-bounds midpoint. Boston's demo pages
+  // set (42.350, -71.078) so Roxbury / the South End are in frame despite
+  // the northern suburbs dragging the bounds midpoint to ~42.395.
+  fit_center_lat: Observable(0),
+  fit_center_lng: Observable(0),
   // Bike-infrastructure snapshot registry (data/<city>/infra/index.json,
   // embedded at page build): {city, latest, snapshots: [{month, file, rows,
   // bytes, source}, ...]}. The topbar "Infra" dropdown lists the months; the
@@ -54012,6 +54035,19 @@ var createStore = () => ({
   infra_index: Observable(null),
   infra_month: Observable(""),
   infra_base: Observable(""),
+  // Bike-infrastructure display knobs (client-side only, like the other
+  // cosmetic multipliers): the Lanes slider scales every kind's alpha
+  // (protected is already at full 255 by default), and the three CAPITAL
+  // kind-toggle buttons gate the layer groups. `missing` toggles the
+  // computed high-traffic-without-infrastructure candidate layer streamed
+  // from the month sidecar's candidates.parquet.
+  infra_opacity_mult: Observable(1),
+  infra_show_protected: Observable(true),
+  infra_show_painted: Observable(true),
+  infra_show_missing: Observable(true),
+  // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
+  // with no protected/painted bike facility (scripts/export_missing_candidates.py).
+  candidates: Observable([]),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -54019,10 +54055,11 @@ var createStore = () => ({
   // synced to Python traitlets — they tweak the visual treatment without
   // changing the semantic state of the map.
   station_size_mult: Observable(1),
-  // Ride-dot radius multiplier (topbar "Dots" slider). Purely client-side,
-  // like the other cosmetic knobs — it scales REAL_RIDE_DOT_RADIUS_PX without
-  // touching the payload or any synced traitlet.
-  ride_dot_scale: Observable(1),
+  // Ride-dot radius multiplier (topbar "Rides" slider, opens at 2x — the
+  // default landing size). Purely client-side, like the other cosmetic
+  // knobs — it scales REAL_RIDE_DOT_RADIUS_PX without touching the payload
+  // or any synced traitlet.
+  ride_dot_scale: Observable(2),
   // Keep the geographic context present but subdued by default, so the
   // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
@@ -54489,19 +54526,24 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
   });
 }
 var INFRA_STYLES = {
-  protected: { rgb: [64, 66, 72], alpha: 165, width: 1.9 },
-  lane: { rgb: [100, 103, 110], alpha: 125, width: 1.5 },
-  contraflow: { rgb: [100, 103, 110], alpha: 100, width: 1.3 },
+  protected: { rgb: [34, 150, 63], alpha: 255, width: 2.1 },
+  lane: { rgb: [96, 160, 84], alpha: 185, width: 1.5 },
+  contraflow: { rgb: [96, 160, 84], alpha: 150, width: 1.3 },
   path: { rgb: [122, 125, 131], alpha: 110, width: 1.4 },
-  shared: { rgb: [140, 143, 149], alpha: 80, width: 1.1 }
+  shared: { rgb: [140, 143, 149], alpha: 85, width: 1.1 }
 };
-function makeInfraLayer(payload, geoAlpha) {
+var infraGroupOf = (kind) => kind === "protected" ? "protected" : "painted";
+function makeInfraLayer(payload, opacityMult, show) {
   const tracks = payload && payload.route_infra;
   if (!Array.isArray(tracks) || !tracks.length) return null;
-  const fade = Math.max(0, Math.min(1, geoAlpha));
-  if (fade <= 0) return null;
+  const mult = Math.max(0, Number(opacityMult) || 0);
+  if (mult <= 0) return null;
+  const showProtected = !show || show.protected !== false;
+  const showPainted = !show || show.painted !== false;
   const data = [];
   for (const t2 of tracks) {
+    const group = infraGroupOf(t2.kind);
+    if (group === "protected" ? !showProtected : !showPainted) continue;
     if (Array.isArray(t2.left) && t2.left.length >= 2) data.push({ path: t2.left, kind: t2.kind });
     if (Array.isArray(t2.right) && t2.right.length >= 2) data.push({ path: t2.right, kind: t2.kind });
   }
@@ -54512,13 +54554,29 @@ function makeInfraLayer(payload, geoAlpha) {
     pickable: false,
     widthUnits: "pixels",
     widthMinPixels: 1,
-    widthMaxPixels: 4,
+    widthMaxPixels: 5,
     getPath: (d2) => d2.path,
     getWidth: (d2) => (INFRA_STYLES[d2.kind] || INFRA_STYLES.path).width,
     getColor: (d2) => {
       const s2 = INFRA_STYLES[d2.kind] || INFRA_STYLES.path;
-      return [s2.rgb[0], s2.rgb[1], s2.rgb[2], Math.round(s2.alpha * fade)];
+      return [s2.rgb[0], s2.rgb[1], s2.rgb[2], Math.min(255, Math.round(s2.alpha * mult))];
     }
+  });
+}
+function makeCandidateLayer(cands) {
+  if (!Array.isArray(cands) || !cands.length) return null;
+  let maxTrips = 1;
+  for (const c2 of cands) maxTrips = Math.max(maxTrips, Number(c2.trips) || 1);
+  return new path_layer_default({
+    id: "bike-candidates",
+    data: cands,
+    pickable: false,
+    widthUnits: "pixels",
+    widthMinPixels: 1.5,
+    widthMaxPixels: 6,
+    getPath: (d2) => d2.path,
+    getWidth: (d2) => 2 + 2.5 * Math.sqrt((Number(d2.trips) || 1) / maxTrips),
+    getColor: () => [255, 122, 0, 235]
   });
 }
 function buildRouteHighlight(kind, focus, highlights) {
@@ -54704,7 +54762,7 @@ function makeRouteHighlightLayers(data, geoAlpha) {
     })
   ];
 }
-function fitViewState(stations, zoomMin = 10) {
+function fitViewState(stations, zoomMin = 10, centerLat = 0, centerLng = 0) {
   if (!stations.length) return { longitude: -73.98, latitude: 40.75, zoom: 10.5, pitch: 0, bearing: 0 };
   let minLat = Infinity;
   let maxLat = -Infinity;
@@ -54719,8 +54777,10 @@ function fitViewState(stations, zoomMin = 10) {
     minLng = Math.min(minLng, lng);
     maxLng = Math.max(maxLng, lng);
   }
-  const latitude = (minLat + maxLat) / 2;
-  const longitude = (minLng + maxLng) / 2;
+  const cl = Number(centerLat);
+  const cg = Number(centerLng);
+  const latitude = Number.isFinite(cl) && cl !== 0 ? cl : (minLat + maxLat) / 2;
+  const longitude = Number.isFinite(cg) && cg !== 0 ? cg : (minLng + maxLng) / 2;
   const span = Math.max(maxLat - minLat, maxLng - minLng, 0.02);
   const floor4 = Math.max(10, Number(zoomMin) || 10);
   const zoom = Math.min(14, Math.max(floor4, 13 - Math.log2(span * 80)));
@@ -54844,7 +54904,7 @@ function render({ model, el }) {
   nbhdTip.style.cssText = "position:absolute;display:none;z-index:3;pointer-events:none;padding:3px 8px;border-radius:4px;background:rgba(20,24,31,0.9);color:#fff;font:600 12px system-ui,sans-serif;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.3);";
   mapHolder.appendChild(nbhdTip);
   const showNbhdTip = (cid, x2, y2) => {
-    if ((store.spatial_mix.get() || 0) > 0.5 || cid == null) {
+    if (cid == null) {
       nbhdTip.style.display = "none";
       return;
     }
@@ -54907,7 +54967,7 @@ function render({ model, el }) {
   colToggles.appendChild(makeToggle("Routes", store.show_routes, "show_routes"));
   const infraSelect = document.createElement("select");
   infraSelect.title = "Bike-infrastructure snapshot month";
-  infraSelect.style.cssText = "width:" + TOGGLE_WIDTH + "px;height:" + TOGGLE_BUTTON_HEIGHT + "px;padding:0 2px;border:1px solid #ccc;border-radius:3px;background:#fff;color:#444;font:11px system-ui,sans-serif;cursor:pointer;box-sizing:border-box;display:none;";
+  infraSelect.style.cssText = "width:88px;height:" + TOGGLE_BUTTON_HEIGHT + `px;padding:0 16px 0 6px;border:1px solid #ccc;border-radius:3px;background:#fff url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6'%3E%3Cpath d='M0 0l4 6 4-6z' fill='%23666'/%3E%3C/svg%3E") no-repeat right 5px center;color:#444;font:600 10px system-ui,sans-serif;letter-spacing:0.4px;text-transform:uppercase;appearance:none;-webkit-appearance:none;cursor:pointer;box-sizing:border-box;display:none;`;
   const refreshInfraSelect = () => {
     const idx = store.infra_index.get();
     const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
@@ -54920,7 +54980,7 @@ function render({ model, el }) {
     for (const s2 of sorted) {
       const opt = document.createElement("option");
       opt.value = String(s2.month);
-      opt.textContent = String(s2.month);
+      opt.textContent = String(s2.month).toUpperCase();
       infraSelect.appendChild(opt);
     }
     const cur = String(store.infra_month.get() || "");
@@ -54956,38 +55016,43 @@ function render({ model, el }) {
     row.appendChild(inp);
     return { row, input: inp, valEl: null };
   };
-  const spatial = makeSliderRow("Spatial \u2194 UMAP");
-  spatial.input.min = "0";
-  spatial.input.max = "1";
-  spatial.input.step = "0.01";
-  spatial.input.value = "0";
-  const slider = spatial.input;
-  spatial.input.addEventListener("input", () => {
-    const t2 = parseFloat(spatial.input.value);
-    store.spatial_mix.set(t2);
-    model.set("spatial_mix", t2);
-    model.save_changes();
-  });
-  colStation.appendChild(spatial.row);
-  store.stations.subscribe((stations) => {
-    const hasUmap = stations.some((s2) => s2.umap_lng != null && s2.umap_lat != null);
-    spatial.row.style.visibility = hasUmap ? "visible" : "hidden";
-  }, { immediate: true });
-  const sizeRow = makeSliderRow("Size");
-  sizeRow.input.min = "0.4";
-  sizeRow.input.max = "2.5";
-  sizeRow.input.step = "0.05";
-  sizeRow.input.value = String(store.station_size_mult.get());
-  sizeRow.input.addEventListener("input", () => {
-    store.station_size_mult.set(parseFloat(sizeRow.input.value));
+  const lanes = makeSliderRow("Lanes");
+  lanes.input.min = "0";
+  lanes.input.max = "1.5";
+  lanes.input.step = "0.05";
+  lanes.input.value = String(store.infra_opacity_mult.get());
+  lanes.input.addEventListener("input", () => {
+    store.infra_opacity_mult.set(parseFloat(lanes.input.value));
     scheduleRender();
   });
-  colStation.appendChild(sizeRow.row);
-  store.show_stations.subscribe((on) => {
-    sizeRow.row.style.opacity = on ? "1" : "0.4";
-    sizeRow.input.disabled = !on;
-  }, { immediate: true });
-  const dotRow = makeSliderRow("Dots");
+  colStation.appendChild(lanes.row);
+  const kindRow = document.createElement("div");
+  kindRow.style.cssText = "display:flex;gap:4px;align-items:center;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
+  const makeKindButton = (label, observable) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    btn.style.cssText = "flex:1 1 0;min-width:0;height:22px;padding:0 2px;border:1px solid #ccc;border-radius:3px;background:#fff;color:#666;font:600 9px system-ui,sans-serif;letter-spacing:0.3px;text-transform:uppercase;line-height:1;cursor:pointer;transition:all 0.18s;box-sizing:border-box;overflow:hidden;white-space:nowrap;";
+    const styleBtn = (on) => {
+      btn.style.background = on ? "#1f77b4" : "#fff";
+      btn.style.color = on ? "#fff" : "#666";
+      btn.style.borderColor = on ? "#1f77b4" : "#ccc";
+    };
+    styleBtn(observable.get());
+    btn.addEventListener("click", () => {
+      const next = !observable.get();
+      observable.set(next);
+      styleBtn(next);
+      scheduleRender();
+    });
+    observable.subscribe((v2) => styleBtn(v2), { immediate: false });
+    return btn;
+  };
+  kindRow.appendChild(makeKindButton("Protected", store.infra_show_protected));
+  kindRow.appendChild(makeKindButton("Painted", store.infra_show_painted));
+  kindRow.appendChild(makeKindButton("Missing", store.infra_show_missing));
+  colStation.appendChild(kindRow);
+  const dotRow = makeSliderRow("Rides");
   dotRow.input.min = "0.3";
   dotRow.input.max = "3";
   dotRow.input.step = "0.05";
@@ -55001,38 +55066,6 @@ function render({ model, el }) {
     dotRow.row.style.opacity = on ? "1" : "0.4";
     dotRow.input.disabled = !on;
   }, { immediate: true });
-  const radiusRow = makeSliderRow("Radius");
-  radiusRow.input.min = "0";
-  radiusRow.input.max = "0";
-  radiusRow.input.step = "1";
-  radiusRow.input.value = "0";
-  const refreshNbhdSlider = () => {
-    const cp = store.cluster_polygons.get() || {};
-    const levels = Array.isArray(cp.levels_miles) ? cp.levels_miles : [];
-    if (!levels.length) {
-      radiusRow.row.style.visibility = "hidden";
-      return;
-    }
-    radiusRow.row.style.visibility = "visible";
-    radiusRow.input.max = String(levels.length - 1);
-    const idx = Math.max(0, Math.min(levels.length - 1, store.alpha_index.get() | 0));
-    radiusRow.input.value = String(idx);
-  };
-  radiusRow.input.addEventListener("input", () => {
-    const idx = parseInt(radiusRow.input.value, 10) | 0;
-    store.alpha_index.set(idx);
-    refreshNbhdSlider();
-    model.set("alpha_index", idx);
-    model.save_changes();
-    scheduleRender();
-  });
-  colNbhd.appendChild(radiusRow.row);
-  store.cluster_polygons.subscribe(refreshNbhdSlider, { immediate: true });
-  store.alpha_index.subscribe(refreshNbhdSlider, { immediate: false });
-  store.show_neighborhoods.subscribe((on) => {
-    radiusRow.row.style.opacity = on ? "1" : "0.4";
-    radiusRow.input.disabled = !on;
-  }, { immediate: true });
   const mapRow = makeSliderRow("Map");
   mapRow.input.min = "0";
   mapRow.input.max = "1";
@@ -55043,7 +55076,7 @@ function render({ model, el }) {
     scheduleRender();
   });
   colNbhd.appendChild(mapRow.row);
-  const opacityRow = makeSliderRow("Opacity");
+  const opacityRow = makeSliderRow("Neighborhood");
   opacityRow.input.min = "0";
   opacityRow.input.max = "1";
   opacityRow.input.step = "0.05";
@@ -55057,13 +55090,7 @@ function render({ model, el }) {
     opacityRow.row.style.opacity = on ? "1" : "0.4";
     opacityRow.input.disabled = !on;
   }, { immediate: true });
-  store.spatial_mix.subscribe((mix) => {
-    const t2 = Math.max(0, Math.min(1, Number(mix) || 0));
-    const r2 = Math.round(226 + (255 - 226) * t2);
-    const g2 = Math.round(228 + (255 - 228) * t2);
-    const b2 = Math.round(232 + (255 - 232) * t2);
-    mapHolder.style.background = `rgb(${r2},${g2},${b2})`;
-  }, { immediate: true });
+  mapHolder.style.background = "rgb(226,228,232)";
   mapHolder.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
     hideNbhdTip();
@@ -55624,7 +55651,7 @@ function render({ model, el }) {
     const selectionKind = store.selection_kind.get();
     routeHighlight = buildRouteHighlight(selectionKind, focus, highlightArr);
     const stationNameSet = new Set(stations.map((d2) => d2.name));
-    const overlap = highlightArr.filter((n3) => stationNameSet.has(n3));
+    const overlap = highlightArr.filter((n2) => stationNameSet.has(n2));
     log3(store, "buildLayers", {
       focus,
       highlightCount: highlightArr.length,
@@ -55635,7 +55662,6 @@ function render({ model, el }) {
       version: renderVersion
     });
     const hasSel = Boolean(focus) || highlights.size > 0;
-    const spatialMix = store.spatial_mix.get();
     const hoveredCluster = store.hovered_cluster.get();
     const pinnedCluster = store.pinned_cluster.get();
     const derivedClusters = /* @__PURE__ */ new Set();
@@ -55648,43 +55674,22 @@ function render({ model, el }) {
     if (derivedClusters.size === 0 && highlights.size > 0) {
       const stationCluster = /* @__PURE__ */ new Map();
       for (const s2 of stations) stationCluster.set(s2.name, s2.cluster_id);
-      for (const n3 of highlights) {
-        const cid = stationCluster.get(n3);
+      for (const n2 of highlights) {
+        const cid = stationCluster.get(n2);
         if (cid != null && cid !== 0) derivedClusters.add(cid);
       }
     }
     const hasDerived = derivedClusters.size > 0;
     const stationFocusCluster = hoveredCluster != null ? hoveredCluster : pinnedCluster != null ? pinnedCluster : null;
     const posLookup = {};
-    let geoSumLng = 0, geoSumLat = 0, umapSumLng = 0, umapSumLat = 0, umapN = 0;
     for (const s2 of stations) {
-      geoSumLng += Number(s2.lng);
-      geoSumLat += Number(s2.lat);
-      if (s2.umap_lng != null && s2.umap_lat != null) {
-        umapSumLng += Number(s2.umap_lng);
-        umapSumLat += Number(s2.umap_lat);
-        umapN += 1;
-      }
-    }
-    const n2 = stations.length || 1;
-    const geoCenterLng = geoSumLng / n2, geoCenterLat = geoSumLat / n2;
-    const umapCenterLng = umapN ? umapSumLng / umapN : geoCenterLng;
-    const umapCenterLat = umapN ? umapSumLat / umapN : geoCenterLat;
-    const dLng = geoCenterLng - umapCenterLng, dLat = geoCenterLat - umapCenterLat;
-    for (const s2 of stations) {
-      const t2 = spatialMix;
-      const hasUmap = s2.umap_lng != null && s2.umap_lat != null;
-      const uLng = hasUmap ? Number(s2.umap_lng) + dLng : Number(s2.lng);
-      const uLat = hasUmap ? Number(s2.umap_lat) + dLat : Number(s2.lat);
-      const lng = Number(s2.lng) * (1 - t2) + uLng * t2;
-      const lat = Number(s2.lat) * (1 - t2) + uLat * t2;
-      posLookup[s2.name] = [lng, lat];
+      posLookup[s2.name] = [Number(s2.lng), Number(s2.lat)];
     }
     const { out, inn } = getLinkedWeights();
     const highlightKey = Array.from(highlights).sort().join("|");
     const outKey = Array.from(out.entries()).map(([k2, v2]) => `${k2}:${v2}`).sort().join("|");
     const inKey = Array.from(inn.entries()).map(([k2, v2]) => `${k2}:${v2}`).sort().join("|");
-    const styleKey = `${focus}__${highlightKey}__${outKey}__${inKey}__${hasSel}__${spatialMix}__${hoveredCluster}__${pinnedCluster}__${selectionKind || ""}`;
+    const styleKey = `${focus}__${highlightKey}__${outKey}__${inKey}__${hasSel}__${hoveredCluster}__${pinnedCluster}__${selectionKind || ""}`;
     let peakLinkWeight = 0;
     for (const v2 of out.values()) peakLinkWeight = Math.max(peakLinkWeight, v2);
     for (const v2 of inn.values()) peakLinkWeight = Math.max(peakLinkWeight, v2);
@@ -55692,9 +55697,9 @@ function render({ model, el }) {
     let hubSumIn = 0;
     for (const v2 of out.values()) hubSumOut += Number(v2) || 0;
     for (const v2 of inn.values()) hubSumIn += Number(v2) || 0;
-    const linkedRadius = (n3) => {
-      const wo = out.has(n3) ? Math.min(1, Math.max(0, out.get(n3) || 0)) : 0;
-      const wi = inn.has(n3) ? Math.min(1, Math.max(0, inn.get(n3) || 0)) : 0;
+    const linkedRadius = (n2) => {
+      const wo = out.has(n2) ? Math.min(1, Math.max(0, out.get(n2) || 0)) : 0;
+      const wi = inn.has(n2) ? Math.min(1, Math.max(0, inn.get(n2) || 0)) : 0;
       const w2 = Math.max(wo, wi);
       return 78 + 96 * Math.sqrt(w2);
     };
@@ -55703,10 +55708,10 @@ function render({ model, el }) {
     const routesPayload = store.routes_payload.get() || {};
     const hasRoutePaths = Array.isArray(routesPayload.route_paths) && routesPayload.route_paths.length > 0;
     const hasRouteEdges = Array.isArray(routesPayload.route_edges) && routesPayload.route_edges.length > 0;
-    const routesActive = Boolean(store.show_routes.get()) && spatialMix < 0.02 && (hasRoutePaths || hasRouteEdges);
+    const routesActive = Boolean(store.show_routes.get()) && (hasRoutePaths || hasRouteEdges);
     const ridesP = store.rides_payload.get() || {};
     const odRouteGeom = hasRoutePaths ? routeGeomFor(routesPayload) : null;
-    const realActive = spatialMix < 0.02 && Boolean(odRouteGeom) && isValidRidesPayload(ridesP);
+    const realActive = Boolean(odRouteGeom) && isValidRidesPayload(ridesP);
     if (realActive) {
       const stationCluster = /* @__PURE__ */ new Map();
       for (const s2 of stations) stationCluster.set(s2.name, Number(s2.cluster_id) || 0);
@@ -55800,33 +55805,15 @@ function render({ model, el }) {
     ));
     const polyData = [];
     if (showNbhd && Array.isArray(cp.polygons) && cp.polygons.length) {
-      const t2 = spatialMix;
-      const useUmap = t2 > 0;
       for (const cluster of cp.polygons) {
         const byLevel = cluster.by_level || [];
         const polys = byLevel[alphaIdx] || [];
         for (let pi = 0; pi < polys.length; pi += 1) {
           const p2 = polys[pi];
-          const geoRings = p2.geo || [];
-          const umapRings = p2.umap || [];
-          let rings;
-          if (!useUmap) {
-            rings = geoRings;
-          } else {
-            rings = geoRings.map((ring, ri) => {
-              const uring = umapRings[ri] || ring;
-              return ring.map(([lng, lat], vi) => {
-                const u2 = uring[vi] || [lng, lat];
-                const ulng = Number(u2[0]) + dLng;
-                const ulat = Number(u2[1]) + dLat;
-                return [Number(lng) * (1 - t2) + ulng * t2, Number(lat) * (1 - t2) + ulat * t2];
-              });
-            });
-          }
           polyData.push({
             cluster_id: cluster.cluster_id,
             poly_id: pi,
-            polygon: rings
+            polygon: p2.geo || []
           });
         }
       }
@@ -55834,7 +55821,7 @@ function render({ model, el }) {
     const derivedKey = [...derivedClusters].sort((a2, b2) => a2 - b2).join(",");
     const isDerived = (cid) => derivedClusters.has(cid);
     const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
-    const nbhdFade = Math.max(0, 1 - spatialMix) * nbhdOpacityMult;
+    const nbhdFade = nbhdOpacityMult;
     const NBHD_FILL_IDLE_ALPHA = 150;
     const NBHD_FILL_HOVER_ALPHA = 215;
     const NBHD_FILL_DIM_ALPHA = 55;
@@ -55842,10 +55829,10 @@ function render({ model, el }) {
       id: `bike-cluster-nbhd-${alphaIdx}`,
       data: polyData,
       visible: showNbhd && polyData.length > 0 && nbhdFade > 1e-3,
-      // Pick while the layer is meaningfully present: not faded into UMAP
-      // and not dialed to (near-)transparent. The opacity threshold is
-      // intentionally low so hover still works at the default 0.4.
-      pickable: 1 - spatialMix > 0.5 && nbhdOpacityMult > 0.05,
+      // Pick while the layer is meaningfully present: not dialed to
+      // (near-)transparent. The opacity threshold is intentionally low so
+      // hover still works at the default 0.4.
+      pickable: nbhdOpacityMult > 0.05,
       // Filled-only neighborhoods: the stroke is off so no outline reads, and
       // the fill carries the visual. `filled` stays true so the interior is
       // pickable and NBHD polygon clicks keep working.
@@ -55872,10 +55859,10 @@ function render({ model, el }) {
         // alphaIdx is not here — the layer id already changes with it, so
         // deck.gl will instantiate a fresh layer rather than retriggering
         // attribute updates against stale geometry.
-        getFillColor: [derivedKey, palRgb, spatialMix, nbhdOpacityMult, renderVersion],
-        getLineColor: [derivedKey, palRgb, spatialMix, nbhdOpacityMult, renderVersion],
-        getLineWidth: [derivedKey, spatialMix, nbhdOpacityMult, renderVersion],
-        getPolygon: [spatialMix, renderVersion]
+        getFillColor: [derivedKey, palRgb, nbhdOpacityMult, renderVersion],
+        getLineColor: [derivedKey, palRgb, nbhdOpacityMult, renderVersion],
+        getLineWidth: [derivedKey, nbhdOpacityMult, renderVersion],
+        getPolygon: [renderVersion]
       },
       onHover: (info) => {
         const cid = info.object ? info.object.cluster_id : null;
@@ -55935,9 +55922,9 @@ function render({ model, el }) {
     const stationSizeMult = Math.max(0.05, Number(store.station_size_mult.get()) || 1);
     const STATION_STROKE = [44, 50, 60];
     const isStationEmphasized = (d2) => {
-      const n3 = d2.name;
-      if (focus) return n3 === focus || out.has(n3) || inn.has(n3);
-      if (highlights.size > 0) return highlights.has(n3);
+      const n2 = d2.name;
+      if (focus) return n2 === focus || out.has(n2) || inn.has(n2);
+      if (highlights.size > 0) return highlights.has(n2);
       if (stationFocusCluster != null) return d2.cluster_id === stationFocusCluster;
       return false;
     };
@@ -55956,25 +55943,25 @@ function render({ model, el }) {
       lineWidthMinPixels: 0,
       getPosition: (d2) => posLookup[d2.name] || [Number(d2.lng), Number(d2.lat)],
       getRadius: (d2) => {
-        const n3 = d2.name;
+        const n2 = d2.name;
         let r2;
-        if (focus && n3 === focus) r2 = focusHubRadius();
-        else if (focus && (out.has(n3) || inn.has(n3))) r2 = linkedRadius(n3);
-        else if (highlights.has(n3)) r2 = 48;
+        if (focus && n2 === focus) r2 = focusHubRadius();
+        else if (focus && (out.has(n2) || inn.has(n2))) r2 = linkedRadius(n2);
+        else if (highlights.has(n2)) r2 = 48;
         else r2 = hasSel ? 34 : 44;
         return r2 * stationSizeMult;
       },
       getLineColor: (d2) => isStationEmphasized(d2) ? [...STATION_STROKE, 220] : [0, 0, 0, 0],
       getLineWidth: (d2) => isStationEmphasized(d2) ? 1.5 : 0,
       getFillColor: (d2) => {
-        const n3 = d2.name;
+        const n2 = d2.name;
         if (focus) {
-          if (n3 === focus) {
+          if (n2 === focus) {
             return flowBlendWithAlpha(hubSumOut, hubSumIn, 248);
           }
-          if (out.has(n3) || inn.has(n3)) {
-            const wo = out.has(n3) ? Math.max(0, out.get(n3) || 0) : 0;
-            const wi = inn.has(n3) ? Math.max(0, inn.get(n3) || 0) : 0;
+          if (out.has(n2) || inn.has(n2)) {
+            const wo = out.has(n2) ? Math.max(0, out.get(n2) || 0) : 0;
+            const wi = inn.has(n2) ? Math.max(0, inn.get(n2) || 0) : 0;
             const w2 = Math.max(wo, wi);
             const a2 = Math.round(148 + 102 * Math.sqrt(Math.min(1, w2)));
             return flowBlendWithAlpha(wo, wi, a2);
@@ -55983,7 +55970,7 @@ function render({ model, el }) {
         }
         if (highlights.size > 0) {
           const c2 = clusterFillColor(d2.cluster_id, palRgb);
-          if (highlights.has(n3)) return [c2[0], c2[1], c2[2], 242];
+          if (highlights.has(n2)) return [c2[0], c2[1], c2[2], 242];
           return [c2[0], c2[1], c2[2], 36];
         }
         if (stationFocusCluster != null) {
@@ -56003,7 +55990,7 @@ function render({ model, el }) {
         getFillColor: [styleKey, renderVersion],
         getLineColor: [styleKey, renderVersion],
         getLineWidth: [styleKey, renderVersion],
-        getPosition: [spatialMix, renderVersion]
+        getPosition: [renderVersion]
       },
       onHover: (info) => {
         const cid = info.object ? info.object.cluster_id : null;
@@ -56016,30 +56003,30 @@ function render({ model, el }) {
       },
       onClick: (info) => {
         if (!info.object) return;
-        const n3 = String(info.object.name || "").trim();
+        const n2 = String(info.object.name || "").trim();
         if (store.pinned_cluster.get() != null) store.pinned_cluster.set(null);
-        if (store.focus.get() === n3) {
+        if (store.focus.get() === n2) {
           setDerivedState(store, { focus: "", highlights: [], edges: [] });
           lastActionKey = null;
           model.set("click_info", {});
           model.set("matrix_axis_slice", {});
           model.save_changes();
           scheduleRender();
-          log3(store, "map toggle off", n3);
+          log3(store, "map toggle off", n2);
           return;
         }
         const rowNames = model.get("cg_row_names") || [];
         const colNames = model.get("cg_col_names") || [];
         if (!rowNames.length && !colNames.length) {
-          const edges = topkEdgesForStation(store.transition_topk.get() || {}, n3);
-          setDerivedState(store, { focus: n3, highlights: [n3], edges });
+          const edges = topkEdgesForStation(store.transition_topk.get() || {}, n2);
+          setDerivedState(store, { focus: n2, highlights: [n2], edges });
           lastActionKey = null;
           scheduleRender();
-          log3(store, "map click (map-only) -> station focus", n3, "edges", edges.length);
+          log3(store, "map click (map-only) -> station focus", n2, "edges", edges.length);
           return;
         }
-        const rowIx = findAxisIndex(rowNames, n3);
-        const colIx = findAxisIndex(colNames, n3);
+        const rowIx = findAxisIndex(rowNames, n2);
+        const colIx = findAxisIndex(colNames, n2);
         if (rowIx >= 0 && colIx < 0) {
           const name2 = String(rowNames[rowIx] || "").trim();
           const actionKey = `street:${name2}`;
@@ -56057,34 +56044,38 @@ function render({ model, el }) {
           return;
         }
         if (rowIx < 0 || colIx < 0) {
-          log3(store, "map click: missing matrix axis index", n3, "row", rowIx, "col", colIx);
+          log3(store, "map click: missing matrix axis index", n2, "row", rowIx, "col", colIx);
           return;
         }
         model.set("click_info", {});
         model.set("matrix_axis_slice", {});
         model.save_changes();
         pushRowColMatrixSliceRequest(model, rowIx, colIx);
-        setDerivedState(store, { focus: n3, highlights: [n3], edges: [] });
+        setDerivedState(store, { focus: n2, highlights: [n2], edges: [] });
         lastActionKey = null;
         scheduleRender();
-        log3(store, "map click -> row_col request", n3, rowIx, colIx);
+        log3(store, "map click -> row_col request", n2, rowIx, colIx);
       }
     });
     const basemapOpacity = Math.max(
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
     );
-    const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
+    const basemapAlpha = Math.round(255 * basemapOpacity);
     const selHidesTraffic = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size) || selectionKind === "station" && Boolean(String(focus || "").trim());
-    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix) : null;
-    const infraLayer = spatialMix < 0.02 ? makeInfraLayer(routesPayload, 1 - spatialMix) : null;
+    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, 1) : null;
+    const infraLayer = makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
+      protected: store.infra_show_protected.get(),
+      painted: store.infra_show_painted.get()
+    });
+    const candidateLayer = store.infra_show_missing.get() ? makeCandidateLayer(store.candidates.get()) : null;
     const multiStationSel = isMultiStationSelection(selectionKind);
-    const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel ? computeHighlightRows(
+    const highlightData = routesActive && !multiStationSel ? computeHighlightRows(
       routesPayload,
       routeHighlight,
       store.transition_topk.get()
     ) : [];
-    const highlightLayers = makeRouteHighlightLayers(highlightData, 1 - spatialMix);
+    const highlightLayers = makeRouteHighlightLayers(highlightData, 1);
     const nonRides = [
       basemapLayer(
         basemapAlpha,
@@ -56094,6 +56085,7 @@ function render({ model, el }) {
       polygons,
       ...infraLayer ? [infraLayer] : [],
       ...routeStreetLayer ? [routeStreetLayer] : [],
+      ...candidateLayer ? [candidateLayer] : [],
       ...highlightLayers || [],
       points
     ];
@@ -56165,7 +56157,15 @@ function render({ model, el }) {
       }
     };
     if (!deck) {
-      deck = new deck_default({ ...props, initialViewState: fitViewState(stations, store.fit_zoom_min.get()) });
+      deck = new deck_default({
+        ...props,
+        initialViewState: fitViewState(
+          stations,
+          store.fit_zoom_min.get(),
+          store.fit_center_lat.get(),
+          store.fit_center_lng.get()
+        )
+      });
       log3(store, "deck init", "stations", stations.length);
       pendingProps = null;
       return;
@@ -56225,7 +56225,8 @@ function render({ model, el }) {
     store.height,
     store.palette_rgb,
     store.matrix_axis_slice,
-    store.spatial_mix,
+    store.infra_opacity_mult,
+    store.candidates,
     store.cluster_polygons,
     store.alpha_index,
     store.show_neighborhoods,
@@ -56497,6 +56498,7 @@ function render({ model, el }) {
           store.routes_payload.set({ ...keepInfra, ...s2.routes });
         }
         if (s2.rides) store.rides_payload.set(s2.rides);
+        if (s2.candidates) store.candidates.set(s2.candidates);
         if (s2.edges || s2.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
@@ -56603,9 +56605,6 @@ function render({ model, el }) {
     store.width.set(model.get("width") || 560);
     store.height.set(model.get("height") || 800);
     store.debug.set(Boolean(model.get("debug")));
-    const mixVal = model.get("spatial_mix") || 0;
-    store.spatial_mix.set(mixVal);
-    slider.value = String(mixVal);
     const cp = model.get("cluster_polygons") || {};
     store.cluster_polygons.set(cp && typeof cp === "object" ? cp : {});
     const ai = Number(model.get("alpha_index"));
@@ -56615,6 +56614,10 @@ function render({ model, el }) {
     store.full_page.set(Boolean(model.get("full_page") ?? false));
     const fzm = Number(model.get("fit_zoom_min"));
     store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
+    const fcl = Number(model.get("fit_center_lat"));
+    store.fit_center_lat.set(Number.isFinite(fcl) ? fcl : 0);
+    const fcg = Number(model.get("fit_center_lng"));
+    store.fit_center_lng.set(Number.isFinite(fcg) ? fcg : 0);
     const ii = model.get("infra_index");
     store.infra_index.set(ii && typeof ii === "object" ? ii : null);
     store.infra_month.set(String(model.get("infra_month") || ""));
@@ -56674,6 +56677,8 @@ function render({ model, el }) {
     "show_stations",
     "full_page",
     "fit_zoom_min",
+    "fit_center_lat",
+    "fit_center_lng",
     "routes_payload",
     "show_routes",
     "rides_payload",

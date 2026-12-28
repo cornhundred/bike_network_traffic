@@ -26,12 +26,12 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     matrix_slice_request_out = traitlets.Dict(default_value={}).tag(sync=True)
     cg_row_names = traitlets.List(default_value=[]).tag(sync=True)
     cg_col_names = traitlets.List(default_value=[]).tag(sync=True)
-    spatial_mix = traitlets.Float(0.0).tag(sync=True)
 
     # Per-cluster alpha-shape neighborhoods. See ``nbhd.compute_cluster_alpha_shapes``
     # for the wire format. Empty dict disables the neighborhood layer entirely.
     cluster_polygons = traitlets.Dict(default_value={}).tag(sync=True)
-    # Index into ``cluster_polygons["levels_miles"]``. Driven by the resolution slider.
+    # Index into ``cluster_polygons["levels_miles"]``. Fixed at the default
+    # level (the resolution slider was removed; the alpha radius stays put).
     alpha_index = traitlets.Int(6).tag(sync=True)
     # UI toggles surfaced as buttons in the widget control panel.
     show_neighborhoods = traitlets.Bool(True).tag(sync=True)
@@ -50,6 +50,13 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # pages raise it to 11.5 (~3x closer) so Bluebikes' compact
     # Boston/Cambridge footprint opens with street names legible.
     fit_zoom_min = traitlets.Float(10.0).tag(sync=True)
+    # Optional absolute center override for the JS auto-fit landing view
+    # (fitViewState). 0.0 = use the station-bounds midpoint. Boston's demo
+    # pages set (42.350, -71.078): its bounds stretch to the northern
+    # suburbs (lat mid ~42.395), which would land the view north of Roxbury
+    # / the South End.
+    fit_center_lat = traitlets.Float(0.0).tag(sync=True)
+    fit_center_lng = traitlets.Float(0.0).tag(sync=True)
     # Bike-infrastructure snapshot registry (data/<city>/infra/index.json,
     # written by scripts/export_bike_infra.py): {"city": ..., "latest":
     # "YYYY-MM", "snapshots": [{"month", "file", "rows", "bytes", "source"},

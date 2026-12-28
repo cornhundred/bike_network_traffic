@@ -330,8 +330,6 @@ def make_flow_widget(
     height: int = 700,
     palette: list[str] | None = None,
     debug: bool = False,
-    umap_neighbors: int = 8,
-    umap_min_dist: float = 0.3,
     nbhd_levels_miles: tuple[float, ...] | None = None,
     nbhd_default_index: int = 6,
     routes: Any = None,
@@ -348,9 +346,9 @@ def make_flow_widget(
 ) -> BikeFlowMapWidget:
     """Build a :class:`BikeFlowMapWidget` populated from a stations + matrix pair.
 
-    Computes a UMAP embedding from the transition matrix and rescales it onto
-    the city's lat/lng bounding box so the map can morph between geographic
-    and "embedding" layouts via the ``spatial_mix`` slider.
+    (The old UMAP embedding + ``spatial_mix`` geographic<->embedding morph was
+    removed — the map is geographic-only now; the bike-infrastructure layers
+    took the morph slider's place in the control panel.)
 
     ``routes`` optionally accepts a :class:`bike_network_traffic.routes.RouteData`
     (see :func:`bike_network_traffic.routes.estimate_routes`); when provided,
@@ -380,9 +378,6 @@ def make_flow_widget(
     ``basemap_attribution_url`` strings and ``basemap_tile_size`` if the
     tiles aren't 256px.
     """
-    import numpy as np
-    import pandas as pd
-
     palette = palette if palette is not None else _station_palette_hex()
     cluster_map = cluster_map or {}
 
@@ -390,32 +385,6 @@ def make_flow_widget(
     coord_df["cluster_id"] = (
         coord_df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int)
     )
-
-    try:
-        import scanpy as sc
-        from anndata import AnnData
-
-        adata = AnnData(X=transition_prob.values.astype(np.float32))
-        adata.obs_names = pd.Index(transition_prob.index.astype(str))
-        adata.var_names = pd.Index(transition_prob.columns.astype(str))
-        sc.pp.neighbors(adata, n_neighbors=umap_neighbors, use_rep="X")
-        sc.tl.umap(adata, min_dist=umap_min_dist)
-        umap_raw = adata.obsm["X_umap"]
-        u_min, u_max = umap_raw.min(axis=0), umap_raw.max(axis=0)
-        u_norm = (umap_raw - u_min) / (u_max - u_min + 1e-10)
-        lat_lo, lat_hi = coord_df["lat"].min(), coord_df["lat"].max()
-        lng_lo, lng_hi = coord_df["lng"].min(), coord_df["lng"].max()
-        pad_lat, pad_lng = (lat_hi - lat_lo) * 0.05, (lng_hi - lng_lo) * 0.05
-        umap_lng = (lng_lo + pad_lng) + u_norm[:, 0] * (lng_hi - lng_lo - 2 * pad_lng)
-        umap_lat = (lat_lo + pad_lat) + u_norm[:, 1] * (lat_hi - lat_lo - 2 * pad_lat)
-        umap_lookup = {
-            str(name): (float(umap_lng[i]), float(umap_lat[i]))
-            for i, name in enumerate(adata.obs_names)
-        }
-    except Exception:
-        # scanpy/anndata are optional; fall back to the geographic position so
-        # the widget still works without them installed.
-        umap_lookup = {}
 
     flow = BikeFlowMapWidget(width=width, height=height, debug=debug)
     # Optional basemap override (XYZ template from a provider you have access
@@ -442,8 +411,6 @@ def make_flow_widget(
             "lng": float(r.lng),
             "station_id": str(r.station_id),
             "cluster_id": int(r.cluster_id),
-            "umap_lng": umap_lookup.get(str(r.station_name), (float(r.lng), float(r.lat)))[0],
-            "umap_lat": umap_lookup.get(str(r.station_name), (float(r.lng), float(r.lat)))[1],
         }
         for r in coord_df.itertuples()
     ]
@@ -497,12 +464,7 @@ def make_flow_widget(
         flow.infra_base = str(infra_base)
 
     levels = nbhd_levels_miles or DEFAULT_LEVELS_MILES
-    polygons = compute_cluster_alpha_shapes(
-        stations,
-        cluster_map,
-        levels_miles=levels,
-        umap_lookup=umap_lookup or None,
-    )
+    polygons = compute_cluster_alpha_shapes(stations, cluster_map, levels_miles=levels)
     # Human-readable neighborhood names, shown on polygon hover. Keyed by
     # cluster_id to match the polygon wire format; the JS side reads
     # ``cluster_polygons.names``. When ``neighborhood_refs`` is given (the

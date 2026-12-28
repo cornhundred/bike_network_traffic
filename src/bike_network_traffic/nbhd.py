@@ -5,10 +5,8 @@ resolutions (in **miles**) using ``celldega.nbhd.alpha_shape``, and packages
 the resulting polygons into a compact, JSON-friendly format that the
 ``BikeFlowMapWidget`` can render as a layer beneath the stations.
 
-The format pairs each polygon vertex with its UMAP counterpart so the
-frontend can morph neighborhoods alongside the stations when the
-Spatial<->UMAP slider moves, without recomputing alpha shapes in UMAP
-space.
+Rings carry geographic coordinates only — the paired UMAP-space coords
+(the old Spatial<->UMAP morph support) were removed along with the slider.
 
 Wire format (one dict, sent as a single anywidget traitlet)::
 
@@ -20,8 +18,7 @@ Wire format (one dict, sent as a single anywidget traitlet)::
           "by_level": [                     # one entry per level
             [                               # polygons for this level
               {
-                "geo":  [outer_ring, hole1, ...],   # each ring: [[lng,lat], ...]
-                "umap": [outer_ring, hole1, ...],   # parallel coords in UMAP space
+                "geo": [outer_ring, hole1, ...],   # each ring: [[lng,lat], ...]
               },
               ...
             ],
@@ -56,7 +53,16 @@ __all__ = [
 # Log-spaced from 0.05 mi (~80m, block-scale) to 5 mi (cross-borough).
 # 10 levels — coarse-grained enough that the slider feels responsive.
 DEFAULT_LEVELS_MILES: tuple[float, ...] = (
-    0.05, 0.084, 0.140, 0.236, 0.395, 0.663, 1.114, 1.870, 3.140, 5.0,
+    0.05,
+    0.084,
+    0.140,
+    0.236,
+    0.395,
+    0.663,
+    1.114,
+    1.870,
+    3.140,
+    5.0,
 )
 
 _MILES_TO_METERS = 1609.344
@@ -92,9 +98,9 @@ def _local_meters_projector(
     return forward, inverse, mx_per_deg_lng, my_per_deg_lat
 
 
-def _ring_to_compact(ring, lookup, precision: int, inverse=None) -> tuple[list, list]:
-    """Map projected-meter ring vertices back to (geo, umap) coord arrays."""
-    geo, umap = [], []
+def _ring_to_compact(ring, lookup, precision: int, inverse=None) -> list:
+    """Map projected-meter ring vertices back to geographic coord arrays."""
+    geo = []
     for x, y in ring:
         key = (round(float(x), 2), round(float(y), 2))
         info = lookup.get(key)
@@ -106,13 +112,10 @@ def _ring_to_compact(ring, lookup, precision: int, inverse=None) -> tuple[list, 
                 lng, lat = inverse(float(x), float(y))
             else:
                 lng, lat = float(x), float(y)
-            geo.append([round(lng, precision), round(lat, precision)])
-            umap.append(geo[-1])
         else:
-            lng, lat, ulng, ulat = info
-            geo.append([round(lng, precision), round(lat, precision)])
-            umap.append([round(ulng, precision), round(ulat, precision)])
-    return geo, umap
+            lng, lat = info
+        geo.append([round(lng, precision), round(lat, precision)])
+    return geo
 
 
 def _convex_hull_ring(pts):
@@ -234,9 +237,7 @@ def _cluster_name_from_station_names(station_names) -> str | None:
                         casing[gram] = tuple(orig_words[lo:hi])
     # Require the gram to be shared by >=2 stations and not degenerate (a lone
     # letter or number); prefer higher count, then longer (more specific) grams.
-    candidates = [
-        (g, c) for g, c in grams.items() if c >= 2 and _is_valid_name(g)
-    ]
+    candidates = [(g, c) for g, c in grams.items() if c >= 2 and _is_valid_name(g)]
     if not candidates:
         return None
     best_gram = max(candidates, key=lambda gc: (gc[1] * (1 + 0.75 * (len(gc[0]) - 1)), gc[0]))[0]
@@ -331,9 +332,7 @@ def compute_cluster_names(
     import numpy as np
 
     df = stations[["station_name", "lat", "lng"]].dropna()
-    df = df.assign(
-        cluster_id=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int)
-    )
+    df = df.assign(cluster_id=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int))
     df = df[df["cluster_id"] > 0]
 
     ref_names = _ref_names_for_clusters(df, neighborhood_refs or [])
@@ -366,6 +365,7 @@ def compute_cluster_names(
 
 def _srgb_to_lab(rgb):
     """sRGB (0-255 per channel) -> CIE L*a*b* (D65), for perceptual distance."""
+
     def _lin(c):
         c = c / 255.0
         return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
@@ -415,9 +415,7 @@ def compute_cluster_color_list(
 
     pal = [[int(v) for v in c] for c in (palette_rgb or [])]
     df = stations[["station_name", "lat", "lng"]].dropna()
-    df = df.assign(
-        cid=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int)
-    )
+    df = df.assign(cid=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int))
     df = df[df["cid"] > 0]
     max_cid = int(df["cid"].max()) if len(df) else 0
     if max_cid <= 0 or not pal:
@@ -498,7 +496,6 @@ def compute_cluster_alpha_shapes(
     cluster_map: dict[str, int],
     *,
     levels_miles: tuple[float, ...] | None = None,
-    umap_lookup: dict[str, tuple[float, float]] | None = None,
     min_stations: int = 3,
     coord_precision: int = 5,
 ) -> dict:
@@ -515,10 +512,6 @@ def compute_cluster_alpha_shapes(
     levels_miles
         Inverse-alpha radii in miles. Defaults to 10 log-spaced levels from
         0.05 mi to 5 mi. The frontend slider exposes one level at a time.
-    umap_lookup
-        ``{station_name: (umap_lng, umap_lat)}`` for morphing polygons into
-        the UMAP layout. If missing for a station, that station's geographic
-        coord is reused (so morph collapses to identity for it).
     min_stations
         Skip clusters with fewer points than this (a convex hull needs >=3).
     coord_precision
@@ -540,13 +533,10 @@ def compute_cluster_alpha_shapes(
         return {"levels_miles": list(levels_miles or DEFAULT_LEVELS_MILES), "polygons": []}
 
     levels = tuple(float(r) for r in (levels_miles or DEFAULT_LEVELS_MILES))
-    umap_lookup = umap_lookup or {}
 
     # Stations frame -> per-cluster lng/lat arrays + name index.
     df = stations[["station_name", "lat", "lng"]].dropna()
-    df = df.assign(
-        cluster_id=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int)
-    )
+    df = df.assign(cluster_id=df["station_name"].astype(str).map(cluster_map).fillna(0).astype(int))
     df = df[df["cluster_id"] > 0]
     if df.empty:
         return {"levels_miles": list(levels), "polygons": []}
@@ -555,21 +545,18 @@ def compute_cluster_alpha_shapes(
     center_lat = float(df["lat"].mean())
     project, inverse_project, _, _ = _local_meters_projector(center_lng, center_lat)
 
-    # Precompute meter coords once and a lookup from rounded meter coord
-    # back to (lng, lat, umap_lng, umap_lat). libpysal's alpha shapes return
-    # vertices that are exactly the input points, so this lookup is what
-    # lets us morph polygon vertices into UMAP space without recomputing
-    # alpha shapes there.
+    # Precompute meter coords once and a lookup from rounded meter coord back
+    # to (lng, lat). libpysal's alpha shapes return vertices that are exactly
+    # the input points, so this lookup maps ring vertices back to geography.
     df = df.assign(
         x_m=[project(lng, lat)[0] for lng, lat in zip(df["lng"], df["lat"])],
         y_m=[project(lng, lat)[1] for lng, lat in zip(df["lng"], df["lat"])],
     )
 
-    coord_lookup: dict[tuple[float, float], tuple[float, float, float, float]] = {}
+    coord_lookup: dict[tuple[float, float], tuple[float, float]] = {}
     for r in df.itertuples():
         key = (round(float(r.x_m), 2), round(float(r.y_m), 2))
-        ulng, ulat = umap_lookup.get(str(r.station_name), (float(r.lng), float(r.lat)))
-        coord_lookup[key] = (float(r.lng), float(r.lat), float(ulng), float(ulat))
+        coord_lookup[key] = (float(r.lng), float(r.lat))
 
     out_polys: list[dict] = []
     for cid, sub in df.groupby("cluster_id"):
@@ -592,14 +579,13 @@ def compute_cluster_alpha_shapes(
                     continue
                 rings = [list(poly.exterior.coords)]
                 rings += [list(h.coords) for h in poly.interiors]
-                geo_rings, umap_rings = [], []
+                geo_rings = []
                 for ring in rings:
-                    g, u = _ring_to_compact(ring, coord_lookup, coord_precision, inverse_project)
+                    g = _ring_to_compact(ring, coord_lookup, coord_precision, inverse_project)
                     if len(g) >= 3:
                         geo_rings.append(g)
-                        umap_rings.append(u)
                 if geo_rings:
-                    polys.append({"geo": geo_rings, "umap": umap_rings})
+                    polys.append({"geo": geo_rings})
             # Convex-hull fallback: scattered station sets (e.g. Divvy's
             # spread-out Chicago docks) often yield an *empty* alpha shape at
             # fine radii. At/above HULL_FALLBACK_MIN_MILES the alpha shape has
@@ -608,9 +594,9 @@ def compute_cluster_alpha_shapes(
             if not polys and r_miles >= HULL_FALLBACK_MIN_MILES:
                 hull = _convex_hull_ring(pts)
                 if hull is not None:
-                    g, u = _ring_to_compact(hull, coord_lookup, coord_precision, inverse_project)
+                    g = _ring_to_compact(hull, coord_lookup, coord_precision, inverse_project)
                     if len(g) >= 3:
-                        polys.append({"geo": [g], "umap": [u]})
+                        polys.append({"geo": [g]})
             by_level.append(polys)
         if any(by_level):
             out_polys.append({"cluster_id": int(cid), "by_level": by_level})

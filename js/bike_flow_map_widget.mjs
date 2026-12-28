@@ -52,7 +52,6 @@ const createStore = () => ({
   deck_ready: Observable(false),
   palette_rgb: Observable([]),
   matrix_axis_slice: Observable({}),
-  spatial_mix: Observable(0),
   hovered_cluster: Observable(null),
   // Pre-computed alpha-shape neighborhoods keyed by cluster_id, sliced by alpha_index.
   // See nbhd.compute_cluster_alpha_shapes for the wire format.
@@ -68,6 +67,12 @@ const createStore = () => ({
   // Python `fit_zoom_min` traitlet. Default 10 = city-level; Boston's demo
   // pages raise it to ~11.5 for a street-level opening view.
   fit_zoom_min: Observable(10),
+  // Optional absolute center override for the auto-fit landing view
+  // (fitViewState). 0 = use the station-bounds midpoint. Boston's demo pages
+  // set (42.350, -71.078) so Roxbury / the South End are in frame despite
+  // the northern suburbs dragging the bounds midpoint to ~42.395.
+  fit_center_lat: Observable(0),
+  fit_center_lng: Observable(0),
   // Bike-infrastructure snapshot registry (data/<city>/infra/index.json,
   // embedded at page build): {city, latest, snapshots: [{month, file, rows,
   // bytes, source}, ...]}. The topbar "Infra" dropdown lists the months; the
@@ -76,6 +81,19 @@ const createStore = () => ({
   infra_index: Observable(null),
   infra_month: Observable(''),
   infra_base: Observable(''),
+  // Bike-infrastructure display knobs (client-side only, like the other
+  // cosmetic multipliers): the Lanes slider scales every kind's alpha
+  // (protected is already at full 255 by default), and the three CAPITAL
+  // kind-toggle buttons gate the layer groups. `missing` toggles the
+  // computed high-traffic-without-infrastructure candidate layer streamed
+  // from the month sidecar's candidates.parquet.
+  infra_opacity_mult: Observable(1.0),
+  infra_show_protected: Observable(true),
+  infra_show_painted: Observable(true),
+  infra_show_missing: Observable(true),
+  // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
+  // with no protected/painted bike facility (scripts/export_missing_candidates.py).
+  candidates: Observable([]),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -83,10 +101,11 @@ const createStore = () => ({
   // synced to Python traitlets — they tweak the visual treatment without
   // changing the semantic state of the map.
   station_size_mult: Observable(1.0),
-  // Ride-dot radius multiplier (topbar "Dots" slider). Purely client-side,
-  // like the other cosmetic knobs — it scales REAL_RIDE_DOT_RADIUS_PX without
-  // touching the payload or any synced traitlet.
-  ride_dot_scale: Observable(1.0),
+  // Ride-dot radius multiplier (topbar "Rides" slider, opens at 2x — the
+  // default landing size). Purely client-side, like the other cosmetic
+  // knobs — it scales REAL_RIDE_DOT_RADIUS_PX without touching the payload
+  // or any synced traitlet.
+  ride_dot_scale: Observable(2.0),
   // Keep the geographic context present but subdued by default, so the
   // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
@@ -436,7 +455,7 @@ const REAL_RIDE_SEED_CAP = 1e9;
 // so zooming back in reveals the mid-flight rides).
 const REAL_RIDE_DOT_ZOOM_OUT = 8.5;
 const REAL_RIDE_DOT_ZOOM_IN = 10.0;
-// Base ride-dot radius in pixels. Scaled live by the topbar "Dots" slider
+// Base ride-dot radius in pixels. Scaled live by the topbar "Rides" slider
 // (a pure client-side store knob, not a synced traitlet) so users can shrink
 // the dots to a finer grain or fatten them into a denser swarm.
 const REAL_RIDE_DOT_RADIUS_PX = 1.7;
@@ -764,30 +783,41 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
 
 // ---------------------------------------------------------------------------
 // Mapped bike infrastructure (route_infra from the infra snapshot registry):
-// drawn as *track-style bookends* — two parallel gray lines offset to either
-// side of each OSM way's centerline (see infraTracksFromColumns), so the
-// corridor frames the red traffic routes instead of painting over them.
-// Protected lanes (physically separated) draw darkest/thickest, painted lanes
-// mid-gray, sharrows (shared-lane markings) faintest. Kept thin and
-// low-alpha so the volume-coded red routes stay the primary signal.
+// drawn as *track-style bookends* — two parallel lines offset to either side
+// of each OSM way's centerline (see infraTracksFromColumns), so the corridor
+// frames the red traffic routes instead of painting over them.
+// PROTECTED (physically separated) draws in bike-lane green at full opacity,
+// thickest; PAINTED kinds (painted lanes, contraflow, sharrows, paths) draw
+// in lighter greens/grays. The Lanes slider scales every alpha; the CAPITAL
+// kind buttons gate the two groups. Kept thin enough that the volume-coded
+// red routes stay the primary signal.
 // ---------------------------------------------------------------------------
 
 const INFRA_STYLES = {
-  protected: { rgb: [64, 66, 72], alpha: 165, width: 1.9 },
-  lane: { rgb: [100, 103, 110], alpha: 125, width: 1.5 },
-  contraflow: { rgb: [100, 103, 110], alpha: 100, width: 1.3 },
+  protected: { rgb: [34, 150, 63], alpha: 255, width: 2.1 },
+  lane: { rgb: [96, 160, 84], alpha: 185, width: 1.5 },
+  contraflow: { rgb: [96, 160, 84], alpha: 150, width: 1.3 },
   path: { rgb: [122, 125, 131], alpha: 110, width: 1.4 },
-  shared: { rgb: [140, 143, 149], alpha: 80, width: 1.1 },
+  shared: { rgb: [140, 143, 149], alpha: 85, width: 1.1 },
 };
 
-/** Gray track bookends: two parallel datums per segment, style per `kind`. */
-function makeInfraLayer(payload, geoAlpha) {
+// The two CAPITAL-button groups: everything not physically separated counts
+// as "painted" for toggling purposes (sharrows + paths included — they're
+// the "marked but not protected" remainder).
+const infraGroupOf = (kind) => (kind === 'protected' ? 'protected' : 'painted');
+
+/** Track bookends: two datums per segment, green protected / gray-green painted. */
+function makeInfraLayer(payload, opacityMult, show) {
   const tracks = payload && payload.route_infra;
   if (!Array.isArray(tracks) || !tracks.length) return null;
-  const fade = Math.max(0, Math.min(1, geoAlpha));
-  if (fade <= 0) return null;
+  const mult = Math.max(0, Number(opacityMult) || 0);
+  if (mult <= 0) return null;
+  const showProtected = !show || show.protected !== false;
+  const showPainted = !show || show.painted !== false;
   const data = [];
   for (const t of tracks) {
+    const group = infraGroupOf(t.kind);
+    if (group === 'protected' ? !showProtected : !showPainted) continue;
     if (Array.isArray(t.left) && t.left.length >= 2) data.push({ path: t.left, kind: t.kind });
     if (Array.isArray(t.right) && t.right.length >= 2) data.push({ path: t.right, kind: t.kind });
   }
@@ -798,13 +828,36 @@ function makeInfraLayer(payload, geoAlpha) {
     pickable: false,
     widthUnits: 'pixels',
     widthMinPixels: 1,
-    widthMaxPixels: 4,
+    widthMaxPixels: 5,
     getPath: (d) => d.path,
     getWidth: (d) => (INFRA_STYLES[d.kind] || INFRA_STYLES.path).width,
     getColor: (d) => {
       const s = INFRA_STYLES[d.kind] || INFRA_STYLES.path;
-      return [s.rgb[0], s.rgb[1], s.rgb[2], Math.round(s.alpha * fade)];
+      return [s.rgb[0], s.rgb[1], s.rgb[2], Math.min(255, Math.round(s.alpha * mult))];
     },
+  });
+}
+
+/**
+ * "Missing infrastructure" candidates: bright-orange runs of high-traffic
+ * street with no protected/painted facility nearby (computed offline by
+ * scripts/export_missing_candidates.py, streamed from candidates.parquet).
+ * Width scales with trip volume so the busiest gaps read strongest.
+ */
+function makeCandidateLayer(cands) {
+  if (!Array.isArray(cands) || !cands.length) return null;
+  let maxTrips = 1;
+  for (const c of cands) maxTrips = Math.max(maxTrips, Number(c.trips) || 1);
+  return new PathLayer({
+    id: 'bike-candidates',
+    data: cands,
+    pickable: false,
+    widthUnits: 'pixels',
+    widthMinPixels: 1.5,
+    widthMaxPixels: 6,
+    getPath: (d) => d.path,
+    getWidth: (d) => 2 + 2.5 * Math.sqrt((Number(d.trips) || 1) / maxTrips),
+    getColor: () => [255, 122, 0, 235],
   });
 }
 
@@ -1113,7 +1166,7 @@ function makeRouteHighlightLayers(data, geoAlpha) {
   ];
 }
 
-function fitViewState(stations, zoomMin = 10) {
+function fitViewState(stations, zoomMin = 10, centerLat = 0, centerLng = 0) {
   if (!stations.length) return { longitude: -73.98, latitude: 40.75, zoom: 10.5, pitch: 0, bearing: 0 };
   let minLat = Infinity; let maxLat = -Infinity; let minLng = Infinity; let maxLng = -Infinity;
   for (const s of stations) {
@@ -1122,8 +1175,12 @@ function fitViewState(stations, zoomMin = 10) {
     minLat = Math.min(minLat, lat); maxLat = Math.max(maxLat, lat);
     minLng = Math.min(minLng, lng); maxLng = Math.max(maxLng, lng);
   }
-  const latitude = (minLat + maxLat) / 2;
-  const longitude = (minLng + maxLng) / 2;
+  // Absolute center override (synced `fit_center_lat/lng` traitlets, 0 =
+  // auto): Boston uses it to pull the landing view south of the bounds
+  // midpoint so Roxbury / the South End are in frame.
+  const cl = Number(centerLat); const cg = Number(centerLng);
+  const latitude = Number.isFinite(cl) && cl !== 0 ? cl : (minLat + maxLat) / 2;
+  const longitude = Number.isFinite(cg) && cg !== 0 ? cg : (minLng + maxLng) / 2;
   const span = Math.max(maxLat - minLat, maxLng - minLng, 0.02);
   // Floor comes from the synced `fit_zoom_min` traitlet (default 10 = the
   // old city-level clamp; Boston's demo pages use 11.5 ≈ 3x closer).
@@ -1183,18 +1240,19 @@ function render({ model, el }) {
   el.appendChild(root);
 
   // Topbar = three horizontal sections, each a vertical stack of controls.
-  //   [ Toggles ]  |  [ Station/Spatial sliders ]  |  [ NBHD sliders ]
-  //   NBHD on top     Spatial ↔ UMAP on top         Radius on top
-  //   Stations below  Size below                    Map below
-  //   Routes below                                       Opacity below
-  // Grouping by domain (toggles vs station-related sliders vs nbhd-related
+  //   [ Toggles ]        |  [ Lanes / kind buttons / Rides ]  |  [ NBHD sliders ]
+  //   NBHD on top           Lanes opacity on top                Map on top
+  //   Stations below        PROTECTED/PAINTED/MISSING           Neighborhood below
+  //   Routes below          Rides (dot size) below
+  //   + infra month dropdown (left column, under Routes)
+  // Grouping by domain (toggles vs bike-lane controls vs nbhd-related
   // sliders) keeps related controls visually adjacent and lets each row
   // share a consistent label width within its column.
   const TOPBAR_ROW_HEIGHT = 20;
   // Buttons are smaller than slider rows — a slider needs vertical room
   // for its thumb, a button doesn't. Toggle column has 3 stacked buttons
-  // plus the infra month dropdown (4 compact rows); the right column's
-  // 3 slider rows (Radius / Map / Opacity) set the height. The toggle
+  // plus the infra month dropdown (4 compact rows); the middle column's
+  // 3 rows (Lanes / kind buttons / Rides) set the height. The toggle
   // column distributes its rows via justify-content: space-between so
   // they spread evenly across the same height.
   const TOGGLE_BUTTON_HEIGHT = 18;
@@ -1346,8 +1404,7 @@ function render({ model, el }) {
 
   /** Show the neighborhood name for `cid` near the cursor; hide if unnamed. */
   const showNbhdTip = (cid, x, y) => {
-    // Names are a geographic concept — don't show them in the UMAP morph.
-    if ((store.spatial_mix.get() || 0) > 0.5 || cid == null) {
+    if (cid == null) {
       nbhdTip.style.display = 'none';
       return;
     }
@@ -1434,10 +1491,16 @@ function render({ model, el }) {
   // track-style bookends (refreshInfra, wired to the model below).
   const infraSelect = document.createElement('select');
   infraSelect.title = 'Bike-infrastructure snapshot month';
+  // Celldega-style month picker: CAPITAL text with a small trailing triangle,
+  // a bit wider than the toggle column so "2026-12" + triangle fit cleanly.
   infraSelect.style.cssText =
-    'width:' + TOGGLE_WIDTH + 'px;height:' + TOGGLE_BUTTON_HEIGHT + 'px;' +
-    'padding:0 2px;border:1px solid #ccc;border-radius:3px;' +
-    'background:#fff;color:#444;font:11px system-ui,sans-serif;' +
+    'width:88px;height:' + TOGGLE_BUTTON_HEIGHT + 'px;' +
+    'padding:0 16px 0 6px;border:1px solid #ccc;border-radius:3px;' +
+    'background:#fff url("data:image/svg+xml;charset=utf-8,' +
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6'%3E" +
+    "%3Cpath d='M0 0l4 6 4-6z' fill='%23666'/%3E%3C/svg%3E\") no-repeat right 5px center;" +
+    'color:#444;font:600 10px system-ui,sans-serif;letter-spacing:0.4px;' +
+    'text-transform:uppercase;appearance:none;-webkit-appearance:none;' +
     'cursor:pointer;box-sizing:border-box;display:none;';
   const refreshInfraSelect = () => {
     const idx = store.infra_index.get();
@@ -1451,7 +1514,7 @@ function render({ model, el }) {
     for (const s of sorted) {
       const opt = document.createElement('option');
       opt.value = String(s.month);
-      opt.textContent = String(s.month);
+      opt.textContent = String(s.month).toUpperCase();
       infraSelect.appendChild(opt);
     }
     const cur = String(store.infra_month.get() || '');
@@ -1478,7 +1541,7 @@ function render({ model, el }) {
   // Every slider row uses the same label width and the same fixed
   // input-track width so the bars line up perfectly across columns and
   // visually read as a single switchboard. Label width is sized to the
-  // longest label ("Spatial ↔ UMAP"); shorter labels left-align inside.
+  // longest label ("Neighborhood"); shorter labels left-align inside.
   const SLIDER_LABEL_W = 88;
   const SLIDER_INPUT_W = 96;
 
@@ -1503,39 +1566,59 @@ function render({ model, el }) {
     return { row, input: inp, valEl: null };
   };
 
-  // ---- Station column: Spatial ↔ UMAP morph (top), Station size (bottom) ----
-  const spatial = makeSliderRow('Spatial \u2194 UMAP');
-  spatial.input.min = '0'; spatial.input.max = '1'; spatial.input.step = '0.01'; spatial.input.value = '0';
-  const slider = spatial.input; // alias kept for downstream syncFromModel writer
-  spatial.input.addEventListener('input', () => {
-    const t = parseFloat(spatial.input.value);
-    store.spatial_mix.set(t);
-    model.set('spatial_mix', t);
-    model.save_changes();
-  });
-  colStation.appendChild(spatial.row);
-  store.stations.subscribe((stations) => {
-    const hasUmap = stations.some((s) => s.umap_lng != null && s.umap_lat != null);
-    spatial.row.style.visibility = hasUmap ? 'visible' : 'hidden';
-  }, { immediate: true });
-
-  const sizeRow = makeSliderRow('Size');
-  sizeRow.input.min = '0.4'; sizeRow.input.max = '2.5'; sizeRow.input.step = '0.05';
-  sizeRow.input.value = String(store.station_size_mult.get());
-  sizeRow.input.addEventListener('input', () => {
-    store.station_size_mult.set(parseFloat(sizeRow.input.value));
+  // ---- Station column: Lanes opacity (top), kind toggles, Rides ----------
+  // (The old Spatial↔UMAP morph slider and the station-size slider were
+  // removed — the map is geographic-only now and stations stay at the default
+  // size; this column carries the bike-infrastructure controls instead.)
+  const lanes = makeSliderRow('Lanes');
+  lanes.input.min = '0'; lanes.input.max = '1.5'; lanes.input.step = '0.05';
+  lanes.input.value = String(store.infra_opacity_mult.get());
+  lanes.input.addEventListener('input', () => {
+    store.infra_opacity_mult.set(parseFloat(lanes.input.value));
     scheduleRender();
   });
-  colStation.appendChild(sizeRow.row);
-  store.show_stations.subscribe((on) => {
-    sizeRow.row.style.opacity = on ? '1' : '0.4';
-    sizeRow.input.disabled = !on;
-  }, { immediate: true });
+  colStation.appendChild(lanes.row);
 
-  // ---- Ride-dot size (left column, under Size) ----------------------------
-  // Scales REAL_RIDE_DOT_RADIUS_PX live. Purely cosmetic (client-side store
-  // knob, not a synced traitlet). Dimmed/disabled when the ride layer is off.
-  const dotRow = makeSliderRow('Dots');
+  // CAPITAL-text kind toggles for the three infrastructure groups:
+  // PROTECTED / PAINTED gate the streamed snapshot's way kinds; MISSING
+  // toggles the computed high-traffic-without-infrastructure candidates.
+  const kindRow = document.createElement('div');
+  kindRow.style.cssText =
+    'display:flex;gap:4px;align-items:center;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
+  const makeKindButton = (label, observable) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = label;
+    btn.style.cssText =
+      'flex:1 1 0;min-width:0;height:22px;padding:0 2px;border:1px solid #ccc;border-radius:3px;'
+      + 'background:#fff;color:#666;font:600 9px system-ui,sans-serif;letter-spacing:0.3px;'
+      + 'text-transform:uppercase;line-height:1;cursor:pointer;transition:all 0.18s;'
+      + 'box-sizing:border-box;overflow:hidden;white-space:nowrap;';
+    const styleBtn = (on) => {
+      btn.style.background = on ? '#1f77b4' : '#fff';
+      btn.style.color = on ? '#fff' : '#666';
+      btn.style.borderColor = on ? '#1f77b4' : '#ccc';
+    };
+    styleBtn(observable.get());
+    btn.addEventListener('click', () => {
+      const next = !observable.get();
+      observable.set(next);
+      styleBtn(next);
+      scheduleRender();
+    });
+    observable.subscribe((v) => styleBtn(v), { immediate: false });
+    return btn;
+  };
+  kindRow.appendChild(makeKindButton('Protected', store.infra_show_protected));
+  kindRow.appendChild(makeKindButton('Painted', store.infra_show_painted));
+  kindRow.appendChild(makeKindButton('Missing', store.infra_show_missing));
+  colStation.appendChild(kindRow);
+
+  // ---- Ride-dot size (under the kind toggles) ------------------------------
+  // Scales REAL_RIDE_DOT_RADIUS_PX live; opens at 2x (the store default).
+  // Purely cosmetic (client-side store knob, not a synced traitlet).
+  // Dimmed/disabled when the ride layer is off.
+  const dotRow = makeSliderRow('Rides');
   dotRow.input.min = '0.3'; dotRow.input.max = '3'; dotRow.input.step = '0.05';
   dotRow.input.value = String(store.ride_dot_scale.get());
   dotRow.input.addEventListener('input', () => {
@@ -1547,39 +1630,9 @@ function render({ model, el }) {
     dotRow.row.style.opacity = on ? '1' : '0.4';
     dotRow.input.disabled = !on;
   }, { immediate: true });
-
-  // ---- Right column: alpha-shape Radius, basemap opacity, NBHD opacity ----
-  // Radius slider indexes into cluster_polygons.levels_miles. Hidden when
-  // no neighborhoods are precomputed for this city.
-  const radiusRow = makeSliderRow('Radius');
-  radiusRow.input.min = '0'; radiusRow.input.max = '0'; radiusRow.input.step = '1'; radiusRow.input.value = '0';
-  const refreshNbhdSlider = () => {
-    const cp = store.cluster_polygons.get() || {};
-    const levels = Array.isArray(cp.levels_miles) ? cp.levels_miles : [];
-    if (!levels.length) {
-      radiusRow.row.style.visibility = 'hidden';
-      return;
-    }
-    radiusRow.row.style.visibility = 'visible';
-    radiusRow.input.max = String(levels.length - 1);
-    const idx = Math.max(0, Math.min(levels.length - 1, store.alpha_index.get() | 0));
-    radiusRow.input.value = String(idx);
-  };
-  radiusRow.input.addEventListener('input', () => {
-    const idx = parseInt(radiusRow.input.value, 10) | 0;
-    store.alpha_index.set(idx);
-    refreshNbhdSlider();
-    model.set('alpha_index', idx);
-    model.save_changes();
-    scheduleRender();
-  });
-  colNbhd.appendChild(radiusRow.row);
-  store.cluster_polygons.subscribe(refreshNbhdSlider, { immediate: true });
-  store.alpha_index.subscribe(refreshNbhdSlider, { immediate: false });
-  store.show_neighborhoods.subscribe((on) => {
-    radiusRow.row.style.opacity = on ? '1' : '0.4';
-    radiusRow.input.disabled = !on;
-  }, { immediate: true });
+  // ---- Right column: basemap opacity, neighborhood opacity ----
+  // (The alpha-shape Radius slider was removed — the neighborhood radius
+  // stays at the Python default alpha_index all the time.)
 
   // Basemap opacity is independent of the neighborhood toggle. Its default of
   // 0.1 makes dense station/route views easier to read while retaining street
@@ -1593,11 +1646,11 @@ function render({ model, el }) {
   });
   colNbhd.appendChild(mapRow.row);
 
-  // Opacity slider: full range 0 → 1 so the user can make the neighborhood
-  // fills entirely transparent or fully opaque. It scales the FILL alpha (the
-  // outlines are disabled). Default 0.4 lands on the subtle look that works
-  // well as a starting point.
-  const opacityRow = makeSliderRow('Opacity');
+  // Neighborhood slider (renamed from "Opacity"): full range 0 → 1 so the
+  // user can make the neighborhood fills entirely transparent or fully
+  // opaque. It scales the FILL alpha (the outlines are disabled). Default
+  // 0.4 lands on the subtle look that works well as a starting point.
+  const opacityRow = makeSliderRow('Neighborhood');
   opacityRow.input.min = '0'; opacityRow.input.max = '1'; opacityRow.input.step = '0.05';
   opacityRow.input.value = String(store.nbhd_opacity_mult.get());
   opacityRow.input.addEventListener('input', () => {
@@ -1610,16 +1663,9 @@ function render({ model, el }) {
     opacityRow.input.disabled = !on;
   }, { immediate: true });
 
-  // Map background fades from the basemap-matched grey toward pure white as we
-  // morph into UMAP space (where the basemap tiles fade out and a flat white
-  // canvas reads cleaner).
-  store.spatial_mix.subscribe((mix) => {
-    const t = Math.max(0, Math.min(1, Number(mix) || 0));
-    const r = Math.round(226 + (255 - 226) * t);
-    const g = Math.round(228 + (255 - 228) * t);
-    const b = Math.round(232 + (255 - 232) * t);
-    mapHolder.style.background = `rgb(${r},${g},${b})`;
-  }, { immediate: true });
+  // Static basemap-matched grey background (the old UMAP morph faded this
+  // toward white; the morph is gone).
+  mapHolder.style.background = 'rgb(226,228,232)';
 
   mapHolder.addEventListener('mouseleave', () => {
     clearTimeout(hoverTimer);
@@ -2336,7 +2382,6 @@ function render({ model, el }) {
       version: renderVersion,
     });
     const hasSel = Boolean(focus) || highlights.size > 0;
-    const spatialMix = store.spatial_mix.get();
     const hoveredCluster = store.hovered_cluster.get();
     const pinnedCluster = store.pinned_cluster.get();
     // Set of cluster ids whose neighborhood should be visually emphasized
@@ -2367,27 +2412,12 @@ function render({ model, el }) {
     const stationFocusCluster = hoveredCluster != null
       ? hoveredCluster
       : (pinnedCluster != null ? pinnedCluster : null);
+    // Geographic-only layout: stations sit at their real lng/lat (the old
+    // UMAP morph interpolated toward embedding coordinates — removed with
+    // the spatial_mix slider).
     const posLookup = {};
-    let geoSumLng = 0, geoSumLat = 0, umapSumLng = 0, umapSumLat = 0, umapN = 0;
     for (const s of stations) {
-      geoSumLng += Number(s.lng); geoSumLat += Number(s.lat);
-      if (s.umap_lng != null && s.umap_lat != null) {
-        umapSumLng += Number(s.umap_lng); umapSumLat += Number(s.umap_lat); umapN += 1;
-      }
-    }
-    const n = stations.length || 1;
-    const geoCenterLng = geoSumLng / n, geoCenterLat = geoSumLat / n;
-    const umapCenterLng = umapN ? umapSumLng / umapN : geoCenterLng;
-    const umapCenterLat = umapN ? umapSumLat / umapN : geoCenterLat;
-    const dLng = geoCenterLng - umapCenterLng, dLat = geoCenterLat - umapCenterLat;
-    for (const s of stations) {
-      const t = spatialMix;
-      const hasUmap = s.umap_lng != null && s.umap_lat != null;
-      const uLng = hasUmap ? Number(s.umap_lng) + dLng : Number(s.lng);
-      const uLat = hasUmap ? Number(s.umap_lat) + dLat : Number(s.lat);
-      const lng = Number(s.lng) * (1 - t) + uLng * t;
-      const lat = Number(s.lat) * (1 - t) + uLat * t;
-      posLookup[s.name] = [lng, lat];
+      posLookup[s.name] = [Number(s.lng), Number(s.lat)];
     }
     const { out, inn } = getLinkedWeights();
     const highlightKey = Array.from(highlights).sort().join('|');
@@ -2399,7 +2429,7 @@ function render({ model, el }) {
       .map(([k, v]) => `${k}:${v}`)
       .sort()
       .join('|');
-    const styleKey = `${focus}__${highlightKey}__${outKey}__${inKey}__${hasSel}__${spatialMix}__${hoveredCluster}__${pinnedCluster}__${selectionKind || ''}`;
+    const styleKey = `${focus}__${highlightKey}__${outKey}__${inKey}__${hasSel}__${hoveredCluster}__${pinnedCluster}__${selectionKind || ''}`;
 
     let peakLinkWeight = 0;
     for (const v of out.values()) peakLinkWeight = Math.max(peakLinkWeight, v);
@@ -2423,9 +2453,7 @@ function render({ model, el }) {
     const palRgb = resolvePaletteRgb(store);
 
     // ---- Street-network route overlays (routes_payload) ------------------
-    // Street geometry is meaningless once the layout morphs toward UMAP,
-    // so overlays hide when the spatial_mix slider moves off 0. The
-    // overlays light up as soon as *either* piece lands: the street-traffic
+    // The overlays light up as soon as *either* piece lands: the street-traffic
     // polylines (edges.parquet) or the OD route tables (routes.parquet,
     // which drive the selection highlight).
     const routesPayload = store.routes_payload.get() || {};
@@ -2434,14 +2462,11 @@ function render({ model, el }) {
     const hasRouteEdges =
       Array.isArray(routesPayload.route_edges) && routesPayload.route_edges.length > 0;
     const routesActive =
-      Boolean(store.show_routes.get()) &&
-      spatialMix < 0.02 &&
-      (hasRoutePaths || hasRouteEdges);
+      Boolean(store.show_routes.get()) && (hasRoutePaths || hasRouteEdges);
 
     // ---- Real-ride playback inputs (rides_payload from Python) ----------
-    // Street geometry is meaningless in the UMAP morph and real rides must
-    // follow real streets, so playback activates only in geographic mode
-    // with OD routes shipped. The playhead itself lives in `realPlayer` and
+    // Real rides must follow real streets, so playback activates only with
+    // OD routes shipped. The playhead itself lives in `realPlayer` and
     // survives re-renders; only this cached input snapshot is rebuilt.
     // NB: `show_real_rides` is deliberately *not* part of this gate — it
     // is the user's play/pause toggle, and requiring it here made the play
@@ -2451,7 +2476,7 @@ function render({ model, el }) {
     const ridesP = store.rides_payload.get() || {};
     const odRouteGeom = hasRoutePaths ? routeGeomFor(routesPayload) : null;
     const realActive =
-      spatialMix < 0.02 && Boolean(odRouteGeom) && isValidRidesPayload(ridesP);
+      Boolean(odRouteGeom) && isValidRidesPayload(ridesP);
     if (realActive) {
       const stationCluster = new Map();
       for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
@@ -2557,48 +2582,26 @@ function render({ model, el }) {
     }
 
     // ---- Alpha-shape neighborhood polygons (rendered below stations) ----
-    // We only morph vertices when spatial_mix > 0 to keep the common case fast.
     const cp = store.cluster_polygons.get() || {};
     const showNbhd = store.show_neighborhoods.get();
     const alphaIdx = Math.max(0, Math.min(
       (cp.levels_miles?.length || 1) - 1,
       Number(store.alpha_index.get()) | 0,
     ));
-    // polyData: one entry per (cluster, polygon-part). Vertices morph between
-    // geo and UMAP space when the spatial slider moves, but we also fade the
-    // whole layer toward 0 alpha as we approach UMAP — alpha shapes computed
-    // in geographic space don't carry semantic meaning once they're warped
-    // into the UMAP layout.
+    // polyData: one entry per (cluster, polygon-part). Rings are geographic
+    // only now (the old geo<->UMAP vertex morph went with the spatial_mix
+    // slider); the Neighborhood opacity slider scales the fill alpha.
     const polyData = [];
     if (showNbhd && Array.isArray(cp.polygons) && cp.polygons.length) {
-      const t = spatialMix;
-      const useUmap = t > 0;
       for (const cluster of cp.polygons) {
         const byLevel = cluster.by_level || [];
         const polys = byLevel[alphaIdx] || [];
         for (let pi = 0; pi < polys.length; pi += 1) {
           const p = polys[pi];
-          const geoRings = p.geo || [];
-          const umapRings = p.umap || [];
-          // deck.gl PolygonLayer accepts [outer, hole1, hole2, ...]; each ring [[lng,lat],...]
-          let rings;
-          if (!useUmap) {
-            rings = geoRings;
-          } else {
-            rings = geoRings.map((ring, ri) => {
-              const uring = umapRings[ri] || ring;
-              return ring.map(([lng, lat], vi) => {
-                const u = uring[vi] || [lng, lat];
-                const ulng = Number(u[0]) + dLng;
-                const ulat = Number(u[1]) + dLat;
-                return [Number(lng) * (1 - t) + ulng * t, Number(lat) * (1 - t) + ulat * t];
-              });
-            });
-          }
           polyData.push({
             cluster_id: cluster.cluster_id,
             poly_id: pi,
-            polygon: rings,
+            polygon: p.geo || [],
           });
         }
       }
@@ -2608,14 +2611,12 @@ function render({ model, el }) {
     // updateTriggers (Set identity isn't enough — we need a value-based key).
     const derivedKey = [...derivedClusters].sort((a, b) => a - b).join(',');
     const isDerived = (cid) => derivedClusters.has(cid);
-    // Linear fade as we morph toward UMAP — geo alpha shapes lose meaning once
-    // they're warped, so by spatial_mix=1 the layer is fully invisible. The
-    // user-controlled nbhd_opacity_mult (0..1) is folded into the same scalar
-    // so the slider acts on the FILL alpha: 0 = fully transparent, 1 = full
-    // opacity, default 0.4 = subtle. (Neighborhoods are filled-only now — the
+    // The user-controlled Neighborhood opacity slider (nbhd_opacity_mult,
+    // 0..1) is the layer's fade: 0 = fully transparent, 1 = full opacity,
+    // default 0.4 = subtle. (Neighborhoods are filled-only now — the
     // outline/stroke is disabled — so the slider has a single thing to scale.)
     const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
-    const nbhdFade = Math.max(0, 1 - spatialMix) * nbhdOpacityMult;
+    const nbhdFade = nbhdOpacityMult;
     // Neighborhoods render as FILLED polygons (no outline — the stroke is
     // disabled below), so the fill carries the whole visual. The user's
     // opacity slider (nbhdOpacityMult, folded into nbhdFade above) scales the
@@ -2639,10 +2640,10 @@ function render({ model, el }) {
       id: `bike-cluster-nbhd-${alphaIdx}`,
       data: polyData,
       visible: showNbhd && polyData.length > 0 && nbhdFade > 0.001,
-      // Pick while the layer is meaningfully present: not faded into UMAP
-      // and not dialed to (near-)transparent. The opacity threshold is
-      // intentionally low so hover still works at the default 0.4.
-      pickable: (1 - spatialMix) > 0.5 && nbhdOpacityMult > 0.05,
+      // Pick while the layer is meaningfully present: not dialed to
+      // (near-)transparent. The opacity threshold is intentionally low so
+      // hover still works at the default 0.4.
+      pickable: nbhdOpacityMult > 0.05,
       // Filled-only neighborhoods: the stroke is off so no outline reads, and
       // the fill carries the visual. `filled` stays true so the interior is
       // pickable and NBHD polygon clicks keep working.
@@ -2673,10 +2674,10 @@ function render({ model, el }) {
         // alphaIdx is not here — the layer id already changes with it, so
         // deck.gl will instantiate a fresh layer rather than retriggering
         // attribute updates against stale geometry.
-        getFillColor: [derivedKey, palRgb, spatialMix, nbhdOpacityMult, renderVersion],
-        getLineColor: [derivedKey, palRgb, spatialMix, nbhdOpacityMult, renderVersion],
-        getLineWidth: [derivedKey, spatialMix, nbhdOpacityMult, renderVersion],
-        getPolygon: [spatialMix, renderVersion],
+        getFillColor: [derivedKey, palRgb, nbhdOpacityMult, renderVersion],
+        getLineColor: [derivedKey, palRgb, nbhdOpacityMult, renderVersion],
+        getLineWidth: [derivedKey, nbhdOpacityMult, renderVersion],
+        getPolygon: [renderVersion],
       },
       onHover: (info) => {
         const cid = info.object ? info.object.cluster_id : null;
@@ -2825,7 +2826,7 @@ function render({ model, el }) {
         getFillColor: [styleKey, renderVersion],
         getLineColor: [styleKey, renderVersion],
         getLineWidth: [styleKey, renderVersion],
-        getPosition: [spatialMix, renderVersion],
+        getPosition: [renderVersion],
       },
       onHover: (info) => {
         const cid = info.object ? info.object.cluster_id : null;
@@ -2908,12 +2909,11 @@ function render({ model, el }) {
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0),
     );
-    // The Map slider controls geographic context at spatial_mix=0; as the
-    // layout morphs into UMAP, the basemap still fades out completely.
-    const basemapAlpha = Math.round(255 * basemapOpacity * (1 - spatialMix));
+    // The Map slider controls geographic context (basemap tile alpha).
+    const basemapAlpha = Math.round(255 * basemapOpacity);
     // Street-traffic polylines, drawn between the neighborhood polygons and
-    // the selection highlights. Null when routes are off or the layout is
-    // morphed toward UMAP. (Intersection hotspot dots were removed — they sat
+    // the selection highlights. Null when routes are off.
+    // (Intersection hotspot dots were removed — they sat
     // on the routes in the same red and read as clutter; the moving ride dots
     // are the wanted signal.)
     // A street or station selection hides the full red traffic network so the
@@ -2925,20 +2925,30 @@ function render({ model, el }) {
         !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size)) ||
       (selectionKind === 'station' && Boolean(String(focus || '').trim()));
     const routeStreetLayer = routesActive && !selHidesTraffic
-      ? makeRouteTrafficLayer(routesPayload, 1 - spatialMix)
+      ? makeRouteTrafficLayer(routesPayload, 1)
       : null;
-    // Gray infrastructure shadow: independent of the Routes toggle and of
-    // selections (it stays visible while a selection hides the red network —
-    // it *is* the geographic framing), but hidden in the UMAP morph like the
-    // other geographic overlays.
-    const infraLayer = spatialMix < 0.02 ? makeInfraLayer(routesPayload, 1 - spatialMix) : null;
+    // Bike infrastructure: independent of the Routes toggle and of selections
+    // (it stays visible while a selection hides the red network — it *is* the
+    // geographic framing). Green protected bookends + lighter painted kinds,
+    // scaled by the Lanes opacity slider and gated by the kind buttons.
+    const infraLayer = makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
+      protected: store.infra_show_protected.get(),
+      painted: store.infra_show_painted.get(),
+    });
+    // "Missing" candidates: bright-orange runs of high-traffic street with no
+    // protected/painted infrastructure nearby (computed offline, streamed from
+    // the month sidecar's candidates.parquet). Drawn ABOVE the red network so
+    // it reads even on the busy corridors it flags; MISSING button toggles it.
+    const candidateLayer = store.infra_show_missing.get()
+      ? makeCandidateLayer(store.candidates.get())
+      : null;
     // Selection rule: a single station or single matrix cell draws its real
     // route(s); a *multi-station* selection (neighborhood polygon, dendrogram
     // branch, category band) instead filters the real-ride player to trips
     // touching the set (see realRideFilterForSelection) and draws no route
     // polylines — the filtered ride dots *are* the in/out traffic view.
     const multiStationSel = isMultiStationSelection(selectionKind);
-    const highlightData = routesActive && spatialMix < 0.5 && !multiStationSel
+    const highlightData = routesActive && !multiStationSel
       ? computeHighlightRows(
           routesPayload,
           routeHighlight,
@@ -2950,8 +2960,8 @@ function render({ model, el }) {
     // in/out routes, dendrogram click = the routes inside the selection).
     // This is the *only* selection flow rendering — the straight crow-flies
     // flow lines were removed entirely. Highlighting is meaningful only while
-    // the geographic layout + routes are visible.
-    const highlightLayers = makeRouteHighlightLayers(highlightData, 1 - spatialMix);
+    // routes are visible.
+    const highlightLayers = makeRouteHighlightLayers(highlightData, 1);
 
     // Non-rides layers in render order. We cache this so the rides rAF
     // can append a fresh rides layer without redoing the work above.
@@ -2964,6 +2974,7 @@ function render({ model, el }) {
       polygons,
       ...(infraLayer ? [infraLayer] : []),
       ...(routeStreetLayer ? [routeStreetLayer] : []),
+      ...(candidateLayer ? [candidateLayer] : []),
       ...(highlightLayers || []),
       points,
     ];
@@ -3064,7 +3075,15 @@ function render({ model, el }) {
     };
 
     if (!deck) {
-      deck = new Deck({ ...props, initialViewState: fitViewState(stations, store.fit_zoom_min.get()) });
+      deck = new Deck({
+        ...props,
+        initialViewState: fitViewState(
+          stations,
+          store.fit_zoom_min.get(),
+          store.fit_center_lat.get(),
+          store.fit_center_lng.get(),
+        ),
+      });
       log(store, 'deck init', 'stations', stations.length);
       pendingProps = null;
       return;
@@ -3138,7 +3157,8 @@ function render({ model, el }) {
     store.height,
     store.palette_rgb,
     store.matrix_axis_slice,
-    store.spatial_mix,
+    store.infra_opacity_mult,
+    store.candidates,
     store.cluster_polygons,
     store.alpha_index,
     store.show_neighborhoods,
@@ -3516,6 +3536,7 @@ function render({ model, el }) {
           store.routes_payload.set({ ...keepInfra, ...s.routes });
         }
         if (s.rides) store.rides_payload.set(s.rides);
+        if (s.candidates) store.candidates.set(s.candidates);
         if (s.edges || s.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({
@@ -3633,9 +3654,6 @@ function render({ model, el }) {
     store.width.set(model.get('width') || 560);
     store.height.set(model.get('height') || 800);
     store.debug.set(Boolean(model.get('debug')));
-    const mixVal = model.get('spatial_mix') || 0;
-    store.spatial_mix.set(mixVal);
-    slider.value = String(mixVal);
     const cp = model.get('cluster_polygons') || {};
     store.cluster_polygons.set(cp && typeof cp === 'object' ? cp : {});
     const ai = Number(model.get('alpha_index'));
@@ -3645,6 +3663,10 @@ function render({ model, el }) {
     store.full_page.set(Boolean(model.get('full_page') ?? false));
     const fzm = Number(model.get('fit_zoom_min'));
     store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
+    const fcl = Number(model.get('fit_center_lat'));
+    store.fit_center_lat.set(Number.isFinite(fcl) ? fcl : 0);
+    const fcg = Number(model.get('fit_center_lng'));
+    store.fit_center_lng.set(Number.isFinite(fcg) ? fcg : 0);
     const ii = model.get('infra_index');
     store.infra_index.set(ii && typeof ii === 'object' ? ii : null);
     store.infra_month.set(String(model.get('infra_month') || ''));
@@ -3713,6 +3735,8 @@ function render({ model, el }) {
     'show_stations',
     'full_page',
     'fit_zoom_min',
+    'fit_center_lat',
+    'fit_center_lng',
     'routes_payload',
     'show_routes',
     'rides_payload',

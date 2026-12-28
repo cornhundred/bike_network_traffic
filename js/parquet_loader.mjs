@@ -223,9 +223,10 @@ export function routesPayloadFromColumns(cols) {
  * 3. edges + hotspots — street-traffic overlay, fetched concurrently with
  *    the routes so the corridors appear as soon as their file lands.
  *
- * ``state`` is ``{manifest, routes, edges, hotspots, rides, totalRoutes,
- * loadedRoutes}``. Returns a cancel function. Never throws: failures go to
- * ``onError`` so a flaky host degrades to "no routes" instead of a dead map.
+ * ``state`` is ``{manifest, routes, edges, hotspots, rides, candidates,
+ * totalRoutes, loadedRoutes}``. Returns a cancel function. Never throws:
+ * failures go to ``onError`` so a flaky host degrades to "no routes" instead
+ * of a dead map.
  */
 export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
   const base = String(baseUrl || "").replace(/\/+$/, "");
@@ -236,6 +237,7 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     edges: null,
     hotspots: null,
     rides: null,
+    candidates: null,
     totalRoutes: 0,
     loadedRoutes: 0,
   };
@@ -336,6 +338,27 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     emit();
   };
 
+  // "Missing infrastructure" candidates (whole file; optional — sidecars
+  // exported before the candidates pipeline simply lack the manifest entry,
+  // and the widget's MISSING layer stays empty). Same coords encoding as
+  // routes.parquet: flat [lng, lat, ...] per row + trips weight.
+  const loadCandidates = async () => {
+    const cf = state.manifest.files["candidates.parquet"];
+    if (!cf || !(Number(cf.bytes) > 0)) return;
+    const { out } = await readParquetRows(`${base}/candidates.parquet`, Number(cf.bytes));
+    if (cancelled) return;
+    const { flat, offsets } = listParts(out.coords);
+    const paths = reshapeCoords(flat, offsets, out.trips.length);
+    const cands = [];
+    for (let i = 0; i < out.trips.length; i += 1) {
+      const path = paths[i];
+      if (!Array.isArray(path) || path.length < 2) continue;
+      cands.push({ path, trips: Number(out.trips[i]) || 0 });
+    }
+    state.candidates = cands;
+    emit();
+  };
+
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -352,6 +375,7 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["rides.parquet"]) tasks.push(loadRides());
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
+      if (files["candidates.parquet"]) tasks.push(loadCandidates());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;

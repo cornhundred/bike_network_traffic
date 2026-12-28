@@ -174,6 +174,11 @@ def _write_demo_page(
     # default city-level landing view.
     if not synthetic and str(manifest.get("city", "")).lower() == "boston":
         flow.fit_zoom_min = 11.5
+        # Boston's station bounds stretch to the northern suburbs (lat mid
+        # ~42.395), which lands the generic auto-fit north of the core. Bias
+        # the landing center south so Roxbury / South End are in frame.
+        flow.fit_center_lat = 42.350
+        flow.fit_center_lng = -71.078
 
     # Bike-infrastructure snapshot registry: embed data/<city>/infra/index.json
     # so the widget's topbar offers the month dropdown; snapshot parquets

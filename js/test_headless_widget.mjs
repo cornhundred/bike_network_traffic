@@ -159,7 +159,7 @@ const render = widgetModule.default.render;
 const model = makeModel({
   click_info: {}, selected_rows: [], selected_cols: [], matrix_axis_slice: {},
   stations, palette_rgb: [], edge_index: {},
-  width: 560, height: 800, debug: false, spatial_mix: 0.0,
+  width: 560, height: 800, debug: false,
   cluster_polygons: {}, alpha_index: 6,
   show_neighborhoods: true, show_stations: true, full_page: false,
   routes_payload: {}, show_routes: true, rides_payload: {}, show_real_rides: false,
@@ -304,7 +304,7 @@ if (stationLayer && stationLayer.onClick && names.length) {
     const model2 = makeModel({
       click_info: {}, selected_rows: [], selected_cols: [], matrix_axis_slice: {},
       stations, palette_rgb: [], edge_index: {},
-      width: 900, height: 600, debug: false, spatial_mix: 0.0,
+      width: 900, height: 600, debug: false,
       cluster_polygons: {}, alpha_index: 6,
       show_neighborhoods: true, show_stations: true, full_page: true,
       routes_payload: {}, show_routes: true, rides_payload: {}, show_real_rides: false,
@@ -387,20 +387,59 @@ if (stationLayer && stationLayer.onClick && names.length) {
     console.log('[check] infra bookends: no registry for this city; skipped');
   } else if (infra) {
     const c0 = infra.getColor(infra.data[0]);
-    const grayish = Math.abs(c0[0] - c0[1]) < 15 && Math.abs(c0[1] - c0[2]) < 15;
+    // Protected bookends draw bike-lane green; painted kinds draw gray-green.
+    const neutral = Math.abs(c0[0] - c0[1]) < 15 && Math.abs(c0[1] - c0[2]) < 15;
+    const greenish = c0[1] > c0[0] + 20 && c0[1] > c0[2] + 20;
     const shapeOk = infra.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
     // Let any in-flight/last sidecar emits + coalesced renders land, then
     // require the most recent deck call to still carry the layer.
     await sleep(2500);
     const finalCalls = (globalThis.__deckCalls || []).filter((c) => c.layers);
     const still = findInfra(finalCalls.slice(Math.max(0, finalCalls.length - 5)));
-    const ok = grayish && c0[3] > 0 && shapeOk && Boolean(still);
+    const ok = (neutral || greenish) && c0[3] > 0 && shapeOk && Boolean(still);
     console.log(
       `[check] infra bookends: data=${infra.data.length} color=${JSON.stringify(c0)} ` +
       `finalState=${still ? 'present' : 'CLOBBERED'} -> ${ok ? 'OK' : 'FAIL'}`,
     );
   } else {
     console.log('[check] infra bookends: bike-infra layer never appeared -> FAIL');
+  }
+}
+
+// ---- missing-infrastructure candidates check --------------------------------
+// candidates.parquet is optional (sidecars exported before the pipeline lack
+// it -> skipped); when present the widget must stream it from the manifest
+// and draw it as bright orange runs.
+{
+  let hasCandsFile = false;
+  try {
+    readFileSync(join(REL, 'candidates.parquet'));
+    hasCandsFile = true;
+  } catch {
+    hasCandsFile = false;
+  }
+  let cands = null;
+  for (let i = 0; i < 20 && !cands; i += 1) {
+    await sleep(500);
+    const cs = (globalThis.__deckCalls || []).filter((c) => c.layers);
+    for (let j = cs.length - 1; j >= 0 && !cands; j -= 1) {
+      const l = (cs[j].layers || []).find((x) => x.id === 'bike-candidates');
+      if (l && l.data && l.data.length) cands = l;
+    }
+  }
+  if (!hasCandsFile) {
+    console.log('[check] missing candidates: no candidates.parquet for this sidecar; skipped');
+  } else if (cands) {
+    const c0 = cands.getColor(cands.data[0]);
+    const orange = c0[0] > 200 && c0[1] > 60 && c0[1] < 190 && c0[2] < 90 && c0[3] > 0;
+    const shapeOk = cands.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
+    const ok = orange && shapeOk;
+    console.log(
+      `[check] missing candidates: runs=${cands.data.length} color=${JSON.stringify(c0)} ` +
+      `-> ${ok ? 'OK' : 'FAIL'}`,
+    );
+  } else {
+    console.log('[check] missing candidates: bike-candidates layer never appeared -> FAIL');
   }
 }
 
