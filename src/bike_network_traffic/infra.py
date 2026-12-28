@@ -11,18 +11,20 @@ ways whose tags mark bike infrastructure, classifying each into:
 ======================  ==================================================
 kind                    OSM tags
 ======================  ==================================================
-``protected``           ``cycleway=track|trace|opposite_track`` or
-                        ``separated=barrier|fence|chain|obstacle|...``
+``protected``           ``cycleway=track|trace|opposite_track``,
+                        ``separated=barrier|fence|chain|obstacle|...``, or
+                        ``highway=cycleway`` (the way itself is a dedicated
+                        cycleway — Somerville's Community Path, the Alewife
+                        Brook Parkway Path, ...)
 ``lane``                ``cycleway=lane|added`` (painted bike lane)
 ``contraflow``          ``cycleway=opposite|opposite_lane``
 ``shared``              ``cycleway=shared|marked`` or
                         ``cycle_street=shared_lane_markings`` (sharrow)
-``path``                ``highway=cycleway``, or ``highway=path`` /
-                        ``footway`` / ``pedestrian`` with ``bicycle=``
-                        ``designated``/``permissive``/``yes`` (shared /
-                        multi-use / bike-designated walk-only paths —
-                        greenways, rail-trails, the West Side Bike
-                        Highway, the Minuteman Branch, ...)
+``path``                ``highway=path`` / ``footway`` / ``pedestrian``
+                        with ``bicycle=`` ``designated``/``permissive``/
+                        ``yes`` (shared / multi-use / bike-designated
+                        walk-only paths — greenways, rail-trails, the West
+                        Side Bike Highway, the Minuteman Branch, ...)
 ======================  ==================================================
 
 Output rows are ``{coords: [lng, lat, ...], kind, name}`` — the same
@@ -99,7 +101,11 @@ def classify_bike_infra(tags: dict[str, str]) -> str | None:
 
     highway = (tags.get("highway") or "").strip()
     if highway == "cycleway":
-        consider("path")
+        # A ``highway=cycleway`` way IS the facility — a dedicated cycleway
+        # (Somerville's Community Path, the Alewife Brook Parkway Path, ...).
+        # Even unmapped-as-separated (``segregated=no`` is common), it is
+        # protected riding infrastructure, not a painted lane or a share.
+        consider("protected")
     bicycle = (tags.get("bicycle") or "").strip().lower()
     if highway in _WALK_HIGHWAYS and bicycle in _BIKE_WAY_VALUES:
         consider("path")

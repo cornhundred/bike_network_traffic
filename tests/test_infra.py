@@ -42,8 +42,16 @@ def test_sharrow_markings_tag():
     assert classify_bike_infra({"cycle_street": "shared_lane_markings"}) == "shared"
 
 
-def test_path_cycleway_highway():
-    assert classify_bike_infra({"highway": "cycleway"}) == "path"
+def test_dedicated_cycleway_highway_is_protected():
+    """``highway=cycleway`` IS the facility (Community Path, Alewife Parkway
+    Path class) — dark-green protected, not a light-green shared path."""
+    assert classify_bike_infra({"highway": "cycleway"}) == "protected"
+    assert (
+        classify_bike_infra(
+            {"highway": "cycleway", "bicycle": "designated", "segregated": "no"}
+        )
+        == "protected"
+    )
 
 
 def test_path_designated():
