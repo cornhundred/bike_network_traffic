@@ -41,10 +41,11 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPORT_SCRIPT = REPO_ROOT / "scripts" / "export_month_parquet.py"
-# The processed dataset lives in the companion data repo; committed pages
-# stream it through GitHub's raw endpoint (CORS `*` + range requests).
+# The processed dataset lives in the HF dataset mirror (backlog home; the
+# GitHub data repo remains a mirror). Committed pages stream it through
+# HF's resolve endpoint (302 -> signed CDN URL, CORS `*` + range requests).
 DEFAULT_DATA_BASE = (
-    "https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main"
+    "https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"
 )
 
 

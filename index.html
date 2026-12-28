@@ -291,12 +291,12 @@
     var year = document.getElementById('year-select');
     var frame = document.getElementById('city-frame');
     var openWidget = document.getElementById('open-widget');
-    // The processed dataset lives in the companion data repo and is served
-    // through GitHub's raw endpoint (CORS `*` + range requests, verified);
-    // registries are fetched from there first, falling back to the local
-    // data/ tree for dev checkouts.
+    // The processed dataset lives in the HF dataset mirror (the backlog
+    // home; github.com/cornhundred/bike_network_traffic_data remains a
+    // mirror); registries are fetched from there first, falling back to the
+    // local data/ tree for dev checkouts.
     var DATA_BASE =
-      'https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main';
+      'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     function monthLabel(ym) {

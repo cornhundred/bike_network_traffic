@@ -14,7 +14,7 @@ Usage::
 
     # Committed pages that stream the dataset from the data repo:
     .venv/bin/python scripts/export_year_parquet.py boston 2025 \
-        --data-base https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main
+        --data-base https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main
 
 The year sidecar manifest carries ``month=0`` + ``aggregation: "year"`` + the
 list of months actually aggregated (partial years are fine). The demo pages

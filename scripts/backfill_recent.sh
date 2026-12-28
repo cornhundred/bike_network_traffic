@@ -19,10 +19,10 @@ PY=.venv/bin/python
 MIN_FREE_GB=${MIN_FREE_GB:-6}
 FROM=${FROM:-2025-01}
 CITIES=${CITIES:-"boston dc chicago nyc"}
-# Committed pages stream the processed dataset from the companion data repo
-# (raw.githubusercontent — CORS `*` + range requests). Set DATA_BASE='' for
+# Committed pages stream the processed dataset from the HF dataset mirror
+# (302 -> signed CDN URL, CORS `*` + range requests). Set DATA_BASE='' for
 # legacy page-relative sidecars.
-DATA_BASE=${DATA_BASE-"https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main"}
+DATA_BASE=${DATA_BASE-"https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"}
 
 free_gb() { df -g . | awk 'NR==2 {print $4}'; }
 

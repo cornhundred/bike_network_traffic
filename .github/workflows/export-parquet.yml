@@ -52,8 +52,8 @@ jobs:
       - name: Export month
         run: |
           # Committed-pages mode: the demo pages stream the dataset from the
-          # companion data repo's raw endpoint (CORS `*` + range requests).
-          DATA_BASE="https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main"
+          # HF dataset mirror (302 -> signed CDN URL, CORS `*` + range requests).
+          DATA_BASE="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"
           .venv/bin/python scripts/export_month_parquet.py \
             "${{ inputs.city }}" "${{ inputs.year }}" "${{ inputs.month }}" \
             --out "data/${{ inputs.city }}/${{ inputs.year }}-$(printf '%02d' '${{ inputs.month }}')" \
