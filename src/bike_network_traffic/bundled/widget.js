@@ -56670,7 +56670,6 @@ function render({ model, el }) {
     "debug",
     "palette_rgb",
     "matrix_axis_slice",
-    "spatial_mix",
     "cluster_polygons",
     "alpha_index",
     "show_neighborhoods",
