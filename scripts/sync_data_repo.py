@@ -11,6 +11,13 @@ Usage::
     .venv/bin/python scripts/sync_data_repo.py            # copy + commit
     .venv/bin/python scripts/sync_data_repo.py --push     # ...and publish
     .venv/bin/python scripts/sync_data_repo.py --cities boston dc
+    .venv/bin/python scripts/sync_data_repo.py --hf       # ...and mirror to HF
+
+``--hf`` mirrors the synced tree to the Hugging Face dataset
+``cornhundred/bike_network_traffic_data`` (the backlog home — no 2 GiB push
+limit). ``hf upload`` is diff-based: it checks every file but transfers only
+new/changed ones, so monthly syncs upload just the new months. Requires the
+``hf`` CLI authenticated (``hf auth login``).
 
 The data repo checkout must exist with ``origin`` pointed at
 github.com/cornhundred/bike_network_traffic_data::
@@ -113,11 +120,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--cities", nargs="*", default=None, help="subset of cities (default: all)")
     ap.add_argument("--push", action="store_true", help="git push after committing")
+    ap.add_argument(
+        "--hf",
+        action="store_true",
+        help=(
+            "mirror the synced tree to the HF dataset (diff-based `hf upload`; "
+            "runs even when git has nothing new to commit)"
+        ),
+    )
+    ap.add_argument(
+        "--hf-repo",
+        default="cornhundred/bike_network_traffic_data",
+        help="HF dataset repo id (default: cornhundred/bike_network_traffic_data)",
+    )
     ap.add_argument("--message", default=None, help="commit message (default: 'data: sync <date>')")
     args = ap.parse_args(argv)
 
     changed = sync(args.data_root, args.repo, args.cities)
     print(f"synced {len(changed)} dataset entries into {args.repo}")
+
+    if args.hf:
+        if not shutil.which("hf"):
+            raise SystemExit("hf CLI not found — install: curl -LsSf https://hf.co/cli/install.sh | bash")
+        subprocess.run(
+            ["hf", "upload", args.hf_repo, str(args.repo), "--type", "dataset"],
+            check=True,
+        )
+        print(f"mirrored to https://huggingface.co/datasets/{args.hf_repo}")
 
     subprocess.run(["git", "add", "-A"], cwd=args.repo, check=True)
     status = subprocess.run(
