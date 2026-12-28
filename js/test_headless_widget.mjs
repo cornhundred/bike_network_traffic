@@ -406,10 +406,12 @@ if (stationLayer && stationLayer.onClick && names.length) {
   }
 }
 
-// ---- missing-infrastructure candidates check --------------------------------
+// ---- gaps (orange) candidates check -----------------------------------------
 // candidates.parquet is optional (sidecars exported before the pipeline lack
-// it -> skipped); when present the widget must stream it from the manifest
-// and draw it as bright orange runs.
+// it -> skipped); when present the widget must stream it from the manifest and
+// draw it as bright orange runs. The GAPS layer is OFF by default (the green
+// infrastructure framing is the default view): assert it never renders until
+// the CAPITAL GAPS text button is clicked.
 {
   let hasCandsFile = false;
   try {
@@ -418,28 +420,58 @@ if (stationLayer && stationLayer.onClick && names.length) {
   } catch {
     hasCandsFile = false;
   }
-  let cands = null;
-  for (let i = 0; i < 20 && !cands; i += 1) {
-    await sleep(500);
+  const findGaps = () => {
     const cs = (globalThis.__deckCalls || []).filter((c) => c.layers);
-    for (let j = cs.length - 1; j >= 0 && !cands; j -= 1) {
-      const l = (cs[j].layers || []).find((x) => x.id === 'bike-candidates');
-      if (l && l.data && l.data.length) cands = l;
+    for (let j = cs.length - 1; j >= 0; j -= 1) {
+      const l = (cs[j].layers || []).find((x) => x.id === 'bike-gaps');
+      if (l) return l;
     }
-  }
+    return null;
+  };
+  // Walk the mounted stub DOM for the GAPS toggle button (createElement('button')
+  // with textContent 'Gaps'; click handlers live in _h.click).
+  const findGapsButton = (node) => {
+    if (!node) return null;
+    if (node.tagName === 'button' && node.textContent === 'Gaps') return node;
+    for (const c of node.children || []) {
+      const hit = findGapsButton(c);
+      if (hit) return hit;
+    }
+    return null;
+  };
   if (!hasCandsFile) {
-    console.log('[check] missing candidates: no candidates.parquet for this sidecar; skipped');
-  } else if (cands) {
-    const c0 = cands.getColor(cands.data[0]);
-    const orange = c0[0] > 200 && c0[1] > 60 && c0[1] < 190 && c0[2] < 90 && c0[3] > 0;
-    const shapeOk = cands.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
-    const ok = orange && shapeOk;
-    console.log(
-      `[check] missing candidates: runs=${cands.data.length} color=${JSON.stringify(c0)} ` +
-      `-> ${ok ? 'OK' : 'FAIL'}`,
-    );
+    console.log('[check] gaps candidates: no candidates.parquet for this sidecar; skipped');
   } else {
-    console.log('[check] missing candidates: bike-candidates layer never appeared -> FAIL');
+    // Let the sidecar + infra settle, then verify the default-hidden state.
+    await sleep(2000);
+    const gapsBefore = findGaps();
+    const gapsBtn = findGapsButton(el);
+    if (!gapsBtn || !gapsBtn._h || !gapsBtn._h.click) {
+      console.log('[check] gaps candidates: GAPS toggle button not found in DOM -> FAIL');
+    } else if (gapsBefore) {
+      console.log('[check] gaps candidates: layer rendered BEFORE GAPS clicked -> FAIL');
+    } else {
+      console.log('[check] gaps candidates: default hidden (off by default) -> OK');
+      gapsBtn._h.click();
+      let gaps = null;
+      for (let i = 0; i < 20 && !gaps; i += 1) {
+        await sleep(500);
+        const l = findGaps();
+        if (l && l.data && l.data.length) gaps = l;
+      }
+      if (!gaps) {
+        console.log('[check] gaps candidates: bike-gaps layer never appeared after click -> FAIL');
+      } else {
+        const c0 = gaps.getColor(gaps.data[0]);
+        const orange = c0[0] > 200 && c0[1] > 60 && c0[1] < 190 && c0[2] < 90 && c0[3] > 0;
+        const shapeOk = gaps.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
+        const ok = orange && shapeOk;
+        console.log(
+          `[check] gaps candidates: runs=${gaps.data.length} color=${JSON.stringify(c0)} ` +
+          `-> ${ok ? 'OK' : 'FAIL'}`,
+        );
+      }
+    }
   }
 }
 

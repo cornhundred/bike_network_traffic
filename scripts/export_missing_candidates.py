@@ -1,12 +1,12 @@
 #!/usr/bin/env python
-"""Export the "missing bike infrastructure" candidate layer for a month.
+"""Export the "gaps in the bike-lane network" candidate layer for a month.
 
 Reads ``data/<city>/<YYYY-MM>/routes.parquet`` (the month sidecar) plus the
 city's infrastructure snapshot (latest, or ``--infra-month``), computes the
 high-traffic street runs with no protected/painted bike facility nearby (see
 :mod:`bike_network_traffic.missing`), writes ``candidates.parquet`` next to
 the sidecars, and patches ``manifest.json`` so the widget streams it as the
-bright-orange MISSING layer.
+bright-orange GAPS layer (off by default; the GAPS button shows it).
 
     .venv/bin/python scripts/export_missing_candidates.py boston 2026 3
     .venv/bin/python scripts/export_missing_candidates.py nyc 2026 3 --vol-pct 95

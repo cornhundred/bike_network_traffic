@@ -1,10 +1,11 @@
-"""Missing-bike-infrastructure candidate segments.
+"""Gaps-in-the-bike-lane-network candidate segments.
 
 Computes, for a month, the street runs that carry heavy observed traffic but
 have no mapped protected/painted bike facility near them — the widget's
-bright-orange "MISSING" layer, a reproducible proxy for where new
+bright-orange "GAPS" layer (orange is the complement of the bike-lane green:
+it reads as "where the green should go"), a reproducible proxy for where new
 infrastructure would help most (city proposal datasets don't exist uniformly
-across cities; OSM coverage does).
+across cities; OSM coverage does). Hidden by default; the GAPS button shows it.
 
 Coverage means *on-street* bike facilities: the ``protected``, ``lane`` and
 ``contraflow`` kinds of :mod:`bike_network_traffic.infra`. Shared-lane

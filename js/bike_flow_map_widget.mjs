@@ -84,13 +84,15 @@ const createStore = () => ({
   // Bike-infrastructure display knobs (client-side only, like the other
   // cosmetic multipliers): the Lanes slider scales every kind's alpha
   // (protected is already at full 255 by default), and the three CAPITAL
-  // kind-toggle buttons gate the layer groups. `missing` toggles the
-  // computed high-traffic-without-infrastructure candidate layer streamed
-  // from the month sidecar's candidates.parquet.
+  // kind-toggle buttons gate the layer groups. Default view: PROTECTED on
+  // (thick green), PAINTED on (thin green), GAPS off — the orange layer
+  // proposals are opt-in analysis. `gaps` toggles the computed
+  // high-traffic-without-infrastructure candidate layer streamed from the
+  // month sidecar's candidates.parquet.
   infra_opacity_mult: Observable(1.0),
   infra_show_protected: Observable(true),
   infra_show_painted: Observable(true),
-  infra_show_missing: Observable(true),
+  infra_show_gaps: Observable(false),
   // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
   // with no protected/painted bike facility (scripts/export_missing_candidates.py).
   candidates: Observable([]),
@@ -788,17 +790,18 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
 // frames the red traffic routes instead of painting over them.
 // PROTECTED (physically separated) draws in bike-lane green at full opacity,
 // thickest; PAINTED kinds (painted lanes, contraflow, sharrows, paths) draw
-// in lighter greens/grays. The Lanes slider scales every alpha; the CAPITAL
-// kind buttons gate the two groups. Kept thin enough that the volume-coded
-// red routes stay the primary signal.
+// in lighter, thinner greens — the whole mapped network reads as the "green"
+// that the orange GAPS layer proposes extending. The Lanes slider scales every
+// alpha; the CAPITAL kind buttons gate the two groups. Kept thin enough that
+// the volume-coded red routes stay the primary signal.
 // ---------------------------------------------------------------------------
 
 const INFRA_STYLES = {
   protected: { rgb: [34, 150, 63], alpha: 255, width: 2.1 },
-  lane: { rgb: [96, 160, 84], alpha: 185, width: 1.5 },
-  contraflow: { rgb: [96, 160, 84], alpha: 150, width: 1.3 },
-  path: { rgb: [122, 125, 131], alpha: 110, width: 1.4 },
-  shared: { rgb: [140, 143, 149], alpha: 85, width: 1.1 },
+  lane: { rgb: [96, 160, 84], alpha: 185, width: 1.4 },
+  contraflow: { rgb: [96, 160, 84], alpha: 150, width: 1.2 },
+  path: { rgb: [130, 168, 118], alpha: 110, width: 1.3 },
+  shared: { rgb: [150, 182, 140], alpha: 85, width: 1.1 },
 };
 
 // The two CAPITAL-button groups: everything not physically separated counts
@@ -806,7 +809,7 @@ const INFRA_STYLES = {
 // the "marked but not protected" remainder).
 const infraGroupOf = (kind) => (kind === 'protected' ? 'protected' : 'painted');
 
-/** Track bookends: two datums per segment, green protected / gray-green painted. */
+/** Track bookends: two datums per segment, thick green protected / thin green painted. */
 function makeInfraLayer(payload, opacityMult, show) {
   const tracks = payload && payload.route_infra;
   if (!Array.isArray(tracks) || !tracks.length) return null;
@@ -839,17 +842,19 @@ function makeInfraLayer(payload, opacityMult, show) {
 }
 
 /**
- * "Missing infrastructure" candidates: bright-orange runs of high-traffic
- * street with no protected/painted facility nearby (computed offline by
- * scripts/export_missing_candidates.py, streamed from candidates.parquet).
- * Width scales with trip volume so the busiest gaps read strongest.
+ * "Gaps in the bike-lane network" candidates: bright-orange runs of
+ * high-traffic street with no protected/painted facility nearby (computed
+ * offline by scripts/export_missing_candidates.py, streamed from
+ * candidates.parquet). Orange is the complement of the bike-lane green, so
+ * the layer reads as "where the green should go". Width scales with trip
+ * volume so the busiest gaps read strongest.
  */
 function makeCandidateLayer(cands) {
   if (!Array.isArray(cands) || !cands.length) return null;
   let maxTrips = 1;
   for (const c of cands) maxTrips = Math.max(maxTrips, Number(c.trips) || 1);
   return new PathLayer({
-    id: 'bike-candidates',
+    id: 'bike-gaps',
     data: cands,
     pickable: false,
     widthUnits: 'pixels',
@@ -1242,7 +1247,7 @@ function render({ model, el }) {
   // Topbar = three horizontal sections, each a vertical stack of controls.
   //   [ Toggles ]        |  [ Lanes / kind buttons / Rides ]  |  [ NBHD sliders ]
   //   NBHD on top           Lanes opacity on top                Map on top
-  //   Stations below        PROTECTED/PAINTED/MISSING           Neighborhood below
+  //   Stations below        PROTECTED/PAINTED/GAPS              Neighborhood below
   //   Routes below          Rides (dot size) below
   //   + infra month dropdown (left column, under Routes)
   // Grouping by domain (toggles vs bike-lane controls vs nbhd-related
@@ -1579,25 +1584,30 @@ function render({ model, el }) {
   });
   colStation.appendChild(lanes.row);
 
-  // CAPITAL-text kind toggles for the three infrastructure groups:
-  // PROTECTED / PAINTED gate the streamed snapshot's way kinds; MISSING
-  // toggles the computed high-traffic-without-infrastructure candidates.
+  // CAPITAL-text kind toggles for the three infrastructure groups, styled
+  // like Celldega's compact text buttons (.clerk-button): no box, bold
+  // uppercase, kind-colored when ON, gray when off. PROTECTED / PAINTED gate
+  // the streamed snapshot's way kinds; GAPS toggles the computed
+  // high-traffic-without-infrastructure proposal layer (orange, off by
+  // default — the "where should the green go" analysis is opt-in).
   const kindRow = document.createElement('div');
   kindRow.style.cssText =
-    'display:flex;gap:4px;align-items:center;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
-  const makeKindButton = (label, observable) => {
+    'display:flex;gap:10px;align-items:center;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
+  const makeKindButton = (label, observable, onColor) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = label;
+    // Celldega .clerk-button base: font-family inherit, bold, uppercase,
+    // letter-spacing 0.02em, no background/border, pointer, user-select none.
     btn.style.cssText =
-      'flex:1 1 0;min-width:0;height:22px;padding:0 2px;border:1px solid #ccc;border-radius:3px;'
-      + 'background:#fff;color:#666;font:600 9px system-ui,sans-serif;letter-spacing:0.3px;'
-      + 'text-transform:uppercase;line-height:1;cursor:pointer;transition:all 0.18s;'
-      + 'box-sizing:border-box;overflow:hidden;white-space:nowrap;';
+      'flex:0 1 auto;min-width:0;padding:2px 0;background:none;border:none;'
+      + 'font-family:inherit;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;'
+      + 'font-size:10px;line-height:1;cursor:pointer;user-select:none;'
+      + 'overflow:hidden;white-space:nowrap;transition:color 0.18s,opacity 0.18s;';
     const styleBtn = (on) => {
-      btn.style.background = on ? '#1f77b4' : '#fff';
-      btn.style.color = on ? '#fff' : '#666';
-      btn.style.borderColor = on ? '#1f77b4' : '#ccc';
+      btn.style.color = on ? onColor : '#9aa1a8';
+      btn.style.opacity = on ? '1' : '0.75';
+      btn.title = `${on ? 'Hide' : 'Show'} ${label.toLowerCase()}`;
     };
     styleBtn(observable.get());
     btn.addEventListener('click', () => {
@@ -1609,9 +1619,11 @@ function render({ model, el }) {
     observable.subscribe((v) => styleBtn(v), { immediate: false });
     return btn;
   };
-  kindRow.appendChild(makeKindButton('Protected', store.infra_show_protected));
-  kindRow.appendChild(makeKindButton('Painted', store.infra_show_painted));
-  kindRow.appendChild(makeKindButton('Missing', store.infra_show_missing));
+  // Button colors mirror the layer colors they toggle: bike-lane green for
+  // protected, lighter green for painted, the gap orange itself.
+  kindRow.appendChild(makeKindButton('Protected', store.infra_show_protected, '#22963f'));
+  kindRow.appendChild(makeKindButton('Painted', store.infra_show_painted, '#60a054'));
+  kindRow.appendChild(makeKindButton('Gaps', store.infra_show_gaps, '#ff7a00'));
   colStation.appendChild(kindRow);
 
   // ---- Ride-dot size (under the kind toggles) ------------------------------
@@ -2935,11 +2947,12 @@ function render({ model, el }) {
       protected: store.infra_show_protected.get(),
       painted: store.infra_show_painted.get(),
     });
-    // "Missing" candidates: bright-orange runs of high-traffic street with no
+    // "Gaps" candidates: bright-orange runs of high-traffic street with no
     // protected/painted infrastructure nearby (computed offline, streamed from
     // the month sidecar's candidates.parquet). Drawn ABOVE the red network so
-    // it reads even on the busy corridors it flags; MISSING button toggles it.
-    const candidateLayer = store.infra_show_missing.get()
+    // it reads even on the busy corridors it flags; GAPS button toggles it
+    // (off by default — the infrastructure framing is the default view).
+    const candidateLayer = store.infra_show_gaps.get()
       ? makeCandidateLayer(store.candidates.get())
       : null;
     // Selection rule: a single station or single matrix cell draws its real
