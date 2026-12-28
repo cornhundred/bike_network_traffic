@@ -1295,35 +1295,38 @@ function render({ model, el }) {
   }
 
   // ---- Real-ride playback bar ------------------------------------------
-  // Hidden until a rides_payload ships. Layout: [play/pause] [time label]
-  // [hour scrubber across the month] [speed]. The scrubber steps by hour
-  // ("one hour at a time"); playback defaults to one simulated hour per
-  // real second (a full month in ~12 minutes). Appended before mapHolder
-  // (created below) so DOM order is [topbar, playerBar, mapHolder]; its
+  // The transport strip sits ABOVE the control topbar — the first thing the
+  // eye lands on — and is deliberately taller and tinted versus the topbar
+  // rows so the play timer reads as the page's primary control. Hidden until
+  // a rides_payload ships. Layout: [play/pause] [time label] [hour scrubber
+  // across the month] [speed]. The scrubber steps by hour ("one hour at a
+  // time"); playback defaults to one simulated hour per real second (a full
+  // month in ~12 minutes). DOM order is [playerBar, topbar, mapHolder]; its
   // height is subtracted from the canvas in prepareDeckProps.
-  const PLAYER_BAR_HEIGHT = 28;
+  const PLAYER_BAR_HEIGHT = 40;
   let playerBarVisible = false;
   const playerBar = document.createElement('div');
   playerBar.style.cssText =
-    'flex:0 0 auto;display:none;align-items:center;gap:8px;box-sizing:border-box;' +
-    'height:' + PLAYER_BAR_HEIGHT + 'px;padding:0 10px;' +
-    'background:#eef0f3;border-bottom:1px solid #d0d3d8;' +
-    'font:11px system-ui,sans-serif;color:#333;user-select:none;';
-  root.appendChild(playerBar);
+    'flex:0 0 auto;display:none;align-items:center;gap:10px;box-sizing:border-box;' +
+    'height:' + PLAYER_BAR_HEIGHT + 'px;padding:0 12px;' +
+    'background:#e7edf4;border-bottom:1px solid #c5ccd4;' +
+    'font:12px system-ui,sans-serif;color:#333;user-select:none;';
+  root.insertBefore(playerBar, topbar);
 
   const playerPlayBtn = document.createElement('button');
   playerPlayBtn.type = 'button';
   playerPlayBtn.textContent = '\u25b6';
   playerPlayBtn.title = 'Play the month of real rides (1 hour per second)';
   playerPlayBtn.style.cssText =
-    'width:26px;height:20px;padding:0;border:1px solid #ccc;border-radius:3px;' +
-    'background:#fff;color:#444;font:12px system-ui,sans-serif;line-height:1;' +
+    'width:30px;height:30px;padding:0;border:1px solid #b6bec8;border-radius:6px;' +
+    'background:#fff;color:#1f2937;font:15px system-ui,sans-serif;line-height:1;' +
     'cursor:pointer;box-sizing:border-box;flex:0 0 auto;';
   playerBar.appendChild(playerPlayBtn);
 
   const playerTimeEl = document.createElement('span');
   playerTimeEl.style.cssText =
-    'flex:0 0 84px;text-align:center;font-variant-numeric:tabular-nums;white-space:nowrap;';
+    'flex:0 0 118px;text-align:center;font-size:15px;font-weight:700;' +
+    'font-variant-numeric:tabular-nums;white-space:nowrap;color:#1f2937;';
   playerTimeEl.textContent = '--';
   playerBar.appendChild(playerTimeEl);
 
@@ -1341,8 +1344,8 @@ function render({ model, el }) {
   const playerSpeedSel = document.createElement('select');
   playerSpeedSel.title = 'Playback speed (1x = one simulated hour per real second)';
   playerSpeedSel.style.cssText =
-    'flex:0 0 auto;font:11px system-ui,sans-serif;border:1px solid #ccc;' +
-    'border-radius:3px;background:#fff;color:#444;cursor:pointer;height:20px;';
+    'flex:0 0 auto;font:12px system-ui,sans-serif;border:1px solid #b6bec8;' +
+    'border-radius:4px;background:#fff;color:#1f2937;cursor:pointer;height:26px;';
   for (const [label, mult] of [
     ['0.5\u00d7', 0.5],
     ['1\u00d7', 1],

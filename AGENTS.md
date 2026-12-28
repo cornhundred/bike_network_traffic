@@ -235,6 +235,11 @@ into the month sidecar (manifest-driven fetch) and drawn bright orange above
 the red network (orange = the complement of the bike-lane green — "where the
 green should go"). The monthly `export-infra-snapshot` workflow appends
 snapshots (the forward-log; a real backlog needs history-aware OSM data).
+The real-ride playback transport strip (play/pause, bold wall-clock label,
+hour scrubber, speed) sits ABOVE the topbar as the first row — 40px, tinted
+`#e7edf4` — and appears only when a `rides_payload` ships (quad mode hides
+it; the parent page drives playback there). Its height is subtracted from
+the canvas in `prepareDeckProps` (`PLAYER_BAR_HEIGHT`).
 The old UMAP embedding + `spatial_mix` geographic↔embedding morph was
 removed entirely (scanpy computation, slider, traitlet, JS morph code); the
 map is geographic-only and the morph slider's control column now carries the

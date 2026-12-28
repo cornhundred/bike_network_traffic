@@ -55,6 +55,12 @@ const makeEl = (tag) => ({
   style: {},
   children: [],
   appendChild(c) { this.children.push(c); return c; },
+  insertBefore(c, ref) {
+    const i = this.children.indexOf(ref);
+    if (i < 0) this.children.push(c);
+    else this.children.splice(i, 0, c);
+    return c;
+  },
   addEventListener(type, fn) { (this._h = this._h || {})[type] = fn; },
   removeAttribute() {},
   clientWidth: 900,
