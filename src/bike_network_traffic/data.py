@@ -66,6 +66,8 @@ CITIES: dict[str, _CitySpec] = {
         monthly_patterns=(
             "{year}{month:02d}-citibike-tripdata.csv.zip",
             "{year}{month:02d}-citibike-tripdata.zip",
+            # Bare-CSV fallback (last: months with a zip never reach it).
+            "{year}{month:02d}-citibike-tripdata.csv",
         ),
         aliases=("citibike", "new_york", "newyork"),
     ),
@@ -77,6 +79,9 @@ CITIES: dict[str, _CitySpec] = {
             "{year}{month:02d}-bluebikes-tripdata.csv.zip",
             "{year}{month:02d}-bluebikes-tripdata.zip",
             "{year}{month:02d}-hubway-tripdata.zip",
+            # Bluebikes published 2026-09 as a bare .csv (no zip) — keep the
+            # fallback last so zipped months are unaffected.
+            "{year}{month:02d}-bluebikes-tripdata.csv",
         ),
         aliases=("bluebikes", "hubway"),
     ),
@@ -86,6 +91,7 @@ CITIES: dict[str, _CitySpec] = {
         bucket_url="https://s3.amazonaws.com/capitalbikeshare-data/",
         monthly_patterns=(
             "{year}{month:02d}-capitalbikeshare-tripdata.zip",
+            "{year}{month:02d}-capitalbikeshare-tripdata.csv",
         ),
         aliases=("washington", "capitalbikeshare", "capital_bikeshare"),
     ),
@@ -95,6 +101,7 @@ CITIES: dict[str, _CitySpec] = {
         bucket_url="https://divvy-tripdata.s3.amazonaws.com/",
         monthly_patterns=(
             "{year}{month:02d}-divvy-tripdata.zip",
+            "{year}{month:02d}-divvy-tripdata.csv",
         ),
         aliases=("divvy",),
     ),
@@ -208,7 +215,11 @@ def _download_with_progress(url: str, dest: Path, *, progress: bool) -> None:
 def _try_download_month(
     spec: _CitySpec, year: int, month: int, cache_dir: Path, *, progress: bool
 ) -> Path:
-    """Try each filename pattern for (year, month); return path to the cached zip."""
+    """Try each filename pattern for (year, month); return the cached archive path.
+
+    The archive is normally a zip, but some months are published as a bare
+    ``.csv`` (e.g. Bluebikes 2026-09) — :func:`_extract_csvs` handles both.
+    """
     last_err: Exception | None = None
     for pattern in spec.monthly_patterns:
         key = pattern.format(year=year, month=month)
@@ -233,8 +244,17 @@ def _try_download_month(
     ) from last_err
 
 
-def _extract_csvs(zip_path: Path) -> list[Path]:
-    """Extract any CSVs in ``zip_path`` next to it (cached) and return their paths."""
+def _extract_csvs(archive_path: Path) -> list[Path]:
+    """Extract any CSVs in ``archive_path`` next to it (cached) and return their paths.
+
+    Bare-``.csv`` archives (months published without a zip, e.g. Bluebikes
+    2026-09) are returned as-is — the cached file *is* the CSV.
+    """
+    if not zipfile.is_zipfile(archive_path):
+        if archive_path.suffix.lower() == ".csv":
+            return [archive_path]
+        raise ValueError(f"trip archive is neither a zip nor a CSV file: {archive_path}")
+    zip_path = archive_path
     out_dir = zip_path.with_suffix("")  # drop trailing .zip
     if out_dir.suffix == ".csv":  # ".csv.zip" -> strip the .csv too so each archive owns a folder
         out_dir = out_dir.with_suffix("")

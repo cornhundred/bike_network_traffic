@@ -345,6 +345,11 @@ offline analysis but is ignored by the front-end.
   `basemap_attribution*` traitlets (and `make_flow_widget` kwargs) point it
   at a provider you have access to.
 - Python is 3.11–3.12 only (`requires-python = ">=3.11,<3.13"`).
+- **Some months publish as a bare `.csv`, not a zip** (Bluebikes 2026-09 is
+  one): `CITIES[*].monthly_patterns` ends with a `.csv` fallback per city and
+  `_extract_csvs` passes bare CSVs through, so `list_available_months` and
+  `get_bike_data` stay in agreement. If a month fails with "No archive
+  found", check the bucket key name first.
 - Widget HTML sizes: the embedded `routes_payload` is ~4× the raw JSON, so
   full-coverage builds land in the 60–250 MB range (Boston 66 MB, NYC/DC/
   Chicago bigger). That's expected; serve via `http.server`, not file://.
