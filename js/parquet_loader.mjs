@@ -50,20 +50,71 @@ function memoryBuffer(buf) {
   };
 }
 
+// Hugging Face answers every file request with a 302 to a signed CDN URL
+// (us.aws.cdn.hf.co, valid ~1 hour) and rate-limits those redirects to
+// 3,000 per 5 minutes per IP. Resolve a file's final URL once with a 1-byte
+// range GET and reuse the CDN URL for every subsequent read: one less round
+// trip per request and almost no redirects. Hosts that don't redirect
+// (GitHub raw, localhost) resolve to the original URL, costing one tiny
+// probe per file. Signed-URL expiry is handled by the fallback in bufferFor.
+const redirectCache = new Map();
+
+function resolveFileUrl(url) {
+  let entry = redirectCache.get(url);
+  if (!entry) {
+    entry = fetch(url, { cache: 'no-store', headers: { Range: 'bytes=0-0' } })
+      .then((res) => {
+        try {
+          res.body?.cancel();
+        } catch {
+          /* ignore */
+        }
+        return res.url && res.url !== url ? res.url : url;
+      })
+      .catch(() => url);
+    redirectCache.set(url, entry);
+  }
+  return entry;
+}
+
 async function bufferFor(url, byteLength) {
   const cached = bufferCache.get(url);
   if (cached) return cached;
   const bytes = Number(byteLength) || 0;
-  const promise =
-    bytes > 0 && bytes <= WHOLE_FILE_BYTES
-      ? fetch(url)
+  const wholeFile = bytes > 0 && bytes <= WHOLE_FILE_BYTES;
+  const open = async (fileUrl) =>
+    wholeFile
+      ? fetch(fileUrl)
           .then((r) => {
             if (!r.ok) throw new Error(`fetch failed ${r.status}`);
             return r.arrayBuffer();
           })
           .then(memoryBuffer)
-      : asyncBufferFromUrl({ url, byteLength: bytes || undefined });
-  const entry = promise.catch((err) => {
+      : asyncBufferFromUrl({
+          url: fileUrl,
+          byteLength: bytes || undefined,
+          // Chrome's HTTP cache serializes concurrent Range requests to one
+          // URL (they complete one after another). 'no-store' lets the
+          // row-group reads of one file run in parallel — on Hugging Face,
+          // 24 concurrent 200 kB reads went from 1.8 s to 0.87 s (celldega
+          // feedback §6). Hosts that ignore Range headers still fall back to
+          // a whole-file fetch inside hyparquet.
+          requestInit: { cache: 'no-store' },
+        });
+  const entry = (async () => {
+    const fileUrl = await resolveFileUrl(url);
+    try {
+      return await open(fileUrl);
+    } catch (err) {
+      if (fileUrl !== url) {
+        // The signed CDN URL may have expired (~1 h); re-resolve through the
+        // original URL for a fresh redirect and retry once.
+        redirectCache.delete(url);
+        return open(url);
+      }
+      throw err;
+    }
+  })().catch((err) => {
     bufferCache.delete(url);
     throw err;
   });

@@ -53662,15 +53662,52 @@ function memoryBuffer(buf) {
     slice: async (start, end) => buf.slice(start ?? 0, end)
   };
 }
+var redirectCache = /* @__PURE__ */ new Map();
+function resolveFileUrl(url) {
+  let entry = redirectCache.get(url);
+  if (!entry) {
+    entry = fetch(url, { cache: "no-store", headers: { Range: "bytes=0-0" } }).then((res) => {
+      try {
+        res.body?.cancel();
+      } catch {
+      }
+      return res.url && res.url !== url ? res.url : url;
+    }).catch(() => url);
+    redirectCache.set(url, entry);
+  }
+  return entry;
+}
 async function bufferFor(url, byteLength) {
   const cached = bufferCache.get(url);
   if (cached) return cached;
   const bytes = Number(byteLength) || 0;
-  const promise = bytes > 0 && bytes <= WHOLE_FILE_BYTES ? fetch(url).then((r2) => {
+  const wholeFile = bytes > 0 && bytes <= WHOLE_FILE_BYTES;
+  const open = async (fileUrl) => wholeFile ? fetch(fileUrl).then((r2) => {
     if (!r2.ok) throw new Error(`fetch failed ${r2.status}`);
     return r2.arrayBuffer();
-  }).then(memoryBuffer) : asyncBufferFromUrl({ url, byteLength: bytes || void 0 });
-  const entry = promise.catch((err2) => {
+  }).then(memoryBuffer) : asyncBufferFromUrl({
+    url: fileUrl,
+    byteLength: bytes || void 0,
+    // Chrome's HTTP cache serializes concurrent Range requests to one
+    // URL (they complete one after another). 'no-store' lets the
+    // row-group reads of one file run in parallel — on Hugging Face,
+    // 24 concurrent 200 kB reads went from 1.8 s to 0.87 s (celldega
+    // feedback §6). Hosts that ignore Range headers still fall back to
+    // a whole-file fetch inside hyparquet.
+    requestInit: { cache: "no-store" }
+  });
+  const entry = (async () => {
+    const fileUrl = await resolveFileUrl(url);
+    try {
+      return await open(fileUrl);
+    } catch (err2) {
+      if (fileUrl !== url) {
+        redirectCache.delete(url);
+        return open(url);
+      }
+      throw err2;
+    }
+  })().catch((err2) => {
     bufferCache.delete(url);
     throw err2;
   });
