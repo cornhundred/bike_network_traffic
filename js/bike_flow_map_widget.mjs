@@ -6,7 +6,12 @@ import {
   ScatterplotLayer,
   TileLayer,
 } from 'deck.gl';
-import { infraTracksFromColumns, loadParquetSidecar, readParquetRows } from './parquet_loader.mjs';
+import {
+  infraTracksFromColumns,
+  loadParquetSidecar,
+  offsetPath,
+  readParquetRows,
+} from './parquet_loader.mjs';
 
 const Observable = (initialValue) => {
   let value = initialValue;
@@ -93,6 +98,12 @@ const createStore = () => ({
   infra_show_protected: Observable(true),
   infra_show_painted: Observable(true),
   infra_show_gaps: Observable(false),
+  // Client-side visibility toggles for the two rows whose titles are plain
+  // labels elsewhere: the Lanes title toggles the infrastructure bookends
+  // (gated in buildLayers), the Map title toggles the basemap tiles. Both
+  // default on; purely cosmetic, not synced to Python.
+  lanes_on: Observable(true),
+  basemap_on: Observable(true),
   // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
   // with no protected/painted bike facility (scripts/export_missing_candidates.py).
   candidates: Observable([]),
@@ -778,11 +789,11 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
     pickable: false,
     widthUnits: 'pixels',
     widthMinPixels: 1,
-    widthMaxPixels: 3.5,
+    widthMaxPixels: 5,
     getPath: (d) => d.path,
-    // Thin strokes: volume reads through opacity, not width, so dense
-    // downtown corridors stay distinguishable when the city is zoomed out.
-    getWidth: (d) => 1 + 2.5 * Math.sqrt((Number(d.volume) || 0) * invVmax),
+    // Thicker strokes than the old 1-3.5px range so the volume-coded red
+    // network reads at a glance; volume still differentiates within the range.
+    getWidth: (d) => 1.6 + 3.2 * Math.sqrt((Number(d.volume) || 0) * invVmax),
     getColor: (d) => {
       const a = Math.round((36 + 195 * Math.sqrt((Number(d.volume) || 0) * invVmax)) * fade);
       return [ROUTE_RED_RGB[0], ROUTE_RED_RGB[1], ROUTE_RED_RGB[2], a];
@@ -853,16 +864,31 @@ function makeInfraLayer(payload, opacityMult, show) {
  * high-traffic street with no protected/painted facility nearby (computed
  * offline by scripts/export_missing_candidates.py, streamed from
  * candidates.parquet). Orange is the complement of the bike-lane green, so
- * the layer reads as "where the green should go". Width scales with trip
+ * the layer reads as "where the green should go". Drawn as *track-style
+ * bookends* — the same two-parallel-offset-lines treatment the PROTECTED /
+ * PAINTED infrastructure uses (offsetPath at ±GAP_TRACK_OFFSET_M from the
+ * street centerline) — so a gap reads as "the corridor the green belongs
+ * in" instead of a fat stroke over the traffic. Width scales with trip
  * volume so the busiest gaps read strongest.
  */
+const GAP_TRACK_OFFSET_M = 8;
 function makeCandidateLayer(cands) {
   if (!Array.isArray(cands) || !cands.length) return null;
   let maxTrips = 1;
   for (const c of cands) maxTrips = Math.max(maxTrips, Number(c.trips) || 1);
+  const data = [];
+  for (const c of cands) {
+    if (!Array.isArray(c.path) || c.path.length < 2) continue;
+    const trips = Number(c.trips) || 1;
+    const left = offsetPath(c.path, GAP_TRACK_OFFSET_M, +1);
+    const right = offsetPath(c.path, GAP_TRACK_OFFSET_M, -1);
+    if (left && left.length >= 2) data.push({ path: left, trips });
+    if (right && right.length >= 2) data.push({ path: right, trips });
+  }
+  if (!data.length) return null;
   return new PathLayer({
     id: 'bike-gaps',
-    data: cands,
+    data,
     pickable: false,
     widthUnits: 'pixels',
     widthMinPixels: 1.5,
@@ -1402,6 +1428,44 @@ function render({ model, el }) {
     'font:10px/14px system-ui,sans-serif;text-decoration:none;';
   mapHolder.appendChild(attribution);
 
+  // Loading overlay: shown while the parquet sidecar streams (NYC-scale
+  // months take a while to fetch+decode their first row groups), hidden as
+  // soon as the first routes land (busiest-first, so the dominant flow is
+  // already drawing) or on error. Purely visual — the map keeps rendering
+  // progressive updates behind it.
+  const loadingOverlay = document.createElement('div');
+  loadingOverlay.style.cssText =
+    'position:absolute;inset:0;z-index:5;display:none;align-items:center;'
+    + 'justify-content:center;flex-direction:column;gap:10px;'
+    + 'background:rgba(255,255,255,0.82);font:13px system-ui,sans-serif;color:#445;';
+  const loadingSpinner = document.createElement('div');
+  loadingSpinner.style.cssText =
+    'width:28px;height:28px;border:3px solid #d0d3d8;border-top-color:#1f77b4;'
+    + 'border-radius:50%;animation:bike-map-spin 0.9s linear infinite;';
+  const loadingLabel = document.createElement('div');
+  loadingLabel.textContent = 'Loading network data…';
+  loadingOverlay.appendChild(loadingSpinner);
+  loadingOverlay.appendChild(loadingLabel);
+  mapHolder.appendChild(loadingOverlay);
+  // Spinner keyframes (injected once; the widget may be embedded several times
+  // per page, so guard on an existing <style> with the same id). Defensive
+  // typeof checks: the headless harness stubs `document` minimally.
+  if (
+    typeof document !== 'undefined'
+    && typeof document.getElementById === 'function'
+    && document.head
+    && !document.getElementById('bike-map-spin-style')
+  ) {
+    const spinStyle = document.createElement('style');
+    spinStyle.id = 'bike-map-spin-style';
+    spinStyle.textContent =
+      '@keyframes bike-map-spin { to { transform: rotate(360deg); } }';
+    document.head.appendChild(spinStyle);
+  }
+  const setLoading = (on) => {
+    loadingOverlay.style.display = on ? 'flex' : 'none';
+  };
+
   // Floating neighborhood-name tooltip, shown when hovering an alpha-shape
   // polygon (or a station, which highlights its cluster). The name comes from
   // ``cluster_polygons.names`` (computed in Python from the cluster's member
@@ -1600,19 +1664,49 @@ function render({ model, el }) {
   // makeSliderRow: a horizontal label + range row. No value readout —
   // the slider position itself is the affordance for these cosmetic
   // knobs (Size, Radius, Opacity); the user can see the effect change
-  // live without a numeric readout.
-  const makeSliderRow = (label) => {
+  // live without a numeric readout. When `onObs` is given, the label
+  // becomes a clickable toggle button (clerk-button style, accent blue
+  // when on, gray when off) that flips the layer's visibility exactly
+  // like the other rows' titles, and the slider dims+disables while off.
+  const makeSliderRow = (label, onObs = null) => {
     const row = document.createElement('div');
     row.style.cssText =
       'display:flex;align-items:center;gap:6px;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
-    const labEl = document.createElement('span');
-    labEl.style.cssText =
-      'color:#444;font-weight:500;white-space:nowrap;flex:0 0 ' + SLIDER_LABEL_W + 'px;';
+    let labEl;
+    if (onObs) {
+      labEl = document.createElement('button');
+      labEl.type = 'button';
+      labEl.style.cssText =
+        'color:#444;font-weight:bold;white-space:nowrap;flex:0 0 ' + SLIDER_LABEL_W + 'px;'
+        + 'padding:2px 0;background:none;border:none;font-family:inherit;font-size:12px;'
+        + 'text-align:left;cursor:pointer;user-select:none;overflow:hidden;'
+        + 'white-space:nowrap;transition:color 0.18s;';
+    } else {
+      labEl = document.createElement('span');
+      labEl.style.cssText =
+        'color:#444;font-weight:500;white-space:nowrap;flex:0 0 ' + SLIDER_LABEL_W + 'px;';
+    }
     labEl.textContent = label;
     const inp = document.createElement('input');
     inp.type = 'range';
     inp.style.cssText =
       'flex:0 0 ' + SLIDER_INPUT_W + 'px;width:' + SLIDER_INPUT_W + 'px;cursor:pointer;margin:0;';
+    if (onObs) {
+      const syncToggle = (on) => {
+        labEl.style.color = on ? '#1f77b4' : '#9aa1a8';
+        labEl.title = `${on ? 'Hide' : 'Show'} ${label.toLowerCase()}`;
+        row.style.opacity = on ? '1' : '0.55';
+        inp.disabled = !on;
+      };
+      syncToggle(Boolean(onObs.get()));
+      labEl.addEventListener('click', () => {
+        const next = !onObs.get();
+        onObs.set(next);
+        syncToggle(next);
+        scheduleRender();
+      });
+      onObs.subscribe((v) => syncToggle(Boolean(v)), { immediate: false });
+    }
     row.appendChild(labEl);
     row.appendChild(inp);
     return { row, input: inp, valEl: null };
@@ -1622,7 +1716,7 @@ function render({ model, el }) {
   // (The old Spatial↔UMAP morph slider and the station-size slider were
   // removed — the map is geographic-only now and stations stay at the default
   // size; this column carries the bike-infrastructure controls instead.)
-  const lanes = makeSliderRow('Lanes');
+  const lanes = makeSliderRow('Lanes', store.lanes_on);
   lanes.input.min = '0'; lanes.input.max = '1.5'; lanes.input.step = '0.05';
   lanes.input.value = String(store.infra_opacity_mult.get());
   lanes.input.addEventListener('input', () => {
@@ -1633,14 +1727,15 @@ function render({ model, el }) {
 
   // CAPITAL-text kind toggles for the three infrastructure groups, styled
   // like Celldega's compact text buttons (.clerk-button): no box, bold
-  // uppercase, kind-colored when ON, gray when off. PROTECTED / PAINTED gate
-  // the streamed snapshot's way kinds; GAPS toggles the computed
-  // high-traffic-without-infrastructure proposal layer (orange, off by
-  // default — the "where should the green go" analysis is opt-in).
+  // uppercase, ACCENT BLUE when ON (same active color as the other row
+  // titles), gray when off. PROTECTED / PAINTED gate the streamed
+  // snapshot's way kinds; GAPS toggles the computed high-traffic-without-
+  // infrastructure proposal layer (orange, off by default — the "where
+  // should the green go" analysis is opt-in).
   const kindRow = document.createElement('div');
   kindRow.style.cssText =
     'display:flex;gap:10px;align-items:center;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
-  const makeKindButton = (label, observable, onColor) => {
+  const makeKindButton = (label, observable) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.textContent = label;
@@ -1652,7 +1747,7 @@ function render({ model, el }) {
       + 'font-size:10px;line-height:1;cursor:pointer;user-select:none;'
       + 'overflow:hidden;white-space:nowrap;transition:color 0.18s,opacity 0.18s;';
     const styleBtn = (on) => {
-      btn.style.color = on ? onColor : '#9aa1a8';
+      btn.style.color = on ? '#1f77b4' : '#9aa1a8';
       btn.style.opacity = on ? '1' : '0.75';
       btn.title = `${on ? 'Hide' : 'Show'} ${label.toLowerCase()}`;
     };
@@ -1666,11 +1761,9 @@ function render({ model, el }) {
     observable.subscribe((v) => styleBtn(v), { immediate: false });
     return btn;
   };
-  // Button colors mirror the layer colors they toggle: bike-lane green for
-  // protected, lighter green for painted, the gap orange itself.
-  kindRow.appendChild(makeKindButton('Protected', store.infra_show_protected, '#22963f'));
-  kindRow.appendChild(makeKindButton('Painted', store.infra_show_painted, '#60a054'));
-  kindRow.appendChild(makeKindButton('Gaps', store.infra_show_gaps, '#ff7a00'));
+  kindRow.appendChild(makeKindButton('Protected', store.infra_show_protected));
+  kindRow.appendChild(makeKindButton('Painted', store.infra_show_painted));
+  kindRow.appendChild(makeKindButton('Gaps', store.infra_show_gaps));
   colStation.appendChild(kindRow);
 
   // ---- Rides: combined toggle + dot-size row -------------------------------
@@ -1693,7 +1786,7 @@ function render({ model, el }) {
   // Basemap opacity is independent of the neighborhood toggle. Its default of
   // 0.1 makes dense station/route views easier to read while retaining street
   // and water context beneath them.
-  const mapRow = makeSliderRow('Map');
+  const mapRow = makeSliderRow('Map', store.basemap_on);
   mapRow.input.min = '0'; mapRow.input.max = '1'; mapRow.input.step = '0.05';
   mapRow.input.value = String(store.basemap_opacity_mult.get());
   mapRow.input.addEventListener('input', () => {
@@ -2963,7 +3056,7 @@ function render({ model, el }) {
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0),
     );
     // The Map slider controls geographic context (basemap tile alpha).
-    const basemapAlpha = Math.round(255 * basemapOpacity);
+    const basemapAlpha = store.basemap_on.get() ? Math.round(255 * basemapOpacity) : 0;
     // Street-traffic polylines, drawn between the neighborhood polygons and
     // the selection highlights. Null when routes are off.
     // (Intersection hotspot dots were removed — they sat
@@ -2984,16 +3077,18 @@ function render({ model, el }) {
     // (it stays visible while a selection hides the red network — it *is* the
     // geographic framing). Green protected bookends + lighter painted kinds,
     // scaled by the Lanes opacity slider and gated by the kind buttons.
-    const infraLayer = makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
-      protected: store.infra_show_protected.get(),
-      painted: store.infra_show_painted.get(),
-    });
+    const infraLayer = store.lanes_on.get()
+      ? makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
+          protected: store.infra_show_protected.get(),
+          painted: store.infra_show_painted.get(),
+        })
+      : null;
     // "Gaps" candidates: bright-orange runs of high-traffic street with no
     // protected/painted infrastructure nearby (computed offline, streamed from
     // the month sidecar's candidates.parquet). Drawn ABOVE the red network so
     // it reads even on the busy corridors it flags; GAPS button toggles it
     // (off by default — the infrastructure framing is the default view).
-    const candidateLayer = store.infra_show_gaps.get()
+    const candidateLayer = store.infra_show_gaps.get() && store.lanes_on.get()
       ? makeCandidateLayer(store.candidates.get())
       : null;
     // Selection rule: a single station or single matrix cell draws its real
@@ -3579,7 +3674,14 @@ function render({ model, el }) {
       parquetCancel = null;
     }
     const url = store.parquet_url.get();
-    if (!url) return;
+    if (!url) {
+      setLoading(false); // embedded mode — nothing to stream
+      return;
+    }
+    // Fresh stream: show the loading overlay until the first routes land
+    // (busiest-first, so the dominant flow draws right after) — NYC-scale
+    // months otherwise sit on a grey canvas for several seconds.
+    setLoading(true);
     parquetCancel = loadParquetSidecar(url, {
       onUpdate: (s) => {
         if (s.routes) {
@@ -3590,6 +3692,7 @@ function render({ model, el }) {
           const base = store.routes_payload.get() || {};
           const keepInfra = 'route_infra' in base ? { route_infra: base.route_infra } : {};
           store.routes_payload.set({ ...keepInfra, ...s.routes });
+          if ((s.loadedRoutes || 0) > 0) setLoading(false);
         }
         if (s.rides) store.rides_payload.set(s.rides);
         if (s.candidates) store.candidates.set(s.candidates);
@@ -3617,6 +3720,7 @@ function render({ model, el }) {
       },
       onError: (err) => {
         __dbg.sidecarError = String(err);
+        setLoading(false); // never leave the overlay stuck on a failed load
         log(store, 'parquet sidecar error', String(err));
       },
     });

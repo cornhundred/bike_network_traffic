@@ -81,6 +81,8 @@ globalThis.document = {
   createElement: makeEl,
   body: makeEl('body'),
   documentElement: makeEl('html'),
+  head: makeEl('head'),
+  getElementById: () => null,
 };
 globalThis.window = {
   location: { search: '' },

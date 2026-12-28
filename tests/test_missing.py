@@ -128,6 +128,17 @@ def test_coverage_kinds_shared_does_not_count_lane_does():
     assert table.num_rows == 0
 
 
+def test_path_kind_counts_as_coverage():
+    """Bike-designated walk-only infrastructure (greenways, rail-trails,
+    the West Side Bike Highway) counts as coverage — it is real riding
+    infrastructure even when it does not parallel the street."""
+    lat = LAT0
+    routes = _routes_table([_route("A1", "A2", 500, lat)])
+    infra_path = _infra_table([_infra_way("path", lat + 5.0 / M_PER_DEG_LAT)])
+    table, _ = compute_missing_candidates(routes, infra_path, **_params())
+    assert table.num_rows == 0
+
+
 def test_low_traffic_and_short_routes_are_ignored():
     # Everything below the volume floor + a stub route: no candidates, empty
     # table with the right schema (the loader/widget treat it as "no layer").

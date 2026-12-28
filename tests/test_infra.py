@@ -50,6 +50,21 @@ def test_path_designated():
     assert classify_bike_infra({"highway": "path", "bicycle": "designated"}) == "path"
 
 
+def test_footway_bicycle_designated_is_path():
+    """Bike-designated walk-only ways (West Side Bike Highway class) count."""
+    assert classify_bike_infra({"highway": "footway", "bicycle": "designated"}) == "path"
+    assert (
+        classify_bike_infra({"highway": "pedestrian", "bicycle": "designated_both_ways"})
+        == "path"
+    )
+    assert classify_bike_infra({"highway": "footway", "bicycle": "permissive"}) == "path"
+
+
+def test_footway_without_bicycle_tag_is_not_infra():
+    assert classify_bike_infra({"highway": "footway"}) is None
+    assert classify_bike_infra({"highway": "pedestrian", "bicycle": "no"}) is None
+
+
 def test_plain_street_is_not_infra():
     assert classify_bike_infra({"highway": "residential"}) is None
 

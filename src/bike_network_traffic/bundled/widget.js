@@ -54047,6 +54047,12 @@ var createStore = () => ({
   infra_show_protected: Observable(true),
   infra_show_painted: Observable(true),
   infra_show_gaps: Observable(false),
+  // Client-side visibility toggles for the two rows whose titles are plain
+  // labels elsewhere: the Lanes title toggles the infrastructure bookends
+  // (gated in buildLayers), the Map title toggles the basemap tiles. Both
+  // default on; purely cosmetic, not synced to Python.
+  lanes_on: Observable(true),
+  basemap_on: Observable(true),
   // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
   // with no protected/painted bike facility (scripts/export_missing_candidates.py).
   candidates: Observable([]),
@@ -54523,11 +54529,11 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
     pickable: false,
     widthUnits: "pixels",
     widthMinPixels: 1,
-    widthMaxPixels: 3.5,
+    widthMaxPixels: 5,
     getPath: (d2) => d2.path,
-    // Thin strokes: volume reads through opacity, not width, so dense
-    // downtown corridors stay distinguishable when the city is zoomed out.
-    getWidth: (d2) => 1 + 2.5 * Math.sqrt((Number(d2.volume) || 0) * invVmax),
+    // Thicker strokes than the old 1-3.5px range so the volume-coded red
+    // network reads at a glance; volume still differentiates within the range.
+    getWidth: (d2) => 1.6 + 3.2 * Math.sqrt((Number(d2.volume) || 0) * invVmax),
     getColor: (d2) => {
       const a2 = Math.round((36 + 195 * Math.sqrt((Number(d2.volume) || 0) * invVmax)) * fade);
       return [ROUTE_RED_RGB[0], ROUTE_RED_RGB[1], ROUTE_RED_RGB[2], a2];
@@ -54572,13 +54578,24 @@ function makeInfraLayer(payload, opacityMult, show) {
     }
   });
 }
+var GAP_TRACK_OFFSET_M = 8;
 function makeCandidateLayer(cands) {
   if (!Array.isArray(cands) || !cands.length) return null;
   let maxTrips = 1;
   for (const c2 of cands) maxTrips = Math.max(maxTrips, Number(c2.trips) || 1);
+  const data = [];
+  for (const c2 of cands) {
+    if (!Array.isArray(c2.path) || c2.path.length < 2) continue;
+    const trips = Number(c2.trips) || 1;
+    const left = offsetPath(c2.path, GAP_TRACK_OFFSET_M, 1);
+    const right = offsetPath(c2.path, GAP_TRACK_OFFSET_M, -1);
+    if (left && left.length >= 2) data.push({ path: left, trips });
+    if (right && right.length >= 2) data.push({ path: right, trips });
+  }
+  if (!data.length) return null;
   return new path_layer_default({
     id: "bike-gaps",
-    data: cands,
+    data,
     pickable: false,
     widthUnits: "pixels",
     widthMinPixels: 1.5,
@@ -54909,6 +54926,24 @@ function render({ model, el }) {
   attribution.textContent = "\xA9 OpenStreetMap contributors";
   attribution.style.cssText = "position:absolute;right:4px;bottom:4px;z-index:2;padding:1px 4px;border-radius:2px;background:rgba(255,255,255,0.82);color:#333;font:10px/14px system-ui,sans-serif;text-decoration:none;";
   mapHolder.appendChild(attribution);
+  const loadingOverlay = document.createElement("div");
+  loadingOverlay.style.cssText = "position:absolute;inset:0;z-index:5;display:none;align-items:center;justify-content:center;flex-direction:column;gap:10px;background:rgba(255,255,255,0.82);font:13px system-ui,sans-serif;color:#445;";
+  const loadingSpinner = document.createElement("div");
+  loadingSpinner.style.cssText = "width:28px;height:28px;border:3px solid #d0d3d8;border-top-color:#1f77b4;border-radius:50%;animation:bike-map-spin 0.9s linear infinite;";
+  const loadingLabel = document.createElement("div");
+  loadingLabel.textContent = "Loading network data\u2026";
+  loadingOverlay.appendChild(loadingSpinner);
+  loadingOverlay.appendChild(loadingLabel);
+  mapHolder.appendChild(loadingOverlay);
+  if (typeof document !== "undefined" && typeof document.getElementById === "function" && document.head && !document.getElementById("bike-map-spin-style")) {
+    const spinStyle = document.createElement("style");
+    spinStyle.id = "bike-map-spin-style";
+    spinStyle.textContent = "@keyframes bike-map-spin { to { transform: rotate(360deg); } }";
+    document.head.appendChild(spinStyle);
+  }
+  const setLoading = (on) => {
+    loadingOverlay.style.display = on ? "flex" : "none";
+  };
   const nbhdTip = document.createElement("div");
   nbhdTip.style.cssText = "position:absolute;display:none;z-index:3;pointer-events:none;padding:3px 8px;border-radius:4px;background:rgba(20,24,31,0.9);color:#fff;font:600 12px system-ui,sans-serif;white-space:nowrap;box-shadow:0 1px 4px rgba(0,0,0,0.3);";
   mapHolder.appendChild(nbhdTip);
@@ -55055,20 +55090,43 @@ function render({ model, el }) {
   colToggles.appendChild(infraSelect);
   const SLIDER_LABEL_W = 48;
   const SLIDER_INPUT_W = 96;
-  const makeSliderRow = (label) => {
+  const makeSliderRow = (label, onObs = null) => {
     const row = document.createElement("div");
     row.style.cssText = "display:flex;align-items:center;gap:6px;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
-    const labEl = document.createElement("span");
-    labEl.style.cssText = "color:#444;font-weight:500;white-space:nowrap;flex:0 0 " + SLIDER_LABEL_W + "px;";
+    let labEl;
+    if (onObs) {
+      labEl = document.createElement("button");
+      labEl.type = "button";
+      labEl.style.cssText = "color:#444;font-weight:bold;white-space:nowrap;flex:0 0 " + SLIDER_LABEL_W + "px;padding:2px 0;background:none;border:none;font-family:inherit;font-size:12px;text-align:left;cursor:pointer;user-select:none;overflow:hidden;white-space:nowrap;transition:color 0.18s;";
+    } else {
+      labEl = document.createElement("span");
+      labEl.style.cssText = "color:#444;font-weight:500;white-space:nowrap;flex:0 0 " + SLIDER_LABEL_W + "px;";
+    }
     labEl.textContent = label;
     const inp = document.createElement("input");
     inp.type = "range";
     inp.style.cssText = "flex:0 0 " + SLIDER_INPUT_W + "px;width:" + SLIDER_INPUT_W + "px;cursor:pointer;margin:0;";
+    if (onObs) {
+      const syncToggle = (on) => {
+        labEl.style.color = on ? "#1f77b4" : "#9aa1a8";
+        labEl.title = `${on ? "Hide" : "Show"} ${label.toLowerCase()}`;
+        row.style.opacity = on ? "1" : "0.55";
+        inp.disabled = !on;
+      };
+      syncToggle(Boolean(onObs.get()));
+      labEl.addEventListener("click", () => {
+        const next = !onObs.get();
+        onObs.set(next);
+        syncToggle(next);
+        scheduleRender();
+      });
+      onObs.subscribe((v2) => syncToggle(Boolean(v2)), { immediate: false });
+    }
     row.appendChild(labEl);
     row.appendChild(inp);
     return { row, input: inp, valEl: null };
   };
-  const lanes = makeSliderRow("Lanes");
+  const lanes = makeSliderRow("Lanes", store.lanes_on);
   lanes.input.min = "0";
   lanes.input.max = "1.5";
   lanes.input.step = "0.05";
@@ -55080,13 +55138,13 @@ function render({ model, el }) {
   colStation.appendChild(lanes.row);
   const kindRow = document.createElement("div");
   kindRow.style.cssText = "display:flex;gap:10px;align-items:center;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
-  const makeKindButton = (label, observable, onColor) => {
+  const makeKindButton = (label, observable) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = label;
     btn.style.cssText = "flex:0 1 auto;min-width:0;padding:2px 0;background:none;border:none;font-family:inherit;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;font-size:10px;line-height:1;cursor:pointer;user-select:none;overflow:hidden;white-space:nowrap;transition:color 0.18s,opacity 0.18s;";
     const styleBtn = (on) => {
-      btn.style.color = on ? onColor : "#9aa1a8";
+      btn.style.color = on ? "#1f77b4" : "#9aa1a8";
       btn.style.opacity = on ? "1" : "0.75";
       btn.title = `${on ? "Hide" : "Show"} ${label.toLowerCase()}`;
     };
@@ -55100,9 +55158,9 @@ function render({ model, el }) {
     observable.subscribe((v2) => styleBtn(v2), { immediate: false });
     return btn;
   };
-  kindRow.appendChild(makeKindButton("Protected", store.infra_show_protected, "#22963f"));
-  kindRow.appendChild(makeKindButton("Painted", store.infra_show_painted, "#60a054"));
-  kindRow.appendChild(makeKindButton("Gaps", store.infra_show_gaps, "#ff7a00"));
+  kindRow.appendChild(makeKindButton("Protected", store.infra_show_protected));
+  kindRow.appendChild(makeKindButton("Painted", store.infra_show_painted));
+  kindRow.appendChild(makeKindButton("Gaps", store.infra_show_gaps));
   colStation.appendChild(kindRow);
   colStation.appendChild(
     makeToggleSliderRow("Rides", store.show_real_rides, "show_real_rides", store.ride_dot_scale, {
@@ -55111,7 +55169,7 @@ function render({ model, el }) {
       sliderTitle: "Ride dot size"
     })
   );
-  const mapRow = makeSliderRow("Map");
+  const mapRow = makeSliderRow("Map", store.basemap_on);
   mapRow.input.min = "0";
   mapRow.input.max = "1";
   mapRow.input.step = "0.05";
@@ -56103,14 +56161,14 @@ function render({ model, el }) {
       0,
       Math.min(1, Number(store.basemap_opacity_mult.get()) || 0)
     );
-    const basemapAlpha = Math.round(255 * basemapOpacity);
+    const basemapAlpha = store.basemap_on.get() ? Math.round(255 * basemapOpacity) : 0;
     const selHidesTraffic = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size) || selectionKind === "station" && Boolean(String(focus || "").trim());
     const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, store.routes_opacity_mult.get()) : null;
-    const infraLayer = makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
+    const infraLayer = store.lanes_on.get() ? makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
       protected: store.infra_show_protected.get(),
       painted: store.infra_show_painted.get()
-    });
-    const candidateLayer = store.infra_show_gaps.get() ? makeCandidateLayer(store.candidates.get()) : null;
+    }) : null;
+    const candidateLayer = store.infra_show_gaps.get() && store.lanes_on.get() ? makeCandidateLayer(store.candidates.get()) : null;
     const multiStationSel = isMultiStationSelection(selectionKind);
     const highlightData = routesActive && !multiStationSel ? computeHighlightRows(
       routesPayload,
@@ -56533,13 +56591,18 @@ function render({ model, el }) {
       parquetCancel = null;
     }
     const url = store.parquet_url.get();
-    if (!url) return;
+    if (!url) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     parquetCancel = loadParquetSidecar(url, {
       onUpdate: (s2) => {
         if (s2.routes) {
           const base = store.routes_payload.get() || {};
           const keepInfra = "route_infra" in base ? { route_infra: base.route_infra } : {};
           store.routes_payload.set({ ...keepInfra, ...s2.routes });
+          if ((s2.loadedRoutes || 0) > 0) setLoading(false);
         }
         if (s2.rides) store.rides_payload.set(s2.rides);
         if (s2.candidates) store.candidates.set(s2.candidates);
@@ -56567,6 +56630,7 @@ function render({ model, el }) {
       },
       onError: (err2) => {
         __dbg.sidecarError = String(err2);
+        setLoading(false);
         log3(store, "parquet sidecar error", String(err2));
       }
     });

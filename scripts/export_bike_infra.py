@@ -64,7 +64,7 @@ _QUERY_TEMPLATE = """[out:xml][timeout:240];
   way["cycle_street"]({bbox});
   way["separated"]({bbox});
   way["highway"="cycleway"]({bbox});
-  way["bicycle"="designated"]({bbox});
+  way["bicycle"~"^(designated|designated_both_ways|permissive|yes)$"]({bbox});
 );
 out body geom;
 """
@@ -80,7 +80,10 @@ def _filter_to_osm_xml(osm_file: Path, dest: Path) -> Path:
         "w/cycle_street",
         "w/separated",
         "w/highway=cycleway",
-        "w/bicycle=designated",
+        # Bike-designated walk-only ways (greenways, rail-trails, the West
+        # Side Bike Highway, ...) — regex covers designated(_both_ways),
+        # permissive and yes (osmium tags-filter supports ~regex).
+        r"w/bicycle~^(designated|designated_both_ways|permissive|yes)$",
     ]
     cmd = ["osmium", "tags-filter", str(osm_file), *selectors, "-o", str(dest)]
     subprocess.run(cmd, check=True)

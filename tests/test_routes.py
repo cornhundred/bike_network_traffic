@@ -9,9 +9,33 @@ import pandas as pd
 from bike_network_traffic.routes import (
     OD_KEY_SEP,
     RouteData,
+    _edge_allowed_bike,
     estimate_routes,
     snap_stations,
 )
+
+
+def test_edge_allowed_bike_walk_only_override() -> None:
+    """Bike-designated walk-only ways pass the filter; plain footway does not."""
+    # Plain footway: excluded (OSMnx bike preset behavior). Note OSMnx's
+    # preset does NOT exclude highway=pedestrian, so that stays allowed.
+    assert _edge_allowed_bike({"highway": "footway"}) is False
+    assert _edge_allowed_bike({"highway": "pedestrian"}) is True
+    # ...but explicitly bike-designated footways ARE bike infrastructure
+    # (West Side Bike Highway / Linear Park / Green Line Extension class).
+    assert _edge_allowed_bike({"highway": "footway", "bicycle": "designated"}) is True
+    assert (
+        _edge_allowed_bike({"highway": "pedestrian", "bicycle": "designated_both_ways"})
+        is True
+    )
+    assert _edge_allowed_bike({"highway": "footway", "bicycle": "permissive"}) is True
+    # Hard exclusions win even with a bicycle tag (never rideable).
+    assert _edge_allowed_bike({"highway": "steps", "bicycle": "designated"}) is False
+    # bicycle=no still excludes everything.
+    assert _edge_allowed_bike({"highway": "residential", "bicycle": "no"}) is False
+    # Regular streets unchanged.
+    assert _edge_allowed_bike({"highway": "residential"}) is True
+    assert _edge_allowed_bike({"highway": "cycleway"}) is True
 
 
 def _grid_graph() -> nx.MultiDiGraph:

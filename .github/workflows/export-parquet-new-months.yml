@@ -64,13 +64,16 @@ jobs:
 
       - name: Export newly-published months
         run: |
-          ARGS="${{ matrix.city }} --missing-only --compression zstd"
+          ARGS="${{ matrix.city }} --missing-only --compression zstd --pages-relative"
           LAST="${{ inputs.last }}"
           if [ -n "$LAST" ]; then
             ARGS="$ARGS --last $LAST"
           fi
           echo "Running: build_backlog.py $ARGS"
           .venv/bin/python scripts/build_backlog.py $ARGS
+
+      - name: Refresh month registry (homepage dropdown)
+        run: .venv/bin/python scripts/write_month_registry.py ${{ matrix.city }}
 
       - name: Guard git 100 MB per-file limit
         run: |

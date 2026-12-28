@@ -186,7 +186,6 @@
     <span class="pill">Python · Jupyter · anywidget</span>
     <span class="pill">deck.gl · WebGL</span>
     <span class="pill">Celldega clustergram</span>
-    <span class="pill">UMAP</span>
     <span class="pill">OSM street routes · Dijkstra</span>
     <a class="pill" href="engineering.html" style="color: var(--accent); border-color: var(--accent);">Engineering notes &rarr;</a>
   </div>
@@ -207,9 +206,7 @@
     colored by trip probability</strong>, and matching neighborhoods light up while the rest
     dim. Click a station to toggle <strong>In&nbsp;/&nbsp;Out&nbsp;/&nbsp;Both&nbsp;/&nbsp;Off</strong>
     for its routes; click a dendrogram branch to filter the group's routes by direction,
-    following the axis you cut on. A slider morphs the map between geographic coordinates and
-    a UMAP embedding of the transition matrix, so behavioral neighborhoods (commute corridors,
-    leisure routes) emerge from the geographic backdrop.
+    following the axis you cut on.
   </p>
   <p>
     On top of the flow view, each map estimates <strong>street-level bike traffic</strong>:
@@ -241,7 +238,7 @@
     Pick a city and a view: the <strong>linked</strong> mode shows the deck.gl map beside its
     Celldega Clustergram; <strong>map only</strong> gives the map the full frame. Both stream
     the full month of data from Parquet sidecars — no kernel attached, all interactions
-    (hover, click, slice, spatial-vs-UMAP slider, ride playback) run in the browser.
+    (hover, click, slice, ride playback) run in the browser.
   </p>
   <div class="embed">
     <div class="embed-bar">
@@ -257,6 +254,10 @@
         <select id="mode-select" aria-label="Choose view mode">
           <option value="map" selected>Map only</option>
           <option value="linked">Map + Clustergram</option>
+        </select>
+        <label for="month-select" style="margin-left:14px">Month:</label>
+        <select id="month-select" aria-label="Choose data month">
+          <option value="2026-03" selected>Mar 2026</option>
         </select>
       </span>
       <span class="openlink">
@@ -280,18 +281,49 @@
   (function () {
     var sel = document.getElementById('city-select');
     var mode = document.getElementById('mode-select');
+    var month = document.getElementById('month-select');
     var frame = document.getElementById('city-frame');
     var openWidget = document.getElementById('open-widget');
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    function monthLabel(ym) {
+      var p = String(ym).split('-');
+      var name = MONTHS[Number(p[1]) - 1];
+      return name ? name + ' ' + p[0] : ym;
+    }
+    // Populate the month dropdown from data/<city>/months.json (written by
+    // scripts/write_month_registry.py after each backfill). Falls back to the
+    // default 2026-03 option when the registry is missing (e.g. local dev
+    // before the first export).
+    function loadMonths(city) {
+      return fetch('data/' + city + '/months.json', { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (reg) {
+          var months = (reg && reg.months && reg.months.length) ? reg.months : ['2026-03'];
+          month.textContent = '';
+          months.forEach(function (ym) {
+            var opt = document.createElement('option');
+            opt.value = ym;
+            opt.textContent = monthLabel(ym);
+            month.appendChild(opt);
+          });
+          if (months.indexOf(month.value) === -1) month.value = months[0];
+        })
+        .catch(function () { /* keep the default option */ });
+    }
     function refresh() {
       var city = sel.value;
-      var url = 'data/' + city + '/2026-03/' +
+      var ym = month.value || '2026-03';
+      var url = 'data/' + city + '/' + ym + '/' +
         (mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html');
       frame.classList.toggle('map-full', mode.value === 'map');
       frame.src = url;
       openWidget.href = url;
     }
-    sel.addEventListener('change', refresh);
+    sel.addEventListener('change', function () { loadMonths(sel.value).then(refresh); });
     mode.addEventListener('change', refresh);
+    month.addEventListener('change', refresh);
+    loadMonths(sel.value);
   })();
 </script>
 
@@ -366,6 +398,10 @@ jupyter lab</pre>
 
 <footer>
   <p>
+    First visualized by
+    <a href="https://observablehq.com/@cornhundred/citibike-clustergrammer-gl-and-deck-gl">Nicolas Fernandez</a>
+    in his original Observable notebook of the NYC Citi Bike share network.
+    &nbsp;·&nbsp;
     Built on <a href="https://anywidget.dev/">anywidget</a>,
     <a href="https://deck.gl/">deck.gl</a>, and
     <a href="https://github.com/broadinstitute/celldega">Celldega</a>.

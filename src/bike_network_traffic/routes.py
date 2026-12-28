@@ -65,7 +65,11 @@ _CITY_PLACES: dict[str, str] = {
 }
 
 # Bump when the cached-graph pickle format changes; stale caches are rebuilt.
-_GRAPH_CACHE_VERSION = 1
+# Bumped to 2 when the bike filter started including explicitly
+# bike-designated walk-only ways (West Side Bike Highway / Linear Park /
+# Green Line Extension class of infrastructure): cached graphs built under
+# version 1 are stale and get rebuilt on next use.
+_GRAPH_CACHE_VERSION = 2
 
 # Default routing coverage: OD pairs are kept (busiest-first) until they
 # cover this fraction of observed trip volume. 1.0 routes *every* observed
@@ -434,6 +438,34 @@ _BIKE_EXCLUDED_HIGHWAYS = frozenset(
     }
 )
 
+# Bicycle-allowed tag values that *override* the exclusion set above: a
+# walk-only way explicitly tagged for bicycles IS bike infrastructure. This
+# is what pulls in e.g. NYC's West Side Bike Highway, Cambridge's Linear
+# Park / Minuteman Branch, and Somerville's Green Line Extension paths,
+# which are commonly ``highway=footway``/``pedestrian`` +
+# ``bicycle=designated``. (OSMnx's Overpass bike filter excludes footway
+# unconditionally; the Overpass download path keeps that behavior — the
+# override applies to local-extract builds, and the infra-snapshot export
+# fetches bicycle=designated ways separately regardless.)
+_BICYCLE_ALLOWED_VALUES = frozenset(
+    {"designated", "designated_both_ways", "permissive", "yes"}
+)
+# Exclusions no bicycle tag can override (physically impassable / not a
+# finished way).
+_HARD_EXCLUDED_HIGHWAYS = frozenset(
+    {
+        "abandoned",
+        "construction",
+        "elevator",
+        "escalator",
+        "planned",
+        "proposed",
+        "raceway",
+        "razed",
+        "steps",
+    }
+)
+
 
 def _tag_values(data: dict[str, Any], key: str) -> list[str]:
     """Normalize an edge tag to a list of strings.
@@ -450,18 +482,53 @@ def _tag_values(data: dict[str, Any], key: str) -> list[str]:
     return [str(val)]
 
 
+# Overpass way filters for the ``bike`` network download, passed to
+# ``ox.graph_from_place(custom_filter=[...])`` as a list (Overpass unions
+# the results). The first mirrors OSMnx's built-in bike preset; the second
+# adds explicitly bike-designated *walk-only* ways — greenways, rail-trails,
+# NYC's West Side Bike Highway, Cambridge's Linear Park / Minuteman Branch,
+# Somerville's Green Line Extension paths — which the built-in preset drops
+# via its ``footway``/``pedestrian`` highway exclusions. Mirrors the
+# ``bicycle=`` override in :func:`_edge_allowed_bike` (local-extract path).
+_OVERPASS_BIKE_WAY_FILTER = (
+    '["highway"]["area"!~"yes"]["access"!~"private"]'
+    '["highway"!~"abandoned|bus_guideway|construction|corridor|elevator|'
+    'escalator|footway|motor|no|planned|platform|proposed|raceway|razed|'
+    'rest_area|services|steps"]["bicycle"!~"no"]["service"!~"private"]'
+)
+_OVERPASS_BIKE_DESIGNATED_FILTER = (
+    '["highway"]["area"!~"yes"]["access"!~"private"]'
+    '["bicycle"~"^(designated|designated_both_ways|permissive|yes)$"]'
+    '["highway"!~"abandoned|construction|elevator|escalator|planned|'
+    'proposed|raceway|razed|steps"]["service"!~"private"]'
+)
+
+
 def _edge_allowed_bike(data: dict[str, Any]) -> bool:
-    """Whether an edge's tags pass OSMnx's ``network_type="bike"`` filter.
+    """Whether an edge's tags pass the bike-network filter.
 
     Mirrors the Overpass-side query: the way must have a highway tag that
     is not in the excluded set (a multi-valued ``highway`` passes if any
     of its values does), and must not be tagged ``bicycle=no``,
     ``service=private`` or ``access=private``.
+
+    Override: a way explicitly tagged ``bicycle=designated`` /
+    ``designated_both_ways`` / ``permissive`` / ``yes`` is allowed even
+    when its highway type is in the excluded set (walk-only infrastructure
+    that permits bikes — greenways, rail-trails, the West Side Bike
+    Highway), unless the highway is in :data:`_HARD_EXCLUDED_HIGHWAYS`
+    (steps/elevators/construction/... — never rideable).
     """
     highways = _tag_values(data, "highway")
-    if not highways or all(h in _BIKE_EXCLUDED_HIGHWAYS for h in highways):
+    if not highways:
         return False
-    if any(v.lower() == "no" for v in _tag_values(data, "bicycle")):
+    bicycle_vals = [v.lower() for v in _tag_values(data, "bicycle")]
+    bike_explicit = any(v in _BICYCLE_ALLOWED_VALUES for v in bicycle_vals)
+    if bike_explicit and not any(h in _HARD_EXCLUDED_HIGHWAYS for h in highways):
+        return True
+    if all(h in _BIKE_EXCLUDED_HIGHWAYS for h in highways):
+        return False
+    if any(v == "no" for v in bicycle_vals):
         return False
     if "private" in _tag_values(data, "service"):
         return False
@@ -610,6 +677,17 @@ def build_city_graph(
         if progress:
             print(f"Building {network_type} graph from local extract {osm_file}...")
         graph = _graph_from_local_file(osm_file, network_type=network_type)
+    elif network_type == "bike":
+        # Custom filter list (OSMnx unions the Overpass queries): the standard
+        # bike preset PLUS explicitly bike-designated walk-only ways (greenways,
+        # rail-trails, the West Side Bike Highway, ...), which the preset's
+        # footway/pedestrian exclusions would otherwise drop.
+        if progress:
+            print(f"Downloading {network_type} network for {place} (first time only)...")
+        graph = ox.graph_from_place(
+            place,
+            custom_filter=[_OVERPASS_BIKE_WAY_FILTER, _OVERPASS_BIKE_DESIGNATED_FILTER],
+        )
     else:
         if progress:
             print(f"Downloading {network_type} network for {place} (first time only)...")

@@ -107,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--parquet-url-base", default=None, metavar="URL",
                     help=("if set, write demo pages streaming <base>/<city>/<YYYY-MM> "
                           "(e.g. http://localhost:8765/data)"))
+    ap.add_argument("--pages-relative", action="store_true",
+                    help=("write demo pages with parquet_url '.' (relative to the page "
+                          "itself) — the committed-pages mode for data/<city>/<YYYY-MM>/ "
+                          "dirs served by GitHub Pages; implies --map-only-page"))
     ap.add_argument("--map-only-page", action="store_true",
                     help="with --parquet-url-base, also write demo_map_only.html")
     ap.add_argument("--force-rerun", action="store_true",
@@ -155,7 +159,11 @@ def main(argv: list[str] | None = None) -> int:
             "--out", str(out_dir),
             "--compression", args.compression,
         ]
-        if args.parquet_url_base:
+        if args.pages_relative:
+            # Committed-pages mode: parquet_url "." resolves next to the page
+            # itself, so it works on localhost AND GitHub Pages alike.
+            cmd += ["--parquet-url", ".", "--map-only-page"]
+        elif args.parquet_url_base:
             base = args.parquet_url_base.rstrip("/")
             cmd += ["--parquet-url", f"{base}/{args.city}/{year}-{month:02d}"]
             if args.map_only_page:

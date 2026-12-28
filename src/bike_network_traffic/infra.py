@@ -17,8 +17,12 @@ kind                    OSM tags
 ``contraflow``          ``cycleway=opposite|opposite_lane``
 ``shared``              ``cycleway=shared|marked`` or
                         ``cycle_street=shared_lane_markings`` (sharrow)
-``path``                ``highway=cycleway``, or ``highway=path`` with
-                        ``bicycle=designated`` (shared/multi-use path)
+``path``                ``highway=cycleway``, or ``highway=path`` /
+                        ``footway`` / ``pedestrian`` with ``bicycle=``
+                        ``designated``/``permissive``/``yes`` (shared /
+                        multi-use / bike-designated walk-only paths —
+                        greenways, rail-trails, the West Side Bike
+                        Highway, the Minuteman Branch, ...)
 ======================  ==================================================
 
 Output rows are ``{coords: [lng, lat, ...], kind, name}`` — the same
@@ -59,6 +63,13 @@ _PROTECTED_TOKENS = {"track", "trace", "opposite_track", "traffic_island"}
 _LANE_TOKENS = {"lane", "added", "separate"}
 _CONTRAFLOW_TOKENS = {"opposite", "opposite_lane"}
 _SHARED_TOKENS = {"shared", "marked", "shared_lane", "share_busway"}
+# ``bicycle=`` values that mark a walk-only way as rideable (mirrors
+# ``routes._BICYCLE_ALLOWED_VALUES``): such ways classify as ``path`` even
+# when their highway type is footway/pedestrian — greenways, rail-trails,
+# NYC's West Side Bike Highway, Cambridge's Linear Park, ...
+_BIKE_WAY_VALUES = {"designated", "designated_both_ways", "permissive", "yes"}
+# Highway types a ``bicycle=`` designation can turn into a ``path``.
+_WALK_HIGHWAYS = {"path", "footway", "pedestrian"}
 
 
 def classify_bike_infra(tags: dict[str, str]) -> str | None:
@@ -89,7 +100,8 @@ def classify_bike_infra(tags: dict[str, str]) -> str | None:
     highway = (tags.get("highway") or "").strip()
     if highway == "cycleway":
         consider("path")
-    if highway == "path" and (tags.get("bicycle") or "").strip() == "designated":
+    bicycle = (tags.get("bicycle") or "").strip().lower()
+    if highway in _WALK_HIGHWAYS and bicycle in _BIKE_WAY_VALUES:
         consider("path")
 
     if (tags.get("cycle_street") or "").strip() == "shared_lane_markings":

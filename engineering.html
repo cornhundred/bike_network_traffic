@@ -156,10 +156,11 @@
   </p>
   <ol>
     <li>
-      <strong>Manual Observable build (Nicolas Fernandes).</strong> The earliest work
+      <strong>Manual Observable build (Nicolas Fernandez).</strong> The earliest work
       (<code>first commit</code> &rarr; <code>added simulated rides</code>) was a hand-built
-      Observable-style visualization: the linked flow map + Celldega clustergram, the
-      alpha-shape neighborhood polygons, the spatial&harr;UMAP morph, and the first
+      <a href="https://observablehq.com/@cornhundred/citibike-clustergrammer-gl-and-deck-gl">Observable notebook</a>
+      visualizing the NYC Citi Bike share network: the linked flow map + Celldega clustergram, the
+      alpha-shape neighborhood polygons, the spatial&harr;embedding morph, and the first
       <em>simulated</em> (Markov-chain) ride swarm. That manual work established the
       widget architecture, the <code>jsdlink</code> bridge, and the standalone-HTML
       export path that everything since has built on.
@@ -541,7 +542,7 @@
     points, parameterized by an inverse-radius &alpha;. Because libpysal works in
     euclidean degrees, <code>nbhd.compute_cluster_alpha_shapes</code> projects each
     city&apos;s stations through a local equirectangular projection (meters), runs the
-    alpha shape, and maps vertices back to both their (lng, lat) and UMAP coords.
+    alpha shape, and maps vertices back to their (lng, lat) coordinates.
   </p>
   <p>
     Ten log-spaced radii (0.05 mi &rarr; 5 mi) are precomputed per cluster at
@@ -685,8 +686,9 @@
     <a href="https://deck.gl/">deck.gl</a> &middot;
     <a href="https://github.com/broadinstitute/celldega">Celldega</a> &middot;
     <a href="https://github.com/kyopark2014/hyparquet">hyparquet</a>.
-    Built on Nicolas Fernandes&apos; manual Observable foundation, with Claude/ChatGPT
-    updates, now extended with quantized local Qwen models.
+    Built on Nicolas Fernandez&apos; manual Observable foundation
+    (<a href="https://observablehq.com/@cornhundred/citibike-clustergrammer-gl-and-deck-gl">original notebook</a>),
+    with Claude/ChatGPT updates, now extended with quantized local Qwen models.
     <a href="index.html">Back to overview &rarr;</a>
   </p>
 </footer>

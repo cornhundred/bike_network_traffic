@@ -77,7 +77,21 @@ Bike-infrastructure snapshot registry (the gray track-bookend layer):
 # -> data/<city>/<YYYY-MM>/candidates.parquet + manifest.json patch (the
 #    JS loader is manifest-driven — no entry, no fetch). Rerun when the
 #    month's routes or the infra snapshot change. ~2 s for Boston-scale.
-# 2026-03 runs: boston 252 / nyc 1715 / dc 328 / chicago 236 segments.
+# Coverage now counts the `path` kind too (bike-designated walk-only
+# infrastructure — West Side Bike Highway / Linear Park / GLX-trail class —
+# is real riding infrastructure); sharrows still do not.
+# 2026-03 runs: boston 179 / nyc 1542 / dc 286 / chicago 218 segments.
+# GAPS draws as track-style bookends (offsetPath ±8 m) like PROTECTED/PAINTED.
+
+# Backfill many months newest-first with a disk guard + per-month trip-cache
+# cleanup (for machines where the backlog cannot sit in the cache at once):
+bash scripts/backfill_recent.sh            # CITIES/FROM/MIN_FREE_GB env-tunable
+# -> per month: sidecars + demo pages (parquet_url ".") + candidates +
+#    data/<city>/months.json refresh; deletes that month's downloaded trip
+#    data afterwards; aborts below MIN_FREE_GB (default 6) GB free.
+
+# Month registry for the homepage dropdown (data/<city>/months.json):
+.venv/bin/python scripts/write_month_registry.py [city ...]
 ```
 
 The `export-parquet` GitHub Actions workflow does the same on a manual
@@ -187,6 +201,10 @@ scripts/
                              -> candidates.parquet + manifest patch (orange
                              GAPS layer); rerun when either input changes
   build_backlog.py           loop export_month_parquet over N/all/missing months
+                             (--pages-relative writes committed-pages demo pages)
+  backfill_recent.sh         newest-first multi-month backfill with a free-disk
+                             guard + per-month trip-cache cleanup (local boxes)
+  write_month_registry.py    data/<city>/months.json for the homepage month dropdown
   stream_routes_example.html browser demo: reads routes.parquet over HTTP
                 range requests with hyparquet (serve repo, open the page)
 tests/          pytest, synthetic data only — tests must never hit the network
@@ -240,6 +258,17 @@ hour scrubber, speed) sits ABOVE the topbar as the first row — 40px, tinted
 `#e7edf4` — and appears only when a `rides_payload` ships (quad mode hides
 it; the parent page drives playback there). Its height is subtracted from
 the canvas in `prepareDeckProps` (`PLAYER_BAR_HEIGHT`).
+UI state notes (Dec 2026): the PROTECTED/PAINTED/GAPS buttons AND the MAP /
+Lanes row titles are all clerk-button toggles — accent blue `#1f77b4` when
+on, gray when off (MAP gates the basemap tiles, Lanes gates the infra
+bookends + GAPS layer; `lanes_on` / `basemap_on` are client-side-only
+observables). GAPS draws as track-style bookends (`offsetPath` ±8 m) like
+the infra kinds. Route traffic strokes are thicker (1.6–4.8px, max 5).
+While a `parquet_url` sidecar streams, a spinner overlay ("Loading network
+data…") covers the map until the first routes land (or an error fires) —
+NYC-scale months otherwise sit on a grey canvas for seconds. The homepage
+(`index.html`) has a Month dropdown fed by `data/<city>/months.json`
+(`scripts/write_month_registry.py`).
 The old UMAP embedding + `spatial_mix` geographic↔embedding morph was
 removed entirely (scanpy computation, slider, traitlet, JS morph code); the
 map is geographic-only and the morph slider's control column now carries the
@@ -259,6 +288,13 @@ offline analysis but is ignored by the front-end.
   `js/bike_flow_map_widget.mjs` requires `cd js && npm run build` and
   committing BOTH files. The package ships `bundled/widget.js`; stale bundles
   are the #1 source of "widget ignores my change" bugs.
+- **The bike graph filter includes bike-designated walk-only ways.**
+  `_edge_allowed_bike` (local-extract builds) and the Overpass
+  `custom_filter` list in `build_city_graph` both let `bicycle=designated` /
+  `permissive` / `yes` footway/pedestrian ways through (West Side Bike
+  Highway, Linear Park, GLX trails); steps/elevators/construction stay
+  excluded regardless. `_GRAPH_CACHE_VERSION = 2` — bump it again if the
+  filter changes, or stale cached graphs silently keep the old network.
 - **`OD_KEY_SEP = "||"`** is defined in both `routes.py` and
   `bike_flow_map_widget.mjs` (route_by_od lookup keys). Change both or neither.
 - **Coordinate order is `[lng, lat]`** everywhere in the payload

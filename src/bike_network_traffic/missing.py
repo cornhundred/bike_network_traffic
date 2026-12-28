@@ -7,10 +7,13 @@ it reads as "where the green should go"), a reproducible proxy for where new
 infrastructure would help most (city proposal datasets don't exist uniformly
 across cities; OSM coverage does). Hidden by default; the GAPS button shows it.
 
-Coverage means *on-street* bike facilities: the ``protected``, ``lane`` and
-``contraflow`` kinds of :mod:`bike_network_traffic.infra`. Shared-lane
-sharrows and off-street paths do not count — a sharrow is not protection for
-a rider in the corridor, and a greenway rarely parallels the street it serves.
+Coverage means *rideable* bike facilities: the ``protected``, ``lane``,
+``contraflow`` and ``path`` kinds of :mod:`bike_network_traffic.infra`.
+Shared-lane sharrows do not count — a sharrow is not protection for a
+rider in the corridor. Bike-designated walk-only infrastructure (greenways,
+rail-trails, NYC's West Side Bike Highway, Cambridge's Linear Park,
+Somerville's Green Line Extension paths) *does* count: it is real riding
+infrastructure even when it does not parallel the street it serves.
 
 Geometry is equirectangular-projected around the data's center and coverage
 is rasterized onto a coarse grid (~``sample_m`` cells), so even NYC-scale
@@ -24,8 +27,9 @@ from itertools import pairwise
 
 import numpy as np
 
-#: Infra kinds that count as real on-street bike coverage.
-COVERAGE_KINDS = ("protected", "lane", "contraflow")
+#: Infra kinds that count as real bike coverage (protected/painted on-street
+#: facilities + bike-designated paths/greenways).
+COVERAGE_KINDS = ("protected", "lane", "contraflow", "path")
 
 _M_PER_DEG_LAT = 110_574.0
 
