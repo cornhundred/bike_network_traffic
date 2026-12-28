@@ -215,14 +215,20 @@ highlights. Bike infrastructure comes from a *separate* time series, not the
 month sidecars: `scripts/export_bike_infra.py` writes `data/<city>/infra/
 <YYYY-MM>.parquet` snapshots + an `index.json` registry (the registry is
 embedded in the demo pages via the `infra_index`/`infra_month`/`infra_base`
-traitlets); the widget's topbar month dropdown picks a snapshot and draws it
-as track-style bookends — two parallel lines offset either side of each OSM
-way, protected ways in full-opacity thick bike-lane green and painted kinds
-in lighter, thinner greens — framing the red network, independent of the
-Routes toggle and of selections; CAPITAL PROTECTED/PAINTED/GAPS text buttons
-(Celldega clerk-button style: borderless bold uppercase, kind-colored when
-on) toggle the groups — PROTECTED + PAINTED on by default, GAPS off — and a
-Lanes slider scales their opacity. The GAPS layer comes
+traitlets); the widget's topbar month dropdown (a borderless CAPITAL text
+picker with a small triangle, labels like "DEC 2026") picks a snapshot and
+draws it as track-style bookends — two parallel lines offset either side of
+each OSM way, protected ways in full-opacity thick bike-lane green and
+painted kinds in lighter, thinner greens — framing the red network,
+independent of the Routes toggle and of selections. The topbar's left column
+combines each layer's visibility toggle and opacity into one row: the row
+title IS the toggle (Celldega clerk-button style — borderless bold uppercase,
+accent blue when on) and the slider beside it scales that layer's alpha
+(routes_opacity_mult / station_opacity_mult / nbhd_opacity_mult; the slider
+dims+disables while the layer is off). CAPITAL PROTECTED/PAINTED/GAPS text
+buttons (same clerk-button style, kind-colored when on) toggle the infra
+groups — PROTECTED + PAINTED on by default, GAPS off — and a Lanes slider
+scales their opacity. The GAPS layer comes
 from `scripts/export_missing_candidates.py`: high-traffic route runs with no
 protected/painted facility within ~25 m, written as `candidates.parquet`
 into the month sidecar (manifest-driven fetch) and drawn bright orange above

@@ -54066,6 +54066,13 @@ var createStore = () => ({
   // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
   nbhd_opacity_mult: Observable(0.4),
+  // Per-layer opacity multipliers for the combined toggle+slider rows in the
+  // left topbar column (the row title IS the visibility toggle; the slider
+  // scales the layer's alpha). routes_opacity_mult scales the red traffic
+  // network, station_opacity_mult scales every station fill alpha. Both are
+  // client-side cosmetic knobs like the others — default 1.0 = untouched.
+  routes_opacity_mult: Observable(1),
+  station_opacity_mult: Observable(1),
   // Street-network route overlays (from routes.RouteData.to_widget_payload
   // or the parquet sidecar stream):
   //   route_paths    — unique [[lng, lat], ...] polylines, one per OD route
@@ -54939,37 +54946,61 @@ function render({ model, el }) {
   };
   store.basemap_attribution.subscribe(applyAttribution, { immediate: true });
   store.basemap_attribution_url.subscribe(applyAttribution, { immediate: false });
-  const styleToggleButton = (btn, on) => {
-    btn.style.background = on ? "#1f77b4" : "#fff";
-    btn.style.color = on ? "#fff" : "#444";
-    btn.style.borderColor = on ? "#1f77b4" : "#ccc";
-  };
-  const TOGGLE_WIDTH = 64;
-  const makeToggle = (label, observable, modelKey) => {
+  const TOGGLE_LABEL_W = 64;
+  const TOGGLE_SLIDER_W = 80;
+  const makeToggleSliderRow = (label, onObs, modelKey, multObs) => {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:6px;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.textContent = label;
-    btn.style.cssText = "width:" + TOGGLE_WIDTH + "px;height:" + TOGGLE_BUTTON_HEIGHT + "px;padding:0 6px;border:1px solid #ccc;border-radius:3px;background:#fff;color:#444;font:11px system-ui,sans-serif;line-height:1;cursor:pointer;transition:all 0.18s;box-sizing:border-box;";
-    styleToggleButton(btn, observable.get());
+    btn.style.cssText = "flex:0 0 " + TOGGLE_LABEL_W + "px;min-width:0;padding:2px 0;background:none;border:none;font-family:inherit;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;font-size:10px;line-height:1;text-align:left;cursor:pointer;user-select:none;overflow:hidden;white-space:nowrap;transition:color 0.18s;";
+    const inp = document.createElement("input");
+    inp.type = "range";
+    inp.min = "0";
+    inp.max = "1";
+    inp.step = "0.05";
+    inp.value = String(multObs.get());
+    inp.title = `${label} opacity`;
+    inp.style.cssText = "flex:0 0 " + TOGGLE_SLIDER_W + "px;width:" + TOGGLE_SLIDER_W + "px;cursor:pointer;margin:0;";
+    const syncToggle = (on) => {
+      btn.style.color = on ? "#1f77b4" : "#9aa1a8";
+      btn.title = `${on ? "Hide" : "Show"} ${label.toLowerCase()}`;
+      row.style.opacity = on ? "1" : "0.55";
+      inp.disabled = !on;
+    };
+    syncToggle(Boolean(onObs.get()));
     btn.addEventListener("click", () => {
-      const next = !observable.get();
-      observable.set(next);
-      styleToggleButton(btn, next);
+      const next = !onObs.get();
+      onObs.set(next);
       if (modelKey) {
         model.set(modelKey, next);
         model.save_changes();
       }
+      syncToggle(next);
       scheduleRender();
     });
-    observable.subscribe((v2) => styleToggleButton(btn, v2), { immediate: false });
-    return btn;
+    onObs.subscribe((v2) => syncToggle(Boolean(v2)), { immediate: false });
+    inp.addEventListener("input", () => {
+      multObs.set(parseFloat(inp.value));
+      scheduleRender();
+    });
+    row.appendChild(btn);
+    row.appendChild(inp);
+    return row;
   };
-  colToggles.appendChild(makeToggle("NBHD", store.show_neighborhoods, "show_neighborhoods"));
-  colToggles.appendChild(makeToggle("Stations", store.show_stations, "show_stations"));
-  colToggles.appendChild(makeToggle("Routes", store.show_routes, "show_routes"));
+  colToggles.appendChild(
+    makeToggleSliderRow("NBHD", store.show_neighborhoods, "show_neighborhoods", store.nbhd_opacity_mult)
+  );
+  colToggles.appendChild(
+    makeToggleSliderRow("Stations", store.show_stations, "show_stations", store.station_opacity_mult)
+  );
+  colToggles.appendChild(
+    makeToggleSliderRow("Routes", store.show_routes, "show_routes", store.routes_opacity_mult)
+  );
   const infraSelect = document.createElement("select");
   infraSelect.title = "Bike-infrastructure snapshot month";
-  infraSelect.style.cssText = "width:88px;height:" + TOGGLE_BUTTON_HEIGHT + `px;padding:0 16px 0 6px;border:1px solid #ccc;border-radius:3px;background:#fff url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6'%3E%3Cpath d='M0 0l4 6 4-6z' fill='%23666'/%3E%3C/svg%3E") no-repeat right 5px center;color:#444;font:600 10px system-ui,sans-serif;letter-spacing:0.4px;text-transform:uppercase;appearance:none;-webkit-appearance:none;cursor:pointer;box-sizing:border-box;display:none;`;
+  infraSelect.style.cssText = "width:96px;height:" + TOGGLE_BUTTON_HEIGHT + `px;padding:2px 16px 2px 0;border:none;border-radius:0;background:transparent url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='6'%3E%3Cpath d='M0 0l4 6 4-6z' fill='%23666'/%3E%3C/svg%3E") no-repeat right 2px center;color:#1f77b4;font-family:inherit;font-weight:bold;font-size:10px;letter-spacing:0.02em;text-transform:uppercase;appearance:none;-webkit-appearance:none;cursor:pointer;box-sizing:border-box;display:none;`;
   const refreshInfraSelect = () => {
     const idx = store.infra_index.get();
     const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
@@ -54978,11 +55009,30 @@ function render({ model, el }) {
       infraSelect.style.display = "none";
       return;
     }
+    const MONTHS = [
+      "JAN",
+      "FEB",
+      "MAR",
+      "APR",
+      "MAY",
+      "JUN",
+      "JUL",
+      "AUG",
+      "SEP",
+      "OCT",
+      "NOV",
+      "DEC"
+    ];
+    const monthYear = (m2) => {
+      const [y2, mo] = String(m2).split("-");
+      const name2 = MONTHS[Number(mo) - 1];
+      return name2 ? `${name2} ${y2}` : String(m2).toUpperCase();
+    };
     const sorted = [...snaps].sort((a2, b2) => String(b2.month).localeCompare(String(a2.month)));
     for (const s2 of sorted) {
       const opt = document.createElement("option");
       opt.value = String(s2.month);
-      opt.textContent = String(s2.month).toUpperCase();
+      opt.textContent = monthYear(s2.month);
       infraSelect.appendChild(opt);
     }
     const cur = String(store.infra_month.get() || "");
@@ -55003,7 +55053,7 @@ function render({ model, el }) {
     { immediate: false }
   );
   colToggles.appendChild(infraSelect);
-  const SLIDER_LABEL_W = 88;
+  const SLIDER_LABEL_W = 48;
   const SLIDER_INPUT_W = 96;
   const makeSliderRow = (label) => {
     const row = document.createElement("div");
@@ -55078,20 +55128,6 @@ function render({ model, el }) {
     scheduleRender();
   });
   colNbhd.appendChild(mapRow.row);
-  const opacityRow = makeSliderRow("Neighborhood");
-  opacityRow.input.min = "0";
-  opacityRow.input.max = "1";
-  opacityRow.input.step = "0.05";
-  opacityRow.input.value = String(store.nbhd_opacity_mult.get());
-  opacityRow.input.addEventListener("input", () => {
-    store.nbhd_opacity_mult.set(parseFloat(opacityRow.input.value));
-    scheduleRender();
-  });
-  colNbhd.appendChild(opacityRow.row);
-  store.show_neighborhoods.subscribe((on) => {
-    opacityRow.row.style.opacity = on ? "1" : "0.4";
-    opacityRow.input.disabled = !on;
-  }, { immediate: true });
   mapHolder.style.background = "rgb(226,228,232)";
   mapHolder.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);
@@ -55930,6 +55966,42 @@ function render({ model, el }) {
       if (stationFocusCluster != null) return d2.cluster_id === stationFocusCluster;
       return false;
     };
+    const stationOpacityMult = Math.max(
+      0,
+      Math.min(1, Number(store.station_opacity_mult.get()) || 0)
+    );
+    const withStationOpacity = (rgba) => [
+      rgba[0],
+      rgba[1],
+      rgba[2],
+      Math.round((rgba[3] == null ? 255 : rgba[3]) * stationOpacityMult)
+    ];
+    const stationFill = (d2) => {
+      const n2 = d2.name;
+      if (focus) {
+        if (n2 === focus) {
+          return flowBlendWithAlpha(hubSumOut, hubSumIn, 248);
+        }
+        if (out.has(n2) || inn.has(n2)) {
+          const wo = out.has(n2) ? Math.max(0, out.get(n2) || 0) : 0;
+          const wi = inn.has(n2) ? Math.max(0, inn.get(n2) || 0) : 0;
+          const w2 = Math.max(wo, wi);
+          const a2 = Math.round(148 + 102 * Math.sqrt(Math.min(1, w2)));
+          return flowBlendWithAlpha(wo, wi, a2);
+        }
+        return TRAFFIC_UNCONNECTED_RGBA;
+      }
+      if (highlights.size > 0) {
+        const c2 = clusterFillColor(d2.cluster_id, palRgb);
+        if (highlights.has(n2)) return [c2[0], c2[1], c2[2], 242];
+        return [c2[0], c2[1], c2[2], 36];
+      }
+      if (stationFocusCluster != null) {
+        if (d2.cluster_id === stationFocusCluster) return clusterFillWithAlpha(d2.cluster_id, 248, palRgb);
+        return clusterFillWithAlpha(d2.cluster_id, 50, palRgb);
+      }
+      return clusterFillColor(d2.cluster_id, palRgb);
+    };
     const points = new scatterplot_layer_default({
       id: "bike-stations",
       data: pointData,
@@ -55953,34 +56025,9 @@ function render({ model, el }) {
         else r2 = hasSel ? 34 : 44;
         return r2 * stationSizeMult;
       },
-      getLineColor: (d2) => isStationEmphasized(d2) ? [...STATION_STROKE, 220] : [0, 0, 0, 0],
+      getLineColor: (d2) => isStationEmphasized(d2) ? withStationOpacity([...STATION_STROKE, 220]) : [0, 0, 0, 0],
       getLineWidth: (d2) => isStationEmphasized(d2) ? 1.5 : 0,
-      getFillColor: (d2) => {
-        const n2 = d2.name;
-        if (focus) {
-          if (n2 === focus) {
-            return flowBlendWithAlpha(hubSumOut, hubSumIn, 248);
-          }
-          if (out.has(n2) || inn.has(n2)) {
-            const wo = out.has(n2) ? Math.max(0, out.get(n2) || 0) : 0;
-            const wi = inn.has(n2) ? Math.max(0, inn.get(n2) || 0) : 0;
-            const w2 = Math.max(wo, wi);
-            const a2 = Math.round(148 + 102 * Math.sqrt(Math.min(1, w2)));
-            return flowBlendWithAlpha(wo, wi, a2);
-          }
-          return TRAFFIC_UNCONNECTED_RGBA;
-        }
-        if (highlights.size > 0) {
-          const c2 = clusterFillColor(d2.cluster_id, palRgb);
-          if (highlights.has(n2)) return [c2[0], c2[1], c2[2], 242];
-          return [c2[0], c2[1], c2[2], 36];
-        }
-        if (stationFocusCluster != null) {
-          if (d2.cluster_id === stationFocusCluster) return clusterFillWithAlpha(d2.cluster_id, 248, palRgb);
-          return clusterFillWithAlpha(d2.cluster_id, 50, palRgb);
-        }
-        return clusterFillColor(d2.cluster_id, palRgb);
-      },
+      getFillColor: (d2) => withStationOpacity(stationFill(d2)),
       transitions: {
         getFillColor: 400,
         getRadius: 400,
@@ -55989,8 +56036,8 @@ function render({ model, el }) {
       },
       updateTriggers: {
         getRadius: [styleKey, stationSizeMult, renderVersion],
-        getFillColor: [styleKey, renderVersion],
-        getLineColor: [styleKey, renderVersion],
+        getFillColor: [styleKey, stationOpacityMult, renderVersion],
+        getLineColor: [styleKey, stationOpacityMult, renderVersion],
         getLineWidth: [styleKey, renderVersion],
         getPosition: [renderVersion]
       },
@@ -56065,7 +56112,7 @@ function render({ model, el }) {
     );
     const basemapAlpha = Math.round(255 * basemapOpacity);
     const selHidesTraffic = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size) || selectionKind === "station" && Boolean(String(focus || "").trim());
-    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, 1) : null;
+    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, store.routes_opacity_mult.get()) : null;
     const infraLayer = makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
       protected: store.infra_show_protected.get(),
       painted: store.infra_show_painted.get()
@@ -56237,6 +56284,8 @@ function render({ model, el }) {
     store.station_size_mult,
     store.basemap_opacity_mult,
     store.nbhd_opacity_mult,
+    store.routes_opacity_mult,
+    store.station_opacity_mult,
     store.routes_payload,
     store.show_routes,
     store.rides_payload,
