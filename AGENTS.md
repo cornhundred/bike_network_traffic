@@ -97,6 +97,21 @@ bash scripts/backfill_recent.sh            # CITIES/FROM/MIN_FREE_GB env-tunable
 # by hand (graphs .pbf/graph_bike.pkl + infra/ caches are the expensive
 # ones — keep those).
 
+# Process the ENTIRE published backlog (oldest month first) with HF as the
+# storage home and a flat local disk footprint:
+nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 &
+# -> per month: export sidecars + demo pages -> GAPS candidates -> mirror the
+#    sidecars into the data-repo checkout (commit + push the GitHub mirror) ->
+#    upload them to the HF dataset -> delete the month's raw trip cache.
+# -> per year: aggregate the year sidecars (from the local month sidecars),
+#    mirror + upload them, refresh + publish the registries, commit the year's
+#    demo pages to the app repo + push, then DELETE the year's local month
+#    sidecars (pages stay; sidecars live on HF + the data-repo checkout).
+# Resumable/idempotent: a month already on HF is skipped (one curl), so a
+# re-run picks up where it stopped. MIN_FREE_GB (default 8) guards each
+# month — below it the month is skipped + logged rather than filling the disk.
+# Requires: hf CLI authenticated, ../bike_network_traffic_data checkout.
+
 # Month registry for the homepage dropdown (data/<city>/months.json):
 .venv/bin/python scripts/write_month_registry.py [city ...]
 

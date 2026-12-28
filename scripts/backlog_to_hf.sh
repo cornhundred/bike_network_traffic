@@ -1,0 +1,200 @@
+#!/bin/sh
+# Process the full trip-data backlog for the given cities, oldest month
+# first, with HF as the storage home and a flat local disk footprint:
+#
+#   per month:  export sidecars + demo pages (streaming from HF) ->
+#               GAPS candidates -> mirror the sidecars into the data-repo
+#               checkout (commit + push the GitHub mirror) -> upload them
+#               to the HF dataset -> delete the month's raw trip cache.
+#   per year:   once the year's months are all on HF, aggregate the year
+#               (yearly.py, from the local month sidecars), mirror + upload
+#               the year sidecars, refresh + publish the registries, commit
+#               the year's demo pages to the app repo and push, then delete
+#               the year's local month sidecars (pages stay; the sidecars
+#               live on HF + in the data-repo checkout).
+#
+# Resumable and idempotent: a month whose sidecars are already on HF is
+# skipped entirely (one curl), so re-running picks up where it stopped.
+# Months that fail are logged and skipped; the run continues.
+#
+# Disk: peak usage is ~one year of sidecars + one month of raw trip data
+# (NYC months peak at ~4 GB raw). MIN_FREE_GB (default 8) guards each
+# month; below it the month is skipped with a log line rather than filling
+# the disk. Raw trip archives are disposable (regenerate from the public
+# bucket + cached OSM graph); the sidecars on HF are the artifact.
+#
+#   nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 &
+#
+# Requires: hf CLI authenticated (hf auth login), the routes+export extras,
+# the data-repo checkout (../bike_network_traffic_data), and (first run per
+# city) the cached OSM graph.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+PY=.venv/bin/python
+HF_REPO=cornhundred/bike_network_traffic_data
+HF_BASE="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"
+# The data-repo checkout (GitHub mirror). Dataset files are mirrored here
+# first (its layout matches HF: <city>/... at the root), committed + pushed,
+# then uploaded to HF from here — hf upload has no path remapping, and the
+# app repo keeps sidecars under data/.
+DATA_REPO=${DATA_REPO:-"$(pwd)/../bike_network_traffic_data"}
+MIN_FREE_GB=${MIN_FREE_GB:-8}
+CITIES=${*:-"boston dc chicago nyc"}
+
+if [ ! -d "$DATA_REPO/.git" ]; then
+  echo "data repo checkout not found at $DATA_REPO — clone it first:" >&2
+  echo "  git clone git@github.com:cornhundred/bike_network_traffic_data.git $DATA_REPO" >&2
+  exit 1
+fi
+
+log() { echo "[backlog $(date -u '+%F %T')] $*"; }
+
+free_gb() { df -g . | awk 'NR==2 {print $4}'; }
+
+# Is the month's sidecar set already on HF? (manifest.json is written by the
+# exporter's final manifest step; a 200 means the month is published.)
+on_hf() {
+  code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -L "$HF_BASE/$1/manifest.json" 2>/dev/null)
+  [ "$code" = "200" ]
+}
+
+publish() {
+  # $1 = path under data/ (a month/year dir like "boston/2015-01" or
+  # "boston/years/2015", or a file like "boston/months.json"). Mirrors it
+  # into the data-repo checkout (commit + push the GitHub mirror), then
+  # uploads it to the HF dataset. Idempotent: hf upload is diff-based and
+  # skips unchanged files; git skips empty commits.
+  rel="$1"
+  src="data/$rel"
+  if [ ! -e "$src" ]; then
+    log "publish: missing $src — skipped"
+    return 0
+  fi
+  if [ -d "$src" ]; then
+    mkdir -p "$DATA_REPO/$rel"
+    cp -f "$src"/*.parquet "$src"/*.json "$DATA_REPO/$rel"/ 2>/dev/null || true
+    inc="$rel/*"
+  else
+    mkdir -p "$DATA_REPO/$(dirname "$rel")"
+    cp -f "$src" "$DATA_REPO/$rel" 2>/dev/null || true
+    inc="$rel"
+  fi
+  git -C "$DATA_REPO" add "$rel" 2>/dev/null || true
+  if ! git -C "$DATA_REPO" diff --cached --quiet; then
+    git -C "$DATA_REPO" commit -q -m "data: backlog $rel" || true
+    if git -C "$DATA_REPO" push -q origin main 2>/dev/null; then
+      log "data-repo mirror pushed: $rel"
+    else
+      log "data-repo push FAILED for $rel (retried on a later run)"
+    fi
+  fi
+  if (cd "$DATA_REPO" && hf upload "$HF_REPO" . --type dataset --include "$inc" -q) >/dev/null 2>&1; then
+    log "published: $rel"
+  else
+    log "hf upload FAILED: $rel (retried on a later run)"
+  fi
+for city in $CITIES; do
+  log "=== $city ==="
+  months=$($PY -c "
+from bike_network_traffic import list_available_months
+for y, m in list_available_months('$city'):
+    print(f'{y:04d}-{m:02d}')
+" 2>/dev/null)
+  if [ -z "$months" ]; then
+    log "no published months for $city — skipping"
+    continue
+  fi
+
+  years=$(echo "$months" | cut -d- -f1 | sort -un)
+  for year in $years; do
+    log "--- $city $year ---"
+    for ym in $(echo "$months" | grep "^$year-"); do
+      m=${ym#*-}
+      dir="data/$city/$ym"
+
+      if on_hf "$city/$ym"; then
+        log "$ym: already on HF — skip"
+        continue
+      fi
+
+      free=$(free_gb)
+      if [ "$free" -lt "$MIN_FREE_GB" ]; then
+        log "$ym: SKIPPED — only ${free}GB free (< ${MIN_FREE_GB}GB guard)"
+        continue
+      fi
+
+      log "$ym: exporting (${free}GB free)"
+      if ! $PY scripts/export_month_parquet.py "$city" "$year" "$m" \
+          --out "$dir" --data-base "$HF_BASE" --map-only-page; then
+        log "$ym: EXPORT FAILED — continuing"
+        rm_raw_month "$city" "${year}${m}"
+        continue
+      fi
+      # GAPS candidates (needs the city's infra snapshot; months exported
+      # before a snapshot existed simply ship without the candidates entry —
+      # the manifest-driven JS tolerates that).
+      if [ -f "data/$city/infra/index.json" ]; then
+        $PY scripts/export_missing_candidates.py "$city" "$year" "$m" \
+          > /dev/null 2>&1 || log "$ym: candidates failed (non-fatal)"
+      fi
+      rm_raw_month "$city" "${year}${m}"
+      publish "$city/$ym"
+    done
+
+    # ---- year step: aggregate, publish, then reclaim the month sidecars ----
+    ydir="data/$city/years/$year"
+    if [ ! -f "$ydir/manifest.json" ]; then
+      free=$(free_gb)
+      if [ "$free" -ge "$MIN_FREE_GB" ]; then
+        log "$year: aggregating year sidecars"
+        $PY scripts/export_year_parquet.py "$city" "$year" \
+          --data-base "$HF_BASE" --map-only-page || log "$year: YEAR AGGREGATION FAILED"
+      else
+        log "$year: aggregation SKIPPED — low disk"
+      fi
+    else
+      log "$year: year sidecars exist — refreshing pages"
+      $PY scripts/export_year_parquet.py "$city" "$year" \
+        --data-base "$HF_BASE" --map-only-page || true
+    fi
+    if [ -f "$ydir/manifest.json" ]; then
+      publish "$city/years/$year"
+    fi
+
+    $PY scripts/write_month_registry.py "$city" > /dev/null 2>&1 || true
+    publish "$city/months.json"
+    if [ -f "data/$city/years.json" ]; then publish "$city/years.json"; fi
+
+    # Reclaim: delete this year's local month sidecars (pages stay; the
+    # sidecars live on HF + in the data-repo checkout). Only for months
+    # actually published.
+    for ym in $(echo "$months" | grep "^$year-"); do
+      dir="data/$city/$ym"
+      if on_hf "$city/$ym"; then
+        rm -f "$dir"/*.parquet "$dir/manifest.json" "$dir/index.json" 2>/dev/null || true
+      fi
+    done
+
+    git add "data/$city" 2>/dev/null || true
+    if ! git diff --cached --quiet; then
+      git commit -q -m "data($city): backlog $year pages + year sidecars" || true
+      if git push -q origin main 2>/dev/null; then
+        log "$city $year: pages committed + pushed"
+      else
+        log "$city $year: COMMITTED but PUSH FAILED (retry: git push)"
+      fi
+    else
+      log "$city $year: nothing to commit"
+    fi
+  done
+  log "=== $city done ==="
+done
+log "BACKLOG RUN COMPLETE"
+}
+
+rm_raw_month() {
+  # Drop the month's downloaded trip archives (zip + extracted); the OSM
+  # graph + infra caches are untouched.
+  find "$HOME/.cache/bike_network_traffic/$1" -maxdepth 1 -name "$2-*" \
+    -exec rm -rf {} + 2>/dev/null || true
+}
