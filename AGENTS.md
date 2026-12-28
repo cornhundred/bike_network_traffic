@@ -263,7 +263,10 @@ Lanes row titles are all clerk-button toggles — accent blue `#1f77b4` when
 on, gray when off (MAP gates the basemap tiles, Lanes gates the infra
 bookends + GAPS layer; `lanes_on` / `basemap_on` are client-side-only
 observables). GAPS draws as track-style bookends (`offsetPath` ±8 m) like
-the infra kinds. Route traffic strokes are thicker (1.6–4.8px, max 5).
+the infra kinds, with gap SEVERITY encoded in both stroke width
+(1.8–5.0 px) and alpha (110–255), each scaled by sqrt(trips/maxTrips) —
+busiest corridor thick + opaque, quiet gap thin + faint. Route traffic
+strokes are thicker (1.6–4.8px, max 5).
 While a `parquet_url` sidecar streams, a spinner overlay ("Loading network
 data…") covers the map until the first routes land (or an error fires) —
 NYC-scale months otherwise sit on a grey canvas for seconds. The homepage

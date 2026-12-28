@@ -868,8 +868,11 @@ function makeInfraLayer(payload, opacityMult, show) {
  * bookends* — the same two-parallel-offset-lines treatment the PROTECTED /
  * PAINTED infrastructure uses (offsetPath at ±GAP_TRACK_OFFSET_M from the
  * street centerline) — so a gap reads as "the corridor the green belongs
- * in" instead of a fat stroke over the traffic. Width scales with trip
- * volume so the busiest gaps read strongest.
+ * in" instead of a fat stroke over the traffic. Gap SEVERITY is encoded in
+ * both thickness and opacity, each scaled by sqrt(trips / maxTrips): a
+ * quiet gap draws thin and faint, the busiest corridor draws thick and
+ * fully opaque — so the layer reads as a traffic-weighted proposal map at
+ * a glance (same sqrt weighting the red traffic network uses).
  */
 const GAP_TRACK_OFFSET_M = 8;
 function makeCandidateLayer(cands) {
@@ -886,6 +889,9 @@ function makeCandidateLayer(cands) {
     if (right && right.length >= 2) data.push({ path: right, trips });
   }
   if (!data.length) return null;
+  // Severity weight in [0, 1]: sqrt so mid-traffic gaps stay visible
+  // instead of collapsing toward the quiet end of the scale.
+  const weight = (d) => Math.sqrt((Number(d.trips) || 1) / maxTrips);
   return new PathLayer({
     id: 'bike-gaps',
     data,
@@ -894,8 +900,8 @@ function makeCandidateLayer(cands) {
     widthMinPixels: 1.5,
     widthMaxPixels: 6,
     getPath: (d) => d.path,
-    getWidth: (d) => 2 + 2.5 * Math.sqrt((Number(d.trips) || 1) / maxTrips),
-    getColor: () => [255, 122, 0, 235],
+    getWidth: (d) => 1.8 + 3.2 * weight(d),
+    getColor: (d) => [255, 122, 0, Math.round(110 + 145 * weight(d))],
   });
 }
 

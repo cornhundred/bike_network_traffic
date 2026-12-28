@@ -54593,6 +54593,7 @@ function makeCandidateLayer(cands) {
     if (right && right.length >= 2) data.push({ path: right, trips });
   }
   if (!data.length) return null;
+  const weight = (d2) => Math.sqrt((Number(d2.trips) || 1) / maxTrips);
   return new path_layer_default({
     id: "bike-gaps",
     data,
@@ -54601,8 +54602,8 @@ function makeCandidateLayer(cands) {
     widthMinPixels: 1.5,
     widthMaxPixels: 6,
     getPath: (d2) => d2.path,
-    getWidth: (d2) => 2 + 2.5 * Math.sqrt((Number(d2.trips) || 1) / maxTrips),
-    getColor: () => [255, 122, 0, 235]
+    getWidth: (d2) => 1.8 + 3.2 * weight(d2),
+    getColor: (d2) => [255, 122, 0, Math.round(110 + 145 * weight(d2))]
   });
 }
 function buildRouteHighlight(kind, focus, highlights) {

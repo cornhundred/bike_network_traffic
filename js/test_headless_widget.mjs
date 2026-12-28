@@ -473,10 +473,25 @@ if (stationLayer && stationLayer.onClick && names.length) {
         const c0 = gaps.getColor(gaps.data[0]);
         const orange = c0[0] > 200 && c0[1] > 60 && c0[1] < 190 && c0[2] < 90 && c0[3] > 0;
         const shapeOk = gaps.data.every((d) => Array.isArray(d.path) && d.path.length >= 2);
-        const ok = orange && shapeOk;
+        // Severity encoding: both width AND alpha must grow with trip
+        // volume — busiest gap thick+opaque, quietest thin+faint.
+        let severityOk = false;
+        if (gaps.data.length >= 2) {
+          const sorted = [...gaps.data].sort((a, b) => a.trips - b.trips);
+          const lo = sorted[0];
+          const hi = sorted[sorted.length - 1];
+          const aLo = gaps.getColor(lo)[3];
+          const aHi = gaps.getColor(hi)[3];
+          const wLo = gaps.getWidth(lo);
+          const wHi = gaps.getWidth(hi);
+          severityOk = lo.trips < hi.trips
+            && aHi > aLo && wHi > wLo
+            && aLo >= 0 && aHi <= 255;
+        }
+        const ok = orange && shapeOk && severityOk;
         console.log(
           `[check] gaps candidates: runs=${gaps.data.length} color=${JSON.stringify(c0)} ` +
-          `-> ${ok ? 'OK' : 'FAIL'}`,
+          `severity(width+alpha~trips)=${severityOk ? 'OK' : 'FAIL'} -> ${ok ? 'OK' : 'FAIL'}`,
         );
       }
     }
