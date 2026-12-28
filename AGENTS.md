@@ -90,6 +90,12 @@ bash scripts/backfill_recent.sh            # CITIES/FROM/MIN_FREE_GB env-tunable
 # -> per month: sidecars + demo pages (parquet_url ".") + candidates +
 #    data/<city>/months.json refresh; deletes that month's downloaded trip
 #    data afterwards; aborts below MIN_FREE_GB (default 6) GB free.
+# Raw trip archives are disposable — the parquet sidecars are the artifact
+# (regenerate any month from the public bucket + cached OSM graph). Pass
+# build_backlog.py --clean-raw for the same per-month deletion, and the
+# ~/.cache/bike_network_traffic/<city>/YYYYMM-* entries can always be swept
+# by hand (graphs .pbf/graph_bike.pkl + infra/ caches are the expensive
+# ones — keep those).
 
 # Month registry for the homepage dropdown (data/<city>/months.json):
 .venv/bin/python scripts/write_month_registry.py [city ...]
@@ -234,7 +240,9 @@ scripts/
                              -> candidates.parquet + manifest patch (orange
                              GAPS layer); rerun when either input changes
   build_backlog.py           loop export_month_parquet over N/all/missing months
-                             (--pages-relative writes committed-pages demo pages)
+                             (--pages-relative writes committed-pages demo pages;
+                             --clean-raw deletes each month's raw trip cache
+                             after its sidecars land, bounding disk on long runs)
   backfill_recent.sh         newest-first multi-month backfill with a free-disk
                              guard + per-month trip-cache cleanup (local boxes)
   write_month_registry.py    data/<city>/months.json for the homepage month dropdown
@@ -330,8 +338,9 @@ repo:
   hierarchical-clustering resolution: `nbhd.compute_nbhd_resolutions` clusters
   the transition matrix ONCE (celldega Matrix, cosine/average — same params as
   the clustergram) and cuts the column dendrogram at
-  `DEFAULT_NBHD_RESOLUTIONS` = (10, 20, 35, 55, 80, 100, 140, 190) cluster
-  counts, computing alpha shapes at the CONSTANT default radius
+  `DEFAULT_NBHD_RESOLUTIONS` = (10, 14, 20, 27, 35, 45, 55, 70, 80, 100, 120,
+  140, 165, 190, 220, 260) cluster counts — the slider label reads the active
+  count ("NBHD 100") — computing alpha shapes at the CONSTANT default radius
   (`FIXED_NBHD_ALPHA_MILES` = DEFAULT_LEVELS_MILES[6] ≈ 1.1 mi — the alpha
   resolution never changes with the slider), refs-based names, and per-cluster
   `members` (polygon clicks select a resolution's stations even though their
@@ -339,6 +348,11 @@ repo:
   the `nbhd_resolutions` traitlet; the slider defaults to the resolution
   closest to the primary clustering. `make_flow_widget` computes it by
   default (pass `nbhd_resolutions=[]` for the legacy single layer).
+  **Real-ride dots follow the active resolution**: each dot is colored by its
+  origin station's cluster at the current NBHD-size cut (same palette as the
+  polygons; gray = the station is in no polygon cluster at that resolution),
+  and the in-flight pool recolors when the slider moves (dots carry their
+  origin name). Pages without a ladder fall back to the primary clustering.
 - **Month dropdown removed** from the widget topbar (it sat under the Routes
   row): the widget always draws the registry's latest infra snapshot
   (`infra_month` falls back to the newest registry entry); month selection
