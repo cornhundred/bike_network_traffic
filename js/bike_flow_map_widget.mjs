@@ -1253,12 +1253,12 @@ function render({ model, el }) {
 
   // Topbar = three horizontal sections, each a vertical stack of controls.
   //   [ NBHD / Stations / Routes ]  |  [ Lanes / kind buttons / Rides ]  |  [ Map ]
-  // Each layer row in the left column combines its visibility toggle and its
-  // opacity slider: the row title IS the toggle (Celldega text-button style,
-  // accent-colored when on) and the range input beside it scales that layer's
-  // alpha (dimmed+disabled while the layer is off). The infra month dropdown
-  // sits under the three rows. The middle column carries the bike-infrastructure
-  // controls and the right column the basemap opacity.
+  // Each layer row combines its visibility toggle and its slider: the row
+  // title IS the toggle (Celldega text-button style, accent-colored when on)
+  // and the range input beside it scales that layer's alpha (Rides: dot
+  // size). Sliders dim+disable while the layer is off. The infra month
+  // dropdown sits under the three rows. The middle column carries the
+  // bike-infrastructure controls and the right column the basemap opacity.
   const TOPBAR_ROW_HEIGHT = 20;
   // Slider rows are 20px (a slider needs vertical room for its thumb). The
   // left column's 3 combined rows + the month dropdown and the middle
@@ -1465,9 +1465,11 @@ function render({ model, el }) {
   // uppercase, accent blue when on, gray when off) and the range input
   // beside it scales that layer's opacity multiplier. The slider dims and
   // disables while the layer is off so the pair reads as one control.
+  // `opts` overrides the slider range/title for rows whose slider is not a
+  // 0-1 opacity (e.g. the Rides dot-size row).
   const TOGGLE_LABEL_W = 64;
   const TOGGLE_SLIDER_W = 80;
-  const makeToggleSliderRow = (label, onObs, modelKey, multObs) => {
+  const makeToggleSliderRow = (label, onObs, modelKey, multObs, opts = {}) => {
     const row = document.createElement('div');
     row.style.cssText =
       'display:flex;align-items:center;gap:6px;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
@@ -1481,9 +1483,11 @@ function render({ model, el }) {
       + 'overflow:hidden;white-space:nowrap;transition:color 0.18s;';
     const inp = document.createElement('input');
     inp.type = 'range';
-    inp.min = '0'; inp.max = '1'; inp.step = '0.05';
+    inp.min = String(opts.min != null ? opts.min : 0);
+    inp.max = String(opts.max != null ? opts.max : 1);
+    inp.step = String(opts.step != null ? opts.step : 0.05);
     inp.value = String(multObs.get());
-    inp.title = `${label} opacity`;
+    inp.title = opts.sliderTitle || `${label} opacity`;
     inp.style.cssText =
       'flex:0 0 ' + TOGGLE_SLIDER_W + 'px;width:' + TOGGLE_SLIDER_W + 'px;cursor:pointer;margin:0;';
     const syncToggle = (on) => {
@@ -1669,22 +1673,17 @@ function render({ model, el }) {
   kindRow.appendChild(makeKindButton('Gaps', store.infra_show_gaps, '#ff7a00'));
   colStation.appendChild(kindRow);
 
-  // ---- Ride-dot size (under the kind toggles) ------------------------------
-  // Scales REAL_RIDE_DOT_RADIUS_PX live; opens at 2x (the store default).
-  // Purely cosmetic (client-side store knob, not a synced traitlet).
-  // Dimmed/disabled when the ride layer is off.
-  const dotRow = makeSliderRow('Rides');
-  dotRow.input.min = '0.3'; dotRow.input.max = '3'; dotRow.input.step = '0.05';
-  dotRow.input.value = String(store.ride_dot_scale.get());
-  dotRow.input.addEventListener('input', () => {
-    store.ride_dot_scale.set(parseFloat(dotRow.input.value));
-    scheduleRender();
-  });
-  colStation.appendChild(dotRow.row);
-  store.show_real_rides.subscribe((on) => {
-    dotRow.row.style.opacity = on ? '1' : '0.4';
-    dotRow.input.disabled = !on;
-  }, { immediate: true });
+  // ---- Rides: combined toggle + dot-size row -------------------------------
+  // Same pattern as the left column: the CAPITAL title toggles the ride-dot
+  // layer (show_real_rides — the synced traitlet the play button also sets,
+  // so the two stay in sync), and the slider scales REAL_RIDE_DOT_RADIUS_PX
+  // live over 0.3-3 (opens at 2x, the store default). The slider dims and
+  // disables while rides are off, exactly like the opacity rows.
+  colStation.appendChild(
+    makeToggleSliderRow('Rides', store.show_real_rides, 'show_real_rides', store.ride_dot_scale, {
+      min: 0.3, max: 3, sliderTitle: 'Ride dot size',
+    }),
+  );
   // ---- Right column: basemap opacity only ----
   // (The alpha-shape Radius slider was removed — the neighborhood radius
   // stays at the Python default alpha_index all the time. The standalone

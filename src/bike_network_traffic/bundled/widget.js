@@ -54948,7 +54948,7 @@ function render({ model, el }) {
   store.basemap_attribution_url.subscribe(applyAttribution, { immediate: false });
   const TOGGLE_LABEL_W = 64;
   const TOGGLE_SLIDER_W = 80;
-  const makeToggleSliderRow = (label, onObs, modelKey, multObs) => {
+  const makeToggleSliderRow = (label, onObs, modelKey, multObs, opts = {}) => {
     const row = document.createElement("div");
     row.style.cssText = "display:flex;align-items:center;gap:6px;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
     const btn = document.createElement("button");
@@ -54957,11 +54957,11 @@ function render({ model, el }) {
     btn.style.cssText = "flex:0 0 " + TOGGLE_LABEL_W + "px;min-width:0;padding:2px 0;background:none;border:none;font-family:inherit;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;font-size:10px;line-height:1;text-align:left;cursor:pointer;user-select:none;overflow:hidden;white-space:nowrap;transition:color 0.18s;";
     const inp = document.createElement("input");
     inp.type = "range";
-    inp.min = "0";
-    inp.max = "1";
-    inp.step = "0.05";
+    inp.min = String(opts.min != null ? opts.min : 0);
+    inp.max = String(opts.max != null ? opts.max : 1);
+    inp.step = String(opts.step != null ? opts.step : 0.05);
     inp.value = String(multObs.get());
-    inp.title = `${label} opacity`;
+    inp.title = opts.sliderTitle || `${label} opacity`;
     inp.style.cssText = "flex:0 0 " + TOGGLE_SLIDER_W + "px;width:" + TOGGLE_SLIDER_W + "px;cursor:pointer;margin:0;";
     const syncToggle = (on) => {
       btn.style.color = on ? "#1f77b4" : "#9aa1a8";
@@ -55104,20 +55104,13 @@ function render({ model, el }) {
   kindRow.appendChild(makeKindButton("Painted", store.infra_show_painted, "#60a054"));
   kindRow.appendChild(makeKindButton("Gaps", store.infra_show_gaps, "#ff7a00"));
   colStation.appendChild(kindRow);
-  const dotRow = makeSliderRow("Rides");
-  dotRow.input.min = "0.3";
-  dotRow.input.max = "3";
-  dotRow.input.step = "0.05";
-  dotRow.input.value = String(store.ride_dot_scale.get());
-  dotRow.input.addEventListener("input", () => {
-    store.ride_dot_scale.set(parseFloat(dotRow.input.value));
-    scheduleRender();
-  });
-  colStation.appendChild(dotRow.row);
-  store.show_real_rides.subscribe((on) => {
-    dotRow.row.style.opacity = on ? "1" : "0.4";
-    dotRow.input.disabled = !on;
-  }, { immediate: true });
+  colStation.appendChild(
+    makeToggleSliderRow("Rides", store.show_real_rides, "show_real_rides", store.ride_dot_scale, {
+      min: 0.3,
+      max: 3,
+      sliderTitle: "Ride dot size"
+    })
+  );
   const mapRow = makeSliderRow("Map");
   mapRow.input.min = "0";
   mapRow.input.max = "1";
