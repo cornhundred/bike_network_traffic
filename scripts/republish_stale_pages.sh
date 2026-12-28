@@ -1,18 +1,19 @@
 #!/bin/sh
 # Waits for the backfill chain (scripts/run_backfill_chain.sh) to finish, then
 # regenerates demo pages whose embedded widget bundle/base predates the
-# current stack (marker: the HF dataset resolve URL — pages generated with
-# --data-base pointing at huggingface.co), refreshes the month registries,
-# and commits + pushes the result. Stale-page detection keeps this cheap:
-# only months generated before the base switch are re-exported (sidecars
+# current stack (MARKER below: a bundle-internal identifier), refreshes the
+# month registries, and commits + pushes the result. Stale-page detection
+# keeps this cheap: only pages missing the marker are re-exported (sidecars
 # exist -> the skip path just rewrites the pages).
 #
 #   nohup bash scripts/republish_stale_pages.sh > /tmp/page_sweep.log 2>&1 &
 cd "$(dirname "$0")/.." || exit 1
-# Pages are stale when they do NOT stream from the HF dataset mirror (the
-# marker below is the resolve base every page embeds as its parquet/infra
-# URL root; GitHub-raw-era and legacy page-relative pages both lack it).
-MARKER='huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main'
+# Pages are stale when they do NOT stream from the HF dataset mirror AND
+# carry the current bundle. MARKER is a bundle-internal identifier (the
+# stationClusterMapForNbhd helper — resolution-aware ride coloring) that only
+# bundles built after the 16-stop-ladder / ride-coloring change contain;
+# esbuild does not minify, so it survives in the page text.
+MARKER='stationClusterMapForNbhd'
 # Committed pages stream the processed dataset from the HF dataset mirror
 # (the backlog home — no 2 GiB push limit); set DATA_BASE='' for legacy
 # page-relative sidecars, or override to the GitHub raw endpoint.

@@ -73,9 +73,29 @@ _MILES_TO_METERS = 1609.344
 
 # Hierarchical-clustering resolutions for the multi-resolution neighborhood
 # layer (the widget's "NBHD size" slider): cluster counts to cut the station
-# dendrogram at, coarse -> fine. 8 stops, ~log-spaced, bracketing the
-# pipeline's usual n_clusters=100 primary cut.
-DEFAULT_NBHD_RESOLUTIONS: tuple[int, ...] = (10, 20, 35, 55, 80, 100, 140, 190)
+# dendrogram at, coarse -> fine. 16 stops, ~log-spaced, bracketing the
+# pipeline's usual n_clusters=100 primary cut; every former 8-stop ladder
+# value (10/20/35/55/80/100/140/190) is kept so existing defaults and
+# screenshots still line up. One clustering pass serves all cuts, so the
+# extra stops cost only the per-cut alpha shapes + names (seconds per city).
+DEFAULT_NBHD_RESOLUTIONS: tuple[int, ...] = (
+    10,
+    14,
+    20,
+    27,
+    35,
+    45,
+    55,
+    70,
+    80,
+    100,
+    120,
+    140,
+    165,
+    190,
+    220,
+    260,
+)
 
 # The alpha-shape radius stays CONSTANT across resolutions (the widget's old
 # alpha-level slider was removed; index 6 of DEFAULT_LEVELS_MILES — ~1.1 mi —

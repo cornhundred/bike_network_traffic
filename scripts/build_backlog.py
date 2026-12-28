@@ -49,6 +49,33 @@ DEFAULT_DATA_BASE = (
 )
 
 
+def _clean_month_cache(city: str, year: int, month: int) -> None:
+    """Drop the month's downloaded trip archives (the sidecars are the
+    artifact). Mirrors scripts/backfill_recent.sh: removes
+    ``<cache>/<city>/<YYYY><MM>-*`` (zip + ``_extracted`` dir); the OSM graph
+    (``graph_bike.pkl``, ``*.osm.pbf``) and ``infra/`` caches are untouched.
+    """
+    import glob
+    import os
+    import shutil
+
+    cache_home = os.environ.get(
+        "BIKE_NETWORK_TRAFFIC_CACHE",
+        str(Path.home() / ".cache" / "bike_network_traffic"),
+    )
+    city_dir = Path(cache_home) / city
+    removed = 0
+    for p in sorted(glob.glob(str(city_dir / f"{year}{month:02d}-*"))):
+        path = Path(p)
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
+        removed += 1
+    if removed:
+        print(f"  [clean-raw] removed {removed} raw trip cache entr(ies) for {city} {year}-{month:02d}")
+
+
 def _published_months(city: str) -> list[tuple[int, int]]:
     """Published (year, month) tuples for ``city`` (queries the public bucket)."""
     from bike_network_traffic import list_available_months
@@ -133,6 +160,12 @@ def main(argv: list[str] | None = None) -> int:
                           "to pick up newly-published months)"))
     ap.add_argument("--dry-run", action="store_true",
                     help="print the months + commands without running them")
+    ap.add_argument("--clean-raw", action="store_true",
+                    help=("delete each month's downloaded trip archives (zip + extracted) "
+                          "under ~/.cache/bike_network_traffic/<city>/ right after its "
+                          "sidecars are written — bounds disk usage on long backlog runs "
+                          "(same cleanup scripts/backfill_recent.sh does per month); the "
+                          "OSM graph + infra caches are untouched"))
     args = ap.parse_args(argv)
 
     months = _select_months(
@@ -198,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         status = "ok" if rc == 0 else f"FAILED (rc={rc})"
         print(f"===== {args.city} {year}-{month:02d}: {status} "
               f"({time.time() - t0:.0f}s) =====")
+        if rc == 0 and args.clean_raw:
+            _clean_month_cache(args.city, year, month)
         if rc != 0:
             failures.append(f"{year}-{month:02d}")
 

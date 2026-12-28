@@ -239,6 +239,28 @@ function activeNbhdPayload(store) {
 }
 
 /**
+ * station name -> cluster id map for one neighborhood payload, built from
+ * the per-cluster `members` lists the Python ladder ships
+ * (nbhd.compute_nbhd_resolutions). Empty when the payload carries no
+ * members (legacy single-resolution layer) — callers then fall back to the
+ * stations' primary `cluster_id`. Used to color real-ride dots by the
+ * origin's neighborhood at the ACTIVE NBHD SIZE resolution: a station
+ * missing from the map is simply not in any polygon cluster at this
+ * resolution (too few members / degenerate shape) and reads as the
+ * unknown-cluster gray.
+ */
+function stationClusterMapForNbhd(payload) {
+  const map = new Map();
+  if (!payload || !Array.isArray(payload.polygons)) return map;
+  for (const cluster of payload.polygons) {
+    const cid = Number(cluster.cluster_id) | 0;
+    if (cid <= 0 || !Array.isArray(cluster.members)) continue;
+    for (const name of cluster.members) map.set(String(name), cid);
+  }
+  return map;
+}
+
+/**
  * Ask the Clustergram for a normal row-axis + col-axis slice (same station on both axes).
  */
 function pushRowColMatrixSliceRequest(model, rowIndex, colIndex) {
@@ -1642,7 +1664,8 @@ function render({ model, el }) {
   // NBHD SIZE: picks the hierarchical-clustering resolution the NBHD layer
   // draws. The page ships pre-computed clusterings at several resolutions
   // (nbhd.compute_nbhd_resolutions — one celldega Matrix dendrogram cut at
-  // 5-10 cluster counts); the slider walks them coarse -> fine. Hidden unless
+  // DEFAULT_NBHD_RESOLUTIONS cluster counts, 16 stops); the slider walks
+  // them coarse -> fine. Hidden unless
   // the page ships more than one; the label reads the active cluster count
   // ("NBHD 100"). Celldega clerk naming: the pair reads as the "nbhd size" +
   // "nbhd opacity" sliders.
@@ -2393,9 +2416,14 @@ function render({ model, el }) {
         (REAL_RIDE_LIFE_S_PER_HOUR * (durSec / 3600)) / Math.max(0.1, realPlayer.speed),
       ),
     );
-    const cid = ctx.stationCluster ? ctx.stationCluster.get(from) : null;
+    const cid = ctx.resCluster && ctx.resCluster.size
+      ? (ctx.resCluster.get(from) ?? 0) // active NBHD-size resolution; 0 = gray (not in a neighborhood at this resolution)
+      : ctx.stationCluster
+        ? ctx.stationCluster.get(from)
+        : null;
     return {
       path,
+      o: from, // origin station name — lets a NBHD-size change recolor the in-flight pool
       bornMs: performance.now(),
       lifeMs: lifeSec * 1000,
       color: clusterRgbFromId(cid != null ? cid : 0, ctx.palRgb),
@@ -2694,6 +2722,14 @@ function render({ model, el }) {
     if (realActive) {
       const stationCluster = new Map();
       for (const s of stations) stationCluster.set(s.name, Number(s.cluster_id) || 0);
+      // Ride-dot colors follow the ACTIVE NBHD SIZE resolution when the page
+      // ships one: each dot takes its origin's cluster at that cut (same
+      // palette as the polygons, so dots read as belonging to the filled
+      // neighborhood they sit in). Empty map -> fall back to the primary
+      // clustering (legacy pages).
+      const nbhdPayload = activeNbhdPayload(store);
+      const resCluster = stationClusterMapForNbhd(nbhdPayload);
+      const resKey = `${resCluster.size}:${nbhdPayload && nbhdPayload.n_clusters}|${nbhdPayload && nbhdPayload.polygons && nbhdPayload.polygons.length}`;
       // Selection-derived origin/destination filter: while a station /
       // neighborhood / dendrogram branch is selected, only real trips
       // touching the selection render.
@@ -2705,8 +2741,19 @@ function render({ model, el }) {
         posLookup,
         palRgb,
         stationCluster,
+        resCluster,
         filter: selFilter,
       };
+      // NBHD-size changed since the last pass: recolor the in-flight pool so
+      // the moving dots match the polygons now on screen (dots carry their
+      // origin station name). New spawns pick the new map up in spawnRealRide.
+      if (realPlayer.lastResKey !== undefined && realPlayer.lastResKey !== resKey) {
+        for (const dot of realPlayer.pool) {
+          const cid = resCluster.size ? (resCluster.get(dot.o) ?? 0) : null;
+          dot.color = clusterRgbFromId(cid != null ? cid : 0, palRgb);
+        }
+      }
+      realPlayer.lastResKey = resKey;
       const sig = realFilterSig(selFilter);
       // Auto-start ambient playback the first time the rides payload is ready
       // (page load), so the month of real rides animates without a play click.

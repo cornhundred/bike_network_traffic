@@ -54203,6 +54203,16 @@ function activeNbhdPayload(store) {
   }
   return store.cluster_polygons.get() || {};
 }
+function stationClusterMapForNbhd(payload) {
+  const map3 = /* @__PURE__ */ new Map();
+  if (!payload || !Array.isArray(payload.polygons)) return map3;
+  for (const cluster of payload.polygons) {
+    const cid = Number(cluster.cluster_id) | 0;
+    if (cid <= 0 || !Array.isArray(cluster.members)) continue;
+    for (const name2 of cluster.members) map3.set(String(name2), cid);
+  }
+  return map3;
+}
 function pushRowColMatrixSliceRequest(model, rowIndex2, colIndex) {
   if (!model?.set) return;
   const req_id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `r${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -55682,9 +55692,11 @@ function render({ model, el }) {
         REAL_RIDE_LIFE_S_PER_HOUR * (durSec / 3600) / Math.max(0.1, realPlayer.speed)
       )
     );
-    const cid = ctx2.stationCluster ? ctx2.stationCluster.get(from) : null;
+    const cid = ctx2.resCluster && ctx2.resCluster.size ? ctx2.resCluster.get(from) ?? 0 : ctx2.stationCluster ? ctx2.stationCluster.get(from) : null;
     return {
       path,
+      o: from,
+      // origin station name — lets a NBHD-size change recolor the in-flight pool
       bornMs: performance.now(),
       lifeMs: lifeSec * 1e3,
       color: clusterRgbFromId(cid != null ? cid : 0, ctx2.palRgb),
@@ -55891,6 +55903,9 @@ function render({ model, el }) {
     if (realActive) {
       const stationCluster = /* @__PURE__ */ new Map();
       for (const s2 of stations) stationCluster.set(s2.name, Number(s2.cluster_id) || 0);
+      const nbhdPayload = activeNbhdPayload(store);
+      const resCluster = stationClusterMapForNbhd(nbhdPayload);
+      const resKey = `${resCluster.size}:${nbhdPayload && nbhdPayload.n_clusters}|${nbhdPayload && nbhdPayload.polygons && nbhdPayload.polygons.length}`;
       const selFilter = realRideFilterForSelection(store);
       realRidesCtx = {
         active: true,
@@ -55899,8 +55914,16 @@ function render({ model, el }) {
         posLookup,
         palRgb,
         stationCluster,
+        resCluster,
         filter: selFilter
       };
+      if (realPlayer.lastResKey !== void 0 && realPlayer.lastResKey !== resKey) {
+        for (const dot5 of realPlayer.pool) {
+          const cid = resCluster.size ? resCluster.get(dot5.o) ?? 0 : null;
+          dot5.color = clusterRgbFromId(cid != null ? cid : 0, palRgb);
+        }
+      }
+      realPlayer.lastResKey = resKey;
       const sig = realFilterSig(selFilter);
       if (!quadMode && !realAutoStartedOnLoad && !selFilter) {
         realAutoStartedOnLoad = true;
