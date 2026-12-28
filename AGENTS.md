@@ -218,7 +218,8 @@ js/
                 overlays, controls). Edit here, then rebuild the bundle.
   parquet_loader.mjs         sidecar fetch+decode (whole-file fast path <=24 MB,
                 row-group range streaming above; routes/edges/hotspots/
-                candidates)
+                candidates; range reads cache:'no-store' + CDN-URL reuse
+                after the 302 — Hugging Face-friendly)
 scripts/
   export_month_parquet.py    CLI: city year month -> parquet sidecar dir
   export_year_parquet.py     CLI: city year -> year-aggregated sidecars +
@@ -362,6 +363,19 @@ repo:
   (verified) so cross-origin parquet range streaming works with no backend;
   it serves HTML as `text/plain` with `X-Frame-Options: deny`, so the PAGES
   must not be served from raw — only the dataset files.
+- **Hugging Face dataset mirror (backlog storage)**:
+  `huggingface.co/datasets/cornhundred/bike_network_traffic_data` mirrors the
+  same tree; pages can stream it through
+  `--data-base https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main`
+  (302 -> signed CDN URL valid ~1 h, `Access-Control-Allow-Origin: *`, range
+  reads verified 2026-12). Prefer it over growing the data repo for the full
+  backlog + new bike shares: no 2 GiB-per-push limit, no 100 MB per-file
+  limit. Upload: `cd <data-repo-checkout> && hf upload
+  cornhundred/bike_network_traffic_data . --type dataset` (one `--include`
+  pattern per call). The JS loader is HF-ready: ranged reads go out with
+  `cache: 'no-store'` (Chrome otherwise serializes concurrent ranges of one
+  file) and each file's redirect is resolved once to its CDN URL and reused
+  (avoids the 3,000-redirects/5-min rate limit) — celldega feedback §6.
 - **Linear Park fix**: `osmium tags-filter` has NO regex support — the old
   `w/bicycle~^(...)$` selector was a literal key match that silently dropped
   every bike-designated way from local-extract infra snapshots, and
@@ -414,6 +428,8 @@ repo:
   (scaffold -> boston -> dc -> chicago -> nyc); keep future data-repo pushes
   chunked the same way (`sync_data_repo.py --cities <one city>` per push, or
   split a big month set). The app repo itself stays small (code + pages).
+  For backlog growth prefer the Hugging Face dataset mirror (see above) —
+  GitHub's push/file limits make it a poor fit for multi-GB archives.
 
 - `estimate_routes(city=...)` downloads from the public Overpass API, which
   is frequently overloaded ("all query workers are busy"). Fallback: pass
