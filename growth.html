@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Network growth — stations &amp; rides over time — bike_network_traffic</title>
+<meta name="description" content="Line charts of station counts and monthly rides for the Boston, New York, DC, and Chicago bike-share networks, aggregated from the processed-dataset registries.">
+
+<style>
+  :root {
+    --fg: #1c1f24;
+    --fg-muted: #5b6470;
+    --bg: #ffffff;
+    --bg-card: #ffffff;
+    --border: #e3e6ea;
+    --accent: #0072B2;       /* Okabe-Ito blue, matches the widget palette */
+    --accent-hover: #005383;
+    --shadow: 0 1px 2px rgba(15, 22, 36, 0.04), 0 4px 12px rgba(15, 22, 36, 0.04);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 1100px; margin: 0 auto; padding: 44px 28px 88px; }
+  header { margin-bottom: 8px; }
+  h1 { font-size: 1.9rem; font-weight: 700; letter-spacing: -0.02em; margin: 0 0 6px; }
+  .tagline { color: var(--fg-muted); margin: 0 0 12px; font-size: 1.02rem; max-width: 72ch; }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--accent-hover); text-decoration: underline; }
+  .backlink { font-size: 0.9rem; }
+
+  /* Controls: legend chips + scale toggle + updated stamp */
+  .controls { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 18px 0 12px; }
+  .legend { display: flex; gap: 8px; flex-wrap: wrap; }
+  .lg-chip {
+    display: inline-flex; align-items: center; gap: 7px;
+    border: 1px solid var(--border); background: var(--bg-card);
+    border-radius: 999px; padding: 4px 12px;
+    font: inherit; font-size: 0.84rem; color: var(--fg); cursor: pointer;
+  }
+  .lg-chip i { width: 10px; height: 10px; border-radius: 2px; }
+  .lg-chip:hover { border-color: var(--fg-muted); }
+  .lg-chip.off { opacity: 0.4; }
+  .scale-toggle {
+    display: inline-flex; margin-left: auto;
+    border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+  }
+  .scale-toggle button {
+    border: 0; background: var(--bg-card); padding: 5px 14px;
+    font: inherit; font-size: 0.82rem; color: var(--fg-muted); cursor: pointer;
+  }
+  .scale-toggle button + button { border-left: 1px solid var(--border); }
+  .scale-toggle button.active { background: var(--accent); color: #fff; }
+  .updated { font-size: 0.76rem; color: var(--fg-muted); white-space: nowrap; }
+
+  /* Chart card */
+  .chart-card {
+    border: 1px solid var(--border); border-radius: 12px;
+    background: var(--bg-card); box-shadow: var(--shadow);
+    padding: 6px 16px 16px;
+  }
+  .panel-title { font-size: 0.92rem; font-weight: 650; margin: 14px 2px 0; }
+  .panel-sub { font-size: 0.75rem; color: var(--fg-muted); margin: 0 2px 2px; }
+  svg.gl { display: block; width: 100%; height: auto; }
+  svg.gl text { font-family: inherit; }
+  .gl-overlay { cursor: crosshair; }
+
+  /* Hover tooltip (lives on <body>) */
+  .gl-tip {
+    position: fixed; display: none; z-index: 60; pointer-events: none;
+    background: var(--fg); color: #fff; padding: 8px 11px; border-radius: 8px;
+    font-size: 0.77rem; line-height: 1.55; box-shadow: var(--shadow);
+  }
+  .gl-tip .tip-title { font-weight: 650; margin-bottom: 3px; }
+  .gl-tip .tip-row { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .gl-tip .tip-row i { width: 9px; height: 9px; border-radius: 2px; flex: none; }
+  .gl-tip .tip-row .nm { color: #cfd4da; }
+  .gl-tip .tip-row .val { font-variant-numeric: tabular-nums; }
+
+  .coverage { font-size: 0.8rem; color: var(--fg-muted); margin-top: 14px; }
+  .empty-msg { padding: 48px 20px; text-align: center; color: var(--fg-muted); }
+</style>
+</head><body>
+<main>
+<header>
+  <h1>Network growth</h1>
+  <p class="tagline">
+    Stations and monthly rides across the four bike-share networks, aggregated from
+    the processed-dataset registries on
+    <a href="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data">Hugging Face</a>.
+    The chart refetches every five minutes, so it fills in as the backlog publishes
+    more months.
+  </p>
+  <a class="backlink" href="index.html">&larr; back to the gallery</a>
+</header>
+
+<div class="controls">
+  <div class="legend" id="legend" role="group" aria-label="Toggle cities"></div>
+  <div class="scale-toggle" role="group" aria-label="Vertical scale">
+    <button type="button" id="scale-log" class="active">log</button>
+    <button type="button" id="scale-linear">linear</button>
+  </div>
+  <span class="updated" id="updated"></span>
+</div>
+
+<div class="chart-card" id="chart-card">
+  <div class="panel-title">Stations</div>
+  <div class="panel-sub">Stations in each month's data</div>
+  <svg class="gl" id="svg-stations" viewBox="0 0 1000 240" role="img"
+       aria-label="Station count over time per city"></svg>
+  <div class="panel-title">Rides per month</div>
+  <div class="panel-sub">Total trips in each month</div>
+  <svg class="gl" id="svg-rides" viewBox="0 0 1000 252" role="img"
+       aria-label="Monthly ride counts per city"></svg>
+  <div class="empty-msg" id="empty-msg" style="display:none">
+    No registry data could be loaded &mdash; is the HF dataset reachable?
+  </div>
+</div>
+
+<p class="coverage" id="coverage"></p>
+
+<script>
+(function () {
+  var DATA_BASE =
+    'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
+  // City colors match the homepage city cards (Okabe-Ito).
+  var CITIES = [
+    { id: 'boston', name: 'Boston', color: '#0072B2' },
+    { id: 'nyc', name: 'New York', color: '#009E73' },
+    { id: 'dc', name: 'Washington, DC', color: '#D55E00' },
+    { id: 'chicago', name: 'Chicago', color: '#E69F00' },
+  ];
+  var MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  // Shared chart geometry (viewBox units). Both panels use the same x mapping
+  // so the time axes line up; the rides panel is a little taller for year labels.
+  var PAD = { l: 56, r: 14, t: 12, b: 30 };
+  var VB_W = 1000;
+  var VB_H = { stations: 240, rides: 252 };
+  var REFRESH_MS = 5 * 60 * 1000; // watch the backlog fill it in
+
+  var state = {
+    data: {},      // city id -> {rides: {ym: n}, stations: {ym: n}}
+    months: [],    // sorted union of all months across cities
+    monthIndex: {},
+    hidden: {},    // city id -> true when toggled off in the legend
+    scale: 'log',
+  };
+  var panels = [];   // rebuilt on every render: per-panel hover state
+  var lastHoverI = -1;
+
+  var els = {
+    legend: document.getElementById('legend'),
+    updated: document.getElementById('updated'),
+    coverage: document.getElementById('coverage'),
+    empty: document.getElementById('empty-msg'),
+    svgs: {
+      stations: document.getElementById('svg-stations'),
+      rides: document.getElementById('svg-rides'),
+    },
+  };
+  var tip = document.createElement('div');
+  tip.className = 'gl-tip';
+  document.body.appendChild(tip);
+
+  function fetchJson(urls) {
+    // Same pattern as the homepage: try each URL in order (HF mirror first,
+    // local data/ for dev checkouts), cache:'no-store' so repeat reads don't
+    // serialize on Chrome's default cache mode.
+    var i = 0;
+    function next() {
+      if (i >= urls.length) return Promise.resolve(null);
+      var u = urls[i++];
+      return fetch(u, { cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : next(); })
+        .catch(next);
+    }
+    return next();
+  }
+
+  function loadData() {
+    return Promise.all(CITIES.map(function (c) {
+      return fetchJson([DATA_BASE + '/' + c.id + '/rides.json', 'data/' + c.id + '/rides.json'])
+        .then(function (r) {
+          state.data[c.id] = r && typeof r === 'object'
+            ? { rides: r.rides || {}, stations: r.stations || {} }
+            : { rides: {}, stations: {} };
+        });
+    })).then(function () {
+      var seen = {};
+      CITIES.forEach(function (c) {
+        Object.keys(state.data[c.id].rides).forEach(function (ym) { seen[ym] = true; });
+        Object.keys(state.data[c.id].stations).forEach(function (ym) { seen[ym] = true; });
+      });
+      state.months = Object.keys(seen).sort();
+      state.monthIndex = {};
+      state.months.forEach(function (ym, i) { state.monthIndex[ym] = i; });
+      els.updated.textContent = 'updated ' + new Date().toLocaleTimeString();
+    });
+  }  function fmtShort(v) {
+    function t(x) { return String(Math.round(x * 10) / 10); }
+    if (v >= 1e9) return t(v / 1e9) + 'B';
+    if (v >= 1e6) return t(v / 1e6) + 'M';
+    if (v >= 1e3) return t(v / 1e3) + 'k';
+    return String(Math.round(v));
+  }
+
+  function svgEl(tag, attrs) {
+    var el = document.createElementNS(SVG_NS, tag);
+    for (var k in attrs) el.setAttribute(k, attrs[k]);
+    return el;
+  }
+
+  function xAt(i) {
+    var n = state.months.length;
+    if (n <= 1) return PAD.l;
+    return PAD.l + (i * (VB_W - PAD.l - PAD.r)) / (n - 1);
+  }
+
+  // Index of the first month of each year present on the axis (year gridlines).
+  function yearTicks() {
+    var out = [];
+    var lastYear = null;
+    state.months.forEach(function (ym, i) {
+      var y = ym.slice(0, 4);
+      if (y !== lastYear) { out.push({ year: y, i: i }); lastYear = y; }
+    });
+    return out;
+  }
+
+  function metricAt(cityId, metric, ym) {
+    var m = state.data[cityId] ? state.data[cityId][metric] : null;
+    var v = m ? m[ym] : undefined;
+    return typeof v === 'number' ? v : null;
+  }
+
+  // Vertical scale for one metric: {toY(v, plotB), ticks: [values]} or null
+  // when nothing is visible. log: decades spanning the data — NYC rides run
+  // ~10x Boston's, so linear would flatten three cities against the axis;
+  // linear: 0-based with 1-2-5 nice ticks.
+  function yScaleFor(metric) {
+    var plotT = PAD.t;
+    var vals = [];
+    CITIES.forEach(function (c) {
+      if (state.hidden[c.id]) return;
+      var m = state.data[c.id][metric] || {};
+      Object.keys(m).forEach(function (ym) {
+        if (typeof m[ym] === 'number' && m[ym] > 0) vals.push(m[ym]);
+      });
+    });
+    if (!vals.length) return null;
+    var max = Math.max.apply(null, vals);
+    var min = Math.min.apply(null, vals);
+    if (state.scale === 'log') {
+      var lo = Math.pow(10, Math.floor(Math.log10(Math.max(min, 1))));
+      var hi = Math.pow(10, Math.ceil(Math.log10(max)));
+      if (hi <= lo) hi = lo * 10;
+      var llo = Math.log10(lo);
+      var lhi = Math.log10(hi);
+      var ticksL = [];
+      for (var p = Math.round(llo); p <= Math.round(lhi); p += 1) {
+        ticksL.push(Math.pow(10, p));
+      }
+      return {
+        toY: function (v, plotB) {
+          var lv = Math.log10(Math.min(Math.max(v, lo), hi));
+          return plotB - ((lv - llo) / (lhi - llo)) * (plotB - plotT);
+        },
+        ticks: ticksL,
+      };
+    }
+    var raw = max / 5;
+    var mag = Math.pow(10, Math.floor(Math.log10(raw)));
+    var norm = raw / mag;
+    var step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+    var hiL = Math.ceil(max / step) * step;
+    var ticksLin = [];
+    for (var v2 = 0; v2 <= hiL + step / 2; v2 += step) ticksLin.push(v2);
+    return {
+      toY: function (v, plotB) { return plotB - (v / hiL) * (plotB - plotT); },
+      ticks: ticksLin,
+    };
+  }  function render() {
+    panels = [];
+    lastHoverI = -1;
+    tip.style.display = 'none';
+    var hasData = state.months.length > 0;
+    els.empty.style.display = hasData ? 'none' : 'block';
+    els.svgs.stations.style.display = hasData ? 'block' : 'none';
+    els.svgs.rides.style.display = hasData ? 'block' : 'none';
+    if (!hasData) { els.coverage.textContent = ''; return; }
+    buildPanel('stations', els.svgs.stations, false);
+    buildPanel('rides', els.svgs.rides, true);
+    renderCoverage();
+  }
+
+  function buildPanel(metric, svg, withXLabels) {
+    var vbH = VB_H[metric];
+    var plotB = vbH - PAD.b;
+    svg.textContent = ''; // clears children (SVG + test shim)
+    var scale = yScaleFor(metric);
+    if (!scale) return;
+
+    // Horizontal gridlines + value labels.
+    scale.ticks.forEach(function (v) {
+      var y = scale.toY(v, plotB);
+      svg.appendChild(svgEl('line', {
+        x1: PAD.l, x2: VB_W - PAD.r, y1: y, y2: y,
+        stroke: v === scale.ticks[0] ? '#c9ced6' : '#eef0f3', 'stroke-width': 1,
+      }));
+      var label = svgEl('text', {
+        x: PAD.l - 8, y: y + 4, 'text-anchor': 'end',
+        'font-size': 11, fill: '#5b6470',
+      });
+      label.textContent = fmtShort(v);
+      svg.appendChild(label);
+    });
+
+    // Year gridlines (+ labels on the bottom panel only).
+    yearTicks().forEach(function (yt) {
+      var x = xAt(yt.i);
+      svg.appendChild(svgEl('line', {
+        x1: x, x2: x, y1: PAD.t, y2: plotB, stroke: '#eef0f3', 'stroke-width': 1,
+      }));
+      if (withXLabels) {
+        var lx = Math.min(Math.max(x, PAD.l + 8), VB_W - PAD.r - 8);
+        var yl = svgEl('text', {
+          x: lx, y: vbH - 8, 'text-anchor': 'middle', 'font-size': 11, fill: '#5b6470',
+        });
+        yl.textContent = yt.year;
+        svg.appendChild(yl);
+      }
+    });
+
+    // One polyline per city per contiguous run of months — gaps break the line
+    // rather than bridging with a misleading straight segment. A lone month
+    // renders as a dot so the city doesn't vanish.
+    CITIES.forEach(function (c) {
+      if (state.hidden[c.id]) return;
+      var m = state.data[c.id][metric] || {};
+      var seg = [];
+      var lastI = -1;
+      var flush = function () {
+        if (seg.length > 1) {
+          svg.appendChild(svgEl('polyline', {
+            points: seg.join(' '), fill: 'none', stroke: c.color,
+            'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round',
+            'data-city': c.id,
+          }));
+        } else if (seg.length === 1) {
+          var pt = seg[0].split(',');
+          svg.appendChild(svgEl('circle', {
+            cx: pt[0], cy: pt[1], r: 2.5, fill: c.color, 'data-city': c.id,
+          }));
+        }
+        seg = [];
+      };
+      state.months.forEach(function (ym, i) {
+        var v = m[ym];
+        if (typeof v !== 'number' || v <= 0) { flush(); lastI = -1; return; }
+        if (lastI !== i - 1) flush();
+        seg.push(xAt(i).toFixed(1) + ',' + scale.toY(v, plotB).toFixed(1));
+        lastI = i;
+      });
+      flush();
+    });
+
+    // Hover layer: crosshair + one dot per city (repositioned on mousemove,
+    // kept beneath a transparent overlay rect that captures the events).
+    var cross = svgEl('line', {
+      x1: 0, x2: 0, y1: PAD.t, y2: plotB,
+      stroke: '#1c1f24', 'stroke-width': 1, opacity: 0.35,
+    });
+    cross.setAttribute('class', 'gl-cross');
+    cross.style.display = 'none';
+    svg.appendChild(cross);
+    var dots = {};
+    CITIES.forEach(function (c) {
+      var dot = svgEl('circle', { r: 3.5, fill: c.color, stroke: '#fff', 'stroke-width': 1.5 });
+      dot.setAttribute('class', 'gl-dot');
+      dot.setAttribute('data-city', c.id);
+      dot.style.display = 'none';
+      svg.appendChild(dot);
+      dots[c.id] = dot;
+    });
+
+    var overlay = svgEl('rect', {
+      x: PAD.l, y: PAD.t, width: VB_W - PAD.l - PAD.r, height: plotB - PAD.t,
+      fill: 'transparent',
+    });
+    overlay.setAttribute('class', 'gl-overlay');
+    overlay.addEventListener('mousemove', function (e) {
+      var rect = svg.getBoundingClientRect();
+      if (!rect || !rect.width) return;
+      var xVb = ((e.clientX - rect.left) / rect.width) * VB_W;
+      var n = state.months.length;
+      var stepX = n > 1 ? (VB_W - PAD.l - PAD.r) / (n - 1) : 1;
+      var i = Math.round((xVb - PAD.l) / stepX);
+      showHover(Math.min(Math.max(i, 0), n - 1), e.clientX, e.clientY);
+    });
+    overlay.addEventListener('mouseleave', hideHover);
+    svg.appendChild(overlay);
+
+    panels.push({
+      metric: metric, svg: svg, scale: scale,
+      plotB: plotB, cross: cross, dots: dots,
+    });
+  }  function showHover(i, cx, cy) {
+    if (i !== lastHoverI) {
+      rebuildTip(i);
+      lastHoverI = i;
+    }
+    var x = xAt(i);
+    panels.forEach(function (p) {
+      p.cross.setAttribute('x1', x);
+      p.cross.setAttribute('x2', x);
+      p.cross.style.display = 'block';
+      CITIES.forEach(function (c) {
+        var dot = p.dots[c.id];
+        var v = metricAt(c.id, p.metric, state.months[i]);
+        if (v === null || state.hidden[c.id]) { dot.style.display = 'none'; return; }
+        dot.setAttribute('cx', x);
+        dot.setAttribute('cy', p.scale.toY(v, p.plotB));
+        dot.style.display = 'block';
+      });
+    });
+    moveTip(cx, cy);
+  }
+
+  function hideHover() {
+    lastHoverI = -1;
+    tip.style.display = 'none';
+    panels.forEach(function (p) {
+      p.cross.style.display = 'none';
+      CITIES.forEach(function (c) { p.dots[c.id].style.display = 'none'; });
+    });
+  }
+
+  function rebuildTip(i) {
+    var ym = state.months[i];
+    tip.textContent = '';
+    var title = document.createElement('div');
+    title.className = 'tip-title';
+    title.textContent = MONTH_FULL[Number(ym.slice(5, 7)) - 1] + ' ' + ym.slice(0, 4);
+    tip.appendChild(title);
+    CITIES.forEach(function (c) {
+      if (state.hidden[c.id]) return;
+      var st = metricAt(c.id, 'stations', ym);
+      var rd = metricAt(c.id, 'rides', ym);
+      if (st === null && rd === null) return; // city not published yet
+      var row = document.createElement('div');
+      row.className = 'tip-row';
+      var sw = document.createElement('i');
+      sw.style.background = c.color;
+      var nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = c.name;
+      var val = document.createElement('span');
+      val.className = 'val';
+      val.textContent =
+        (st === null ? '—' : st.toLocaleString('en-US') + ' stations') +
+        ' · ' +
+        (rd === null ? '—' : rd.toLocaleString('en-US') + ' rides');
+      row.appendChild(sw);
+      row.appendChild(nm);
+      row.appendChild(val);
+      tip.appendChild(row);
+    });
+    tip.style.display = 'block';
+  }
+
+  function moveTip(cx, cy) {
+    var w = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1200;
+    var left = cx + 16;
+    if (left + 300 > w) left = Math.max(cx - 316, 4);
+    tip.style.left = left + 'px';
+    tip.style.top = (cy + 18) + 'px';
+  }
+
+  function renderCoverage() {
+    var parts = CITIES.map(function (c) {
+      var ks = Object.keys(state.data[c.id].rides);
+      if (!ks.length) return c.name + ': no data yet';
+      ks.sort();
+      return c.name + ' ' + ks[0] + ' → ' + ks[ks.length - 1] + ' (' + ks.length + ' mo)';
+    });
+    els.coverage.textContent = parts.join('  ·  ');
+  }
+
+  function buildLegend() {
+    CITIES.forEach(function (c) {
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'lg-chip';
+      chip.setAttribute('data-city', c.id);
+      chip.setAttribute('aria-pressed', 'true');
+      var sw = document.createElement('i');
+      sw.style.background = c.color;
+      var nm = document.createElement('span');
+      nm.textContent = c.name;
+      chip.appendChild(sw);
+      chip.appendChild(nm);
+      chip.addEventListener('click', function () {
+        state.hidden[c.id] = !state.hidden[c.id];
+        chip.classList.toggle('off', Boolean(state.hidden[c.id]));
+        chip.setAttribute('aria-pressed', state.hidden[c.id] ? 'false' : 'true');
+        render();
+      });
+      els.legend.appendChild(chip);
+    });
+  }
+
+  var scaleBtns = {
+    log: document.getElementById('scale-log'),
+    linear: document.getElementById('scale-linear'),
+  };
+  Object.keys(scaleBtns).forEach(function (k) {
+    scaleBtns[k].addEventListener('click', function () { setScale(k); });
+  });
+  function setScale(k) {
+    if (state.scale === k) return;
+    state.scale = k;
+    Object.keys(scaleBtns).forEach(function (b) {
+      scaleBtns[b].classList.toggle('active', b === k);
+    });
+    render();
+  }
+
+  buildLegend();
+  loadData().then(render);
+  setInterval(function () {
+    loadData().then(render);
+  }, REFRESH_MS);
+})();
+</script>
+</body>
+</html>

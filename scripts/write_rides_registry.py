@@ -1,12 +1,17 @@
 #!/usr/bin/env python
-"""CLI: write ``data/<city>/rides.json`` — the per-month ride-count registry.
+"""CLI: write ``data/<city>/rides.json`` — the per-month metric registry.
 
 The homepage timeline bar chart encodes bar *length* as the number of rides in
-each month. That count lives in each month's ``manifest.json`` (``n_rides``),
-but fetching ~140 manifests per page load is far too many requests, so this
-script aggregates them into one small registry per city::
+each month, and the growth page (``growth.html``) also plots the station count
+over time. Those counts live in each month's ``manifest.json`` (``n_rides`` and
+the ``stations`` array), but fetching ~140 manifests per page load is far too
+many requests, so this script aggregates them into one small registry per
+city::
 
-    {"city": "boston", "rides": {"2015-01": 7698, ...}, "generated_at": "..."}
+    {"city": "boston",
+     "rides": {"2015-01": 7698, ...},
+     "stations": {"2015-01": 58, ...},
+     "generated_at": "..."}
 
 Manifests are read from the data-repo checkout (the authoritative mirror —
 ``../bike_network_traffic_data`` by default, which holds every published
@@ -35,12 +40,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _MONTH_DIR_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
-def _month_manifests(root: Path, city: str) -> dict[str, int]:
-    """Scan ``<root>/<city>/<YYYY-MM>/manifest.json`` for ``n_rides``."""
-    counts: dict[str, int] = {}
+def _month_metrics(root: Path, city: str) -> tuple[dict[str, int], dict[str, int]]:
+    """Scan ``<root>/<city>/<YYYY-MM>/manifest.json`` for ride/station counts.
+
+    Returns ``({ym: n_rides}, {ym: len(stations)})``; a month whose manifest
+    lacks one of the fields is simply absent from that map.
+    """
+    rides: dict[str, int] = {}
+    stations: dict[str, int] = {}
     city_dir = root / city
     if not city_dir.is_dir():
-        return counts
+        return rides, stations
     for d in sorted(city_dir.iterdir()):
         if not d.is_dir() or not _MONTH_DIR_RE.match(d.name):
             continue
@@ -53,34 +63,50 @@ def _month_manifests(root: Path, city: str) -> dict[str, int]:
             continue
         n = data.get("n_rides")
         if isinstance(n, int):
-            counts[d.name] = n
-    return counts
+            rides[d.name] = n
+        st = data.get("stations")
+        if isinstance(st, list):
+            stations[d.name] = len(st)
+    return rides, stations
 
 
-def _existing_registry(repo: Path, city: str) -> dict[str, int]:
+def _existing_registry(repo: Path, city: str) -> tuple[dict[str, int], dict[str, int]]:
     """Read a previously-published ``rides.json`` from the data repo (if any)."""
     f = repo / city / "rides.json"
     if not f.is_file():
-        return {}
+        return {}, {}
     try:
         data = json.loads(f.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
-        return {}
+        return {}, {}
     rides = data.get("rides")
-    return dict(rides) if isinstance(rides, dict) else {}
+    stations = data.get("stations")
+    return (
+        dict(rides) if isinstance(rides, dict) else {},
+        dict(stations) if isinstance(stations, dict) else {},
+    )
 
 
 def write_city_registry(city: str, data_root: Path, repo: Path) -> dict | None:
     """Merge manifest counts + the existing registry; write ``data/<city>/rides.json``."""
-    counts: dict[str, int] = {}
-    counts.update(_existing_registry(repo, city))  # base: never drop prior counts
-    counts.update(_month_manifests(repo, city))    # data-repo checkout (authoritative)
-    counts.update(_month_manifests(data_root, city))  # local data/ (newest exports)
-    if not counts:
+    rides: dict[str, int] = {}
+    stations: dict[str, int] = {}
+    # Base: the previously-published registry, so re-runs never drop counts
+    # (months whose sidecars were reclaimed keep their history).
+    e_rides, e_stations = _existing_registry(repo, city)
+    rides.update(e_rides)
+    stations.update(e_stations)
+    # Data-repo checkout (authoritative), then local data/ (newest exports).
+    for root in (repo, data_root):
+        r, s = _month_metrics(root, city)
+        rides.update(r)
+        stations.update(s)
+    if not rides and not stations:
         return None
     registry = {
         "city": city,
-        "rides": {ym: counts[ym] for ym in sorted(counts)},
+        "rides": {ym: rides[ym] for ym in sorted(rides)},
+        "stations": {ym: stations[ym] for ym in sorted(stations)},
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
     out_dir = data_root / city
@@ -128,13 +154,21 @@ def main() -> int:
         reg = write_city_registry(city, args.data_root, args.data_repo)
         if reg is None:
             print(f"{city}: no month manifests or prior registry — skipped")
-        else:
-            rides = reg["rides"]
-            print(
-                f"{city}: {len(rides)} month(s), "
-                f"{min(rides)}..{max(rides)}, "
+            continue
+        rides = reg["rides"]
+        stations = reg["stations"]
+        parts = [f"{city}:"]
+        if rides:
+            parts.append(
+                f"{len(rides)} month(s) {min(rides)}..{max(rides)}, "
                 f"total {sum(rides.values()):,} rides"
             )
+        if stations:
+            parts.append(
+                f"{len(stations)} month(s) with station counts "
+                f"({min(stations.values())} to {max(stations.values())})"
+            )
+        print(" ".join(parts))
     return 0
 
 
