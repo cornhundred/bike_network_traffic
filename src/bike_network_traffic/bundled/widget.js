@@ -54408,7 +54408,7 @@ var OD_KEY_SEP = "||";
 var REAL_RIDE_LIFE_S_PER_HOUR = 16;
 var REAL_RIDE_LIFE_FLOOR_S = 1.5;
 var REAL_RIDE_LIFE_MAX_S = 20;
-var REAL_RIDE_PLAYBACK_SCALE = 0.5;
+var REAL_RIDE_PLAYBACK_SCALE = 0.25;
 var REAL_RIDE_MAX_DUR_SECS = 7200;
 var REAL_RIDE_SEED_CAP = 1e9;
 var REAL_RIDE_DOT_ZOOM_OUT = 8.5;
@@ -54964,6 +54964,7 @@ function render({ model, el }) {
   playerSpeedSel.title = "Playback speed (1x = one simulated hour per real second)";
   playerSpeedSel.style.cssText = "flex:0 0 auto;font:12px system-ui,sans-serif;border:1px solid #b6bec8;border-radius:4px;background:#fff;color:#1f2937;cursor:pointer;height:26px;";
   for (const [label, mult] of [
+    ["0.25\xD7", 0.25],
     ["0.5\xD7", 0.5],
     ["1\xD7", 1],
     ["2\xD7", 2],

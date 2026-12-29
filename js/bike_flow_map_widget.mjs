@@ -511,10 +511,12 @@ const REAL_RIDE_LIFE_FLOOR_S = 1.5;
 const REAL_RIDE_LIFE_MAX_S = 20;
 // Global playback-rate scale. The speed selector/parent broadcast a *label*
 // (1x, 2x, ...); the effective simulated rate is label * this scale. Set to
-// 0.5 so the "1x" button runs at half the old pace (the user found the bikes
-// too fast). Because dot lifetimes divide by the same effective speed, pool
-// density stays constant while each dot sweeps its polyline at half speed.
-const REAL_RIDE_PLAYBACK_SCALE = 0.5;
+// 0.25 so the default "1x" button runs at half the previous default pace (the
+// user found the bikes too chaotic and wanted a 2x-slower default to help the
+// view scale as the network grows). Because dot lifetimes divide by the same
+// effective speed, pool density stays constant while each dot sweeps its
+// polyline at the slower speed; the old pace is still reachable via 2x.
+const REAL_RIDE_PLAYBACK_SCALE = 0.25;
 // No pool cap: every ride that is in flight at the current playhead is spawned
 // and drawn, so the on-screen density is the true concurrent traffic of the
 // month (NYC peaks at ~49k simultaneous rides — see the scale table in
@@ -1443,6 +1445,7 @@ function render({ model, el }) {
     'flex:0 0 auto;font:12px system-ui,sans-serif;border:1px solid #b6bec8;' +
     'border-radius:4px;background:#fff;color:#1f2937;cursor:pointer;height:26px;';
   for (const [label, mult] of [
+    ['0.25\u00d7', 0.25],
     ['0.5\u00d7', 0.5],
     ['1\u00d7', 1],
     ['2\u00d7', 2],
