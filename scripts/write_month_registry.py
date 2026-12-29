@@ -1,15 +1,22 @@
 #!/usr/bin/env python
 """CLI: write ``data/<city>/months.json`` — the month registry for the gallery.
 
-Scans ``data/<city>/<YYYY-MM>/manifest.json`` for every month whose parquet
-sidecars are present and writes a small JSON registry the homepage month
-dropdown fetches::
+Scans ``data/<city>/<YYYY-MM>/`` for every month whose sidecars OR demo page
+are present and writes a small JSON registry the homepage dropdowns fetch::
 
     {"city": "nyc", "months": ["2026-11", "2026-03", ...], "latest": "2026-11"}
 
+A month counts as published when EITHER signal is present:
+
+- ``manifest.json`` (+ ``routes.parquet``) — the full sidecar set is on disk;
+- a ``demo_*.html`` page — written only after a successful export, and it
+  survives ``scripts/backlog_to_hf.sh``'s sidecar reclaim (which deletes the
+  local parquet/manifest once the month is on HF), so reclaimed months stay
+  registered instead of silently dropping out of the dropdowns.
+
 Months are sorted newest first; ``latest`` is the first entry. Run it after
 any backfill (``scripts/build_backlog.py`` / the weekly GitHub Action) so the
-homepage dropdown picks up newly-exported months. With no city argument, all
+homepage dropdowns pick up newly-exported months. With no city argument, all
 cities under ``data/`` are refreshed.
 
     .venv/bin/python scripts/write_month_registry.py            # all cities
@@ -34,7 +41,12 @@ def write_city_registry(city_dir: Path) -> dict | None:
     for d in sorted(city_dir.iterdir()):
         if not d.is_dir() or not _MONTH_DIR_RE.match(d.name):
             continue
-        if not ((d / "manifest.json").exists() and (d / "routes.parquet").exists()):
+        # Published = full sidecars on disk, OR a demo page (the page is
+        # written after the sidecars and survives the backlog's reclaim, so
+        # months already shipped to HF stay registered).
+        sidecars = (d / "manifest.json").exists() and (d / "routes.parquet").exists()
+        page = (d / "demo_map_only.html").exists() or (d / "demo_widget.html").exists()
+        if not (sidecars or page):
             continue
         months.append(d.name)
     months.sort(reverse=True)

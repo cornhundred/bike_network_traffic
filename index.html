@@ -257,14 +257,10 @@
           <option value="map" selected>Map only</option>
           <option value="linked">Map + Clustergram</option>
         </select>
-        <label for="month-select" style="margin-left:14px">Month:</label>
-        <select id="month-select" aria-label="Choose data month">
-          <option value="2026-03" selected>Mar 2026</option>
-        </select>
         <label for="year-select" style="margin-left:14px">Year:</label>
-        <select id="year-select" aria-label="Choose data year (overrides month)">
-          <option value="" selected>— by month —</option>
-        </select>
+        <select id="year-select" aria-label="Choose a year, then fine-tune with the month dropdown"></select>
+        <label for="month-select" style="margin-left:14px">Month:</label>
+        <select id="month-select" aria-label="Choose a month within the selected year, or the whole-year aggregate"></select>
       </span>
       <span class="openlink">
         <a id="open-widget" href="data/boston/2026-03/demo_map_only.html" target="_blank" rel="noopener">open standalone ↗</a>
@@ -299,11 +295,13 @@
       'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
     var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    function monthLabel(ym) {
-      var p = String(ym).split('-');
-      var name = MONTHS[Number(p[1]) - 1];
-      return name ? name + ' ' + p[0] : ym;
-    }
+    // Registries for the selected city. monthSet maps a published YYYY-MM to
+    // true; yearSet holds the years that also have a whole-year aggregate
+    // (years.json); yearList is the distinct years across both, newest first.
+    var monthSet = {};
+    var yearSet = {};
+    var yearList = [];
+    function pad2(n) { return (n < 10 ? '0' : '') + n; }
     function fetchJson(urls) {
       // Try each URL in order; resolve with the first OK response, null if
       // all fail (catch -> next keeps the chain going on 404/network errors).
@@ -319,76 +317,113 @@
       }
       return next();
     }
-    // Populate the month dropdown from data/<city>/months.json (written by
-    // scripts/write_month_registry.py after each backfill). Falls back to the
-    // default 2026-03 option when the registry is missing (e.g. local dev
-    // before the first export).
-    function loadMonths(city) {
-      return fetchJson([DATA_BASE + '/' + city + '/months.json', 'data/' + city + '/months.json'])
-        .then(function (reg) {
-          var months = (reg && reg.months && reg.months.length) ? reg.months : ['2026-03'];
-          month.textContent = '';
-          months.forEach(function (ym) {
-            var opt = document.createElement('option');
-            opt.value = ym;
-            opt.textContent = monthLabel(ym);
-            month.appendChild(opt);
-          });
-          if (months.indexOf(month.value) === -1) month.value = months[0];
-        })
-        .catch(function () { /* keep the default option */ });
+    // Fetch both registries for a city (months.json drives the year list and
+    // which months exist; years.json gates the Whole-year option). Falls back
+    // to a single 2026-03 month when the registry is missing (local dev before
+    // the first export).
+    function loadRegistries(city) {
+      return Promise.all([
+        fetchJson([DATA_BASE + '/' + city + '/months.json', 'data/' + city + '/months.json']),
+        fetchJson([DATA_BASE + '/' + city + '/years.json', 'data/' + city + '/years.json']),
+      ]).then(function (res) {
+        monthSet = {};
+        var months = (res[0] && res[0].months) || [];
+        if (!months.length) months = ['2026-03'];
+        months.forEach(function (ym) { monthSet[ym] = true; });
+        yearSet = {};
+        ((res[1] && res[1].years) || []).forEach(function (y) { yearSet[String(y)] = true; });
+        var seen = {};
+        months.forEach(function (ym) { seen[String(ym).slice(0, 4)] = true; });
+        Object.keys(yearSet).forEach(function (y) { seen[y] = true; });
+        yearList = Object.keys(seen).sort(function (a, b) { return Number(b) - Number(a); });
+      }).catch(function () { /* keep the previous registries */ });
     }
-    // Year dropdown from data/<city>/years.json (written by
-    // scripts/export_year_parquet.py). Empty = "by month" (the default).
-    function loadYears(city) {
-      return fetchJson([DATA_BASE + '/' + city + '/years.json', 'data/' + city + '/years.json'])
-        .then(function (reg) {
-          var years = (reg && reg.years) || [];
-          year.textContent = '';
-          var def = document.createElement('option');
-          def.value = '';
-          def.textContent = '\u2014 by month \u2014';
-          year.appendChild(def);
-          years.forEach(function (y) {
-            var opt = document.createElement('option');
-            opt.value = String(y);
-            opt.textContent = String(y);
-            year.appendChild(opt);
-          });
-        })
-        .catch(function () { /* keep the default option */ });
+
+    // Year dropdown: the coarse jump control, newest first. Keeps the user's
+    // year across a city switch when the new city has it, else defaults to 2026.
+    function populateYears() {
+      var prev = year.value;
+      year.textContent = '';
+      yearList.forEach(function (y) {
+        var opt = document.createElement('option');
+        opt.value = y;
+        opt.textContent = y;
+        year.appendChild(opt);
+      });
+      year.value = yearList.indexOf(prev) !== -1 ? prev
+        : yearList.indexOf('2026') !== -1 ? '2026'
+          : (yearList[0] || '');
     }
+
+    // Month dropdown: a FIXED Jan..Dec list for the selected year, plus a
+    // Whole-year entry (empty value) that loads the year-aggregated view.
+    // Months the registry has not published for this year are disabled
+    // (greyed), and Whole-year is disabled while that year has no aggregate
+    // yet. keep is the month value to preserve across a repopulate when it is
+    // still enabled.
+    function populateMonths(keep) {
+      var y = year.value;
+      month.textContent = '';
+      var ok = {};
+      var all = document.createElement('option');
+      all.value = '';
+      all.textContent = 'Whole year';
+      all.disabled = !yearSet[y];
+      ok[''] = !yearSet[y];
+      month.appendChild(all);
+      for (var m = 1; m <= 12; m += 1) {
+        var mm = pad2(m);
+        var on = Boolean(monthSet[y + '-' + mm]);
+        var opt = document.createElement('option');
+        opt.value = mm;
+        opt.textContent = MONTHS[m - 1];
+        opt.disabled = !on;
+        ok[mm] = on;
+        month.appendChild(opt);
+      }
+      var want = keep !== undefined ? keep : month.value;
+      if (ok[want]) {
+        month.value = want;
+      } else if (ok['']) {
+        month.value = '';
+      } else {
+        for (var m2 = 12; m2 >= 1; m2 -= 1) {
+          if (ok[pad2(m2)]) { month.value = pad2(m2); break; }
+        }
+      }
+    }
+
     function refresh() {
       var city = sel.value;
       var page = mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html';
       var url;
-      if (year.value) {
-        // Year view: the year-aggregated sidecars + clustergrams.
+      if (!year.value) {
+        url = 'data/' + city + '/2026-03/' + page;
+      } else if (month.value === '') {
         url = 'data/' + city + '/years/' + year.value + '/' + page;
       } else {
-        var ym = month.value || '2026-03';
-        url = 'data/' + city + '/' + ym + '/' + page;
+        url = 'data/' + city + '/' + year.value + '-' + month.value + '/' + page;
       }
-      // Both modes fill their viewport (the split view is a 100vh grid).
       frame.classList.add('map-full');
       frame.src = url;
       openWidget.href = url;
-      // A chosen year overrides the month dropdown (and vice versa).
-      month.disabled = Boolean(year.value);
-      month.style.opacity = year.value ? '0.45' : '';
     }
-    sel.addEventListener('change', function () {
-      loadMonths(sel.value).then(function () { return loadYears(sel.value); }).then(refresh);
-    });
+
+    function reloadCity(firstLoad) {
+      loadRegistries(sel.value).then(function () {
+        populateYears();
+        populateMonths(firstLoad ? '03' : month.value);
+        refresh();
+      });
+    }
+    sel.addEventListener('change', function () { reloadCity(false); });
     mode.addEventListener('change', refresh);
-    month.addEventListener('change', function () {
-      if (month.value) { year.value = ''; }
+    year.addEventListener('change', function () {
+      populateMonths(month.value);
       refresh();
     });
-    year.addEventListener('change', refresh);
-    loadMonths(sel.value)
-      .then(function () { return loadYears(sel.value); })
-      .then(refresh);
+    month.addEventListener('change', refresh);
+    reloadCity(true);
   })();
 </script>
 
