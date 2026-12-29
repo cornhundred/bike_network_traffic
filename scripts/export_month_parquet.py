@@ -241,7 +241,16 @@ def _write_demo_page(
         # the sidecar dir has a streets.parquet). Entity specs on each matrix
         # let the map tell a street click from a station click.
         streets_mat = _streets_matrix(out)
-        cgm = make_stacked_clustergram(od_mat, streets_mat)
+        # Size the Clustergram canvas to fill its 55% pane, mirroring
+        # celldega-app's render_clustergram measurement (width = pane width
+        # minus the ~116px control-panel gutter; height sized so the
+        # renderer's height+100 container fills the 100vh pane). A static
+        # export can't measure the pane at render time, so this targets a
+        # 1440x900 viewport (55% = 792px pane -> 670px canvas; 790 + 100
+        # gutter = 890px container); smaller windows scroll the pane
+        # (overflow: auto) instead of squashing the canvas. Without this the
+        # Celldega default 500x500 canvas sat in the top-left of the pane.
+        cgm = make_stacked_clustergram(od_mat, streets_mat, width=670, height=790)
         link_flow_to_clustergram(flow, cgm)
 
         # Split view, celldega-app style: the page is a full-viewport CSS grid

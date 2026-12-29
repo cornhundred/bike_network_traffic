@@ -301,6 +301,8 @@ def make_stacked_clustergram(
     *,
     od_name: str = "Station to station",
     streets_name: str = "Station by street",
+    width: int | None = None,
+    height: int | None = None,
 ) -> Any:
     """One Clustergram holding both matrices, switched with a dropdown.
 
@@ -311,13 +313,24 @@ def make_stacked_clustergram(
     needed in exported HTML. Each matrix carries entity specs (station /
     street) so linked widgets can tell a street click from a station click.
     Returns ``None`` when there is nothing to show.
+
+    ``width``/``height`` size the Clustergram's canvas in pixels (Celldega's
+    default is 500x500). The demo-page exporter passes pane-filling values
+    (see ``export_month_parquet._write_demo_page``); ``None`` keeps the
+    Celldega default for standalone/notebook use.
     """
     import celldega as dega
 
+    size: dict[str, int] = {}
+    if width is not None:
+        size["width"] = int(width)
+    if height is not None:
+        size["height"] = int(height)
     if streets_mat is None:
-        return dega.viz.Clustergram(matrix=od_mat)
+        return dega.viz.Clustergram(matrix=od_mat, **size)
     return dega.viz.Clustergram(
         matrix={od_name: od_mat, streets_name: streets_mat},
+        **size,
     )
 
 

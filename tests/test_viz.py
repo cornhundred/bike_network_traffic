@@ -96,3 +96,30 @@ def test_filter_empty_and_degenerate() -> None:
     one = pd.DataFrame([[1.0]], index=["d0"], columns=["o0"])
     out = filter_top_destinations(one, k=5)
     assert out.loc["d0", "o0"] == 1.0
+
+
+def _tiny_clustered_matrix() -> object:
+    import celldega as dega
+
+    df = pd.DataFrame(np.eye(4) * 0.7 + 0.1, index=list("abcd"), columns=list("abcd"))
+    mat = dega.clust.Matrix(df)
+    mat.cluster(force=True)
+    mat.make_viz()
+    return mat
+
+
+def test_stacked_clustergram_sizes_canvas() -> None:
+    """width/height pass through to the Clustergram (demo pages fill the pane)."""
+    from bike_network_traffic.viz import make_stacked_clustergram
+
+    cgm = make_stacked_clustergram(_tiny_clustered_matrix(), None, width=670, height=790)
+    assert cgm.width == 670
+    assert cgm.height == 790
+
+
+def test_stacked_clustergram_keeps_celldega_default_size() -> None:
+    from bike_network_traffic.viz import make_stacked_clustergram
+
+    cgm = make_stacked_clustergram(_tiny_clustered_matrix(), None)
+    assert cgm.width == 500
+    assert cgm.height == 500

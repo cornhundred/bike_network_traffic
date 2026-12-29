@@ -420,6 +420,14 @@ the sole state home:
   clustergram pane ~55%, `minmax` floors) instead of fixed 560+720px boxes;
   the map widget fills its pane via the `fill_parent` traitlet (JS sizes the
   deck canvas to the pane's client box; window-resize already re-renders).
+  The Clustergram is sized to fill its pane at export time
+  (`make_stacked_clustergram(..., width=670, height=790)` in
+  `export_month_parquet._write_demo_page` — mirroring celldega-app's
+  `render_clustergram` measurement: pane width − 116px control gutter,
+  height so the renderer's height+100 container fills the viewport; a
+  static export can't measure the pane at render time, so it targets a
+  1440×900 viewport and smaller windows scroll the pane). Without this the
+  Celldega 500×500 default canvas sat in the top-left of the pane.
 - **NBHD sliders**: the NBHD row's slider is titled "NBHD opacity"
   (celldega clerk naming) and a second **NBHD size** row picks the
   hierarchical-clustering resolution: `nbhd.compute_nbhd_resolutions` clusters
