@@ -2,7 +2,8 @@ name: export-infra-snapshot
 
 # Monthly bike-infrastructure forward-log: appends a fresh OSM snapshot per
 # city to data/<city>/infra/<YYYY-MM>.parquet (+ the index.json registry)
-# and commits it. The widget's topbar "Infra" month dropdown streams these
+# and uploads it to the Hugging Face dataset (state lives on HF only). The
+# widget streams these
 # snapshots as the gray track-bookend layer. Months only accumulate going
 # forward — Overpass cannot time-travel a region, so a true historical
 # backlog would need planet-with-history + osmium time-filter, or the city
@@ -75,23 +76,17 @@ jobs:
           echo "Running: export_bike_infra.py $ARGS"
           .venv/bin/python scripts/export_bike_infra.py $ARGS
 
-      - name: Guard git 100 MB per-file limit
+      - name: Upload infra snapshot to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          bad=$(find data -type f -size +95M)
-          if [ -n "$bad" ]; then
-            echo "::error::File(s) over 95 MB cannot be pushed to GitHub:"
-            echo "$bad"
-            exit 1
-          fi
-
-      - name: Commit + push
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/${{ matrix.city }}/infra/
-          if git diff --cached --quiet; then
-            echo "no infra changes for ${{ matrix.city }} — nothing to commit"
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::warning::HF_TOKEN secret not set — infra snapshot stays local-only"
             exit 0
           fi
-          git commit -m "auto-snapshot ${{ matrix.city }} bike infrastructure"
-          git push
+          curl -LsSf https://hf.co/cli/install.sh | bash
+          export PATH="$HOME/.local/bin:$PATH"
+          hf auth login --token "$HF_TOKEN"
+          # Infra snapshots are state: they live on HF only (gitignored here).
+          .venv/bin/python scripts/sync_data_repo.py \
+            --hf --cities "${{ matrix.city }}"

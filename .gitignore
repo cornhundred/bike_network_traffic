@@ -75,5 +75,21 @@ data/neighborhood_refs/
 # NYC-scale builds exceed the GitHub 100 MB per-file limit, so they stay out.
 /NYC_widget.html
 /Boston_widget.html
+/Chicago_widget.html
+/DC_widget.html
+
+# --- Legacy notebook exports + caches (generated, local only) ---
+# build_htmls.ipynb's full-analysis HTMLs embed trip-derived widget state;
+# the notebooks themselves are the logic. cache/ is the OSMnx Overpass cache.
+/BlueBikes.html
+/Boston.html
+/Chicago.html
+/CitiBike.html
+/DC.html
+/NYC.html
+/cache/
+# Stray curl cookie jars that used to land at the repo root.
+/200
+/4
 /DC_widget.html
 /Chicago_widget.html
