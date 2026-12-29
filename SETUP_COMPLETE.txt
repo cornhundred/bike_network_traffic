@@ -1,6 +1,8 @@
 ================================================================================
                     BIKE NETWORK TRAFFIC - SETUP COMPLETE
 ================================================================================
+STALE (pre-Dec 2026): a one-off setup log from initial bring-up. For current
+commands and the HF-only state layout, see AGENTS.md (the source of truth).
 
 YOUR REQUESTS:
 -------------

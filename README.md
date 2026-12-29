@@ -2,8 +2,9 @@
 
 Jupyter anywidget: a deck.gl bike-share flow map linked to Celldega
 clustergrams, with optional street-level route estimates (OSM bike network +
-Dijkstra over observed station-to-station flows) and a simulated-ride
-animation that follows those streets.
+Dijkstra over observed station-to-station flows). The published gallery
+streams precomputed parquet sidecars (routes, edges, hotspots) from a
+Hugging Face dataset instead of embedding megabytes of JSON in each page.
 
 - Live gallery: https://cornhundred.github.io/bike_network_traffic
 - Demo: https://github.com/user-attachments/assets/cd4c0c9f-b468-4686-a41f-8dbfce60139e
@@ -28,17 +29,24 @@ flow
 ```
 
 With `routes=rd` the map renders the estimated *bike traffic* along real
-streets: volume-scaled colored street polylines, intersection hotspots, and
-the animated ride dots ("artificial traffic") follow the computed street
-paths instead of straight lines. The **Routes** button toggles the overlays;
-the **Map** slider controls basemap visibility. Tabular summaries:
+streets: volume-scaled colored street polylines and intersection hotspots,
+plus click-driven origin→destination route highlights along the computed
+street paths instead of straight lines. The **Routes** button toggles the
+overlays; the **Map** slider controls basemap visibility. Tabular summaries:
 `rd.top_streets(20)` and `rd.top_intersections(20)`.
 
+**Where the data lives:** raw trip archives are fetched from the public S3
+buckets on demand (never stored here); processed sidecars, manifests, and
+registries live on Hugging Face
+([`cornhundred/bike_network_traffic_data`](https://huggingface.co/datasets/cornhundred/bike_network_traffic_data)),
+and this repo holds only the app code and the generated demo pages served by
+GitHub Pages. See [AGENTS.md](AGENTS.md) for the full state layout.
+
 By default `estimate_routes` routes *every* observed station-pair and the
-widget embeds all of them (with simplified polylines), so ride dots never
-draw a hop "as the crow flies" — even rebalance/teleport hops follow the
-network. This makes the generated widget HTML large (tens of MB per city);
-pass `volume_coverage=0.9` to `estimate_routes` or `max_routes=N` to
+widget embeds all of them (with simplified polylines), so route highlights
+never draw a hop "as the crow flies" — even rebalance/teleport hops follow
+the network. This makes the generated widget HTML large (tens of MB per
+city); pass `volume_coverage=0.9` to `estimate_routes` or `max_routes=N` to
 `RouteData.to_widget_payload()` if you need smaller pages (uncovered OD
 pairs then fall back to resampled hops, never straight lines).
 

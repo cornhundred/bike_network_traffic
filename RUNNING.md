@@ -1,5 +1,9 @@
 # Running the Bike Network Traffic Visualization
 
+> **Stale (pre-Dec 2026).** Superseded by [AGENTS.md](AGENTS.md) — the live
+> gallery streams parquet sidecars from the Hugging Face dataset, and the
+> ride-dot player described here was removed. Kept for local-dev history only.
+
 ## Quick Start
 
 The easiest way to run the visualization locally:

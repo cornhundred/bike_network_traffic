@@ -12,6 +12,30 @@ clustergrams, estimates street-level bike routes over the OSM bike network
 (OSMnx + Dijkstra over observed OD flows), and renders everything in an
 anywidget deck.gl map linked to the clustergram.
 
+## Where state lives (read this first)
+
+- **GitHub (`bike_network_traffic`, this repo) = app logic + deployment
+  output only.** Code, `js/`, tests, workflows, static shell pages
+  (`index.html`, `growth.html`, `engineering.html`, `quad_view.html`), and the
+  generated `data/<city>/<YYYY-MM>/demo_*.html` pages that GitHub Pages
+  serves. Demo pages are build output, not state: they stream their data
+  from HF at runtime.
+- **Hugging Face (`cornhundred/bike_network_traffic_data`) = all dataset
+  state.** Parquet sidecars, manifests, registries (`months.json`,
+  `years.json`, `rides.json`, `infra_coverage.json`), infra snapshots, and
+  neighborhood refs. Nothing state-like is tracked in git — `data/**/*.parquet`,
+  `data/**/manifest.json`, `data/**/index.json`, and the `data/*/*.json`
+  registries are all in `.gitignore`. The former GitHub
+  `bike_network_traffic_data` repo was retired after `scripts/check_hf_parity.py`
+  confirmed all 2,830 mirrored files on HF (deletion of the empty repo was
+  still pending GitHub API auth as of Dec 2026).
+- **Raw trip data lives nowhere in this repo** — it is downloaded from the
+  public S3 buckets into `~/.cache/bike_network_traffic/` on demand and is
+  disposable; the parquet sidecars on HF are the artifact.
+- Demo pages cannot live on HF: HF's resolve endpoint serves `.html` as
+  `text/plain` (verified Dec 2026), so pages must stay on GitHub Pages.
+  CI uploads to HF use `secrets.HF_TOKEN`; `DATA_REPO_TOKEN` is dead.
+
 ## Commands (always use the repo venv)
 
 ```bash
@@ -24,8 +48,9 @@ cd js && npm run build                       # rebuild JS bundle -> src/bike_net
 ```
 
 Pre-compute a month's routes + ride timeline as parquet sidecars for
-range-request streaming (GitHub Pages serves `Accept-Ranges: bytes` + CORS;
-verified), instead of embedding 60-350 MB JSON payloads in widget HTMLs:
+range-request streaming from the HF dataset resolve endpoint (CORS `*` +
+`Accept-Ranges: bytes`, verified), instead of embedding 60-350 MB JSON
+payloads in widget HTMLs:
 
 ```bash
 .venv/bin/python scripts/export_month_parquet.py boston 2026 3 --out data/boston/2026-03
@@ -34,10 +59,12 @@ verified), instead of embedding 60-350 MB JSON payloads in widget HTMLs:
 # --parquet-url <base> also writes demo_widget.html (map+clustergram) and,
 # with --map-only-page, demo_map_only.html (full-page map, no clustergram) —
 # the two view modes the index.html homepage switcher iframes per city.
-# Use `--parquet-url .` for the committed pages: the relative "./" resolves
-# next to the page itself, so it works on localhost AND GitHub Pages alike
-# (an absolute http://localhost:8765 URL would break the live gallery).
-# scripts/run_sidecar_exports.sh exports dc/chicago/nyc 2026-03 in one chain.
+# Committed Pages stream the dataset from HF: --data-base
+# https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main
+# (build_backlog.py defaults to this). `--parquet-url .` is only for local
+# dev against a localhost server — an absolute localhost URL would break the
+# live gallery. scripts/run_sidecar_exports.sh exports dc/chicago/nyc 2026-03
+# in one chain.
 .venv/bin/python -m http.server 8000   # then open /scripts/stream_routes_example.html
 ```
 
@@ -68,7 +95,9 @@ Bike-infrastructure snapshot registry (the gray track-bookend layer):
 # the forward-log. A true historical *backlog* needs history-aware OSM data
 # (planet-with-history + osmium time-filter) or city open-data bike-lane GIS
 # with construction dates; Overpass cannot time-travel.
-# 2026-12 snapshots: boston 8.6k / nyc 11.6k / chicago 9.3k / dc 7.8k ways.
+# 2026-12 snapshots: boston 11.5k / nyc 12.8k / chicago 9.3k / dc 7.8k ways.
+# Snapshots are state: the monthly workflow uploads them to HF (sync_data_repo
+# --hf), never commits them — data/<city>/infra/ is gitignored.
 
 # "Gaps in the bike-lane network" candidates (the widget's bright-orange
 # GAPS layer — orange is the complement of the bike-lane green): high-traffic
@@ -140,6 +169,8 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 # missing). Stage app-repo data/ (parquet sidecars, manifests, registries,
 # infra, neighborhood refs — NOT the HTML pages) and upload:
 .venv/bin/python scripts/sync_data_repo.py --hf [--cities boston dc]
+# Verify a local checkout against HF (0 missing = safe to retire it):
+.venv/bin/python scripts/check_hf_parity.py
 # GitHub Actions upload with secrets.HF_TOKEN (installs hf, hf auth login).
 # Trip-mile shares on bike infra / protected lanes per month:
 .venv/bin/python scripts/export_infra_coverage.py nyc 2013 6
@@ -149,7 +180,9 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 ```
 
 The `export-parquet` GitHub Actions workflow does the same on a manual
-dispatch and commits the result under `data/<city>/<YYYY-MM>/`.
+dispatch: uploads the sidecars to HF (`sync_data_repo.py --hf`, needs
+`secrets.HF_TOKEN`) and commits only the demo pages under
+`data/<city>/<YYYY-MM>/`.
 
 Backfill several months at once with `scripts/build_backlog.py`, which loops
 `export_month_parquet.py` and skips months whose sidecars already exist
@@ -164,9 +197,10 @@ Backfill several months at once with `scripts/build_backlog.py`, which loops
 
 The `export-parquet-new-months` GitHub Actions workflow runs weekly (and on
 manual dispatch): per city it runs `build_backlog.py --missing-only` to detect
-newly-published months, exports them, and commits — the "process new data as it
-arrives" automation. Dispatch it with `last: 1` to build only the newest missing
-month (fast); the weekly cron builds everything missing.
+newly-published months, exports them, uploads the sidecars to HF, and commits
+only the demo pages — the "process new data as it arrives" automation.
+Dispatch it with `last: 1` to build only the newest missing month (fast);
+the weekly cron builds everything missing.
 
 Rebuild the static gallery pages (executes `build_widget_htmls.ipynb`, which
 runs one embedded notebook per city and exports via nbconvert; ~4 min total
@@ -275,6 +309,15 @@ scripts/
   export_missing_candidates.py  month sidecar routes.parquet + infra snapshot
                              -> candidates.parquet + manifest patch (orange
                              GAPS layer); rerun when either input changes
+  export_infra_coverage.py     month sidecar + infra snapshot -> trip-mile
+                             shares on any infra / protected lanes
+                             (infra_coverage.json + per-city registry)
+  backlog_to_hf.sh            oldest-first full-backlog runner: month sidecars
+                             + GAPS + infra coverage -> HF, year aggregates,
+                             demo pages committed to the app repo only
+  check_hf_parity.py          verify every file in a data-repo checkout exists
+                             on HF (throttled HEADs with 429 backoff) — the
+                             gate for retiring the GitHub data repo
   build_backlog.py           loop export_month_parquet over N/all/missing months
                              (--pages-relative writes committed-pages demo pages;
                              --clean-raw deletes each month's raw trip cache
@@ -288,12 +331,14 @@ scripts/
                 range requests with hyparquet (serve repo, open the page)
 tests/          pytest, synthetic data only — tests must never hit the network
 .github/workflows/export-parquet.yml  manual-dispatch build of a month's
-                sidecars, committed under data/<city>/<YYYY-MM>/
+                sidecars -> HF upload + demo pages committed under
+                data/<city>/<YYYY-MM>/
 .github/workflows/export-parquet-new-months.yml  weekly + dispatch: export
                 newly-published months per city (build_backlog --missing-only)
+                -> HF upload + demo pages committed
 .github/workflows/export-infra-snapshot.yml  monthly + dispatch: append a
-                bike-infrastructure OSM snapshot per city (forward-log for the
-                widget's Infra month dropdown)
+                bike-infrastructure OSM snapshot per city and upload it to HF
+                (forward-log; snapshots are never committed)
 build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (gallery pages)
 build_htmls.ipynb          regenerates the older full-analysis pages (*.html) — stale, pre-routes
 index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
@@ -352,8 +397,9 @@ strokes are thicker (1.6–4.8px, max 5).
 While a `parquet_url` sidecar streams, a spinner overlay ("Loading network
 data…") covers the map until the first routes land (or an error fires) —
 NYC-scale months otherwise sit on a grey canvas for seconds. The homepage
-(`index.html`) has a Month dropdown fed by `data/<city>/months.json`
-(`scripts/write_month_registry.py`).
+(`index.html`) has a Month dropdown fed by `months.json`/`rides.json` fetched
+from the HF dataset first, falling back to the local `data/<city>/` tree
+(`scripts/write_month_registry.py`, `scripts/write_rides_registry.py`).
 The old UMAP embedding + `spatial_mix` geographic↔embedding morph was
 removed entirely (scanpy computation, slider, traitlet, JS morph code); the
 map is geographic-only and the morph slider's control column now carries the
@@ -367,8 +413,8 @@ removed — the dots obscured the street overlays when zoomed out. `show_rides`
 backwards compatibility; `rides_payload` (from `rides=True`) still ships for
 offline analysis but is ignored by the front-end.
 
-Dec 2026 (2) — split view, multi-resolution neighborhoods, year data, data
-repo:
+Dec 2026 (2) — split view, multi-resolution neighborhoods, year data, HF as
+the sole state home:
 - **Split view**: the linked demo pages are full-viewport CSS grids
   (`.split-view`, celldega-app `.linked-panels` pattern — map pane ~45%,
   clustergram pane ~55%, `minmax` floors) instead of fixed 560+720px boxes;
@@ -389,11 +435,9 @@ repo:
   the `nbhd_resolutions` traitlet; the slider defaults to the resolution
   closest to the primary clustering. `make_flow_widget` computes it by
   default (pass `nbhd_resolutions=[]` for the legacy single layer).
-  **Real-ride dots follow the active resolution**: each dot is colored by its
-  origin station's cluster at the current NBHD-size cut (same palette as the
-  polygons; gray = the station is in no polygon cluster at that resolution),
-  and the in-flight pool recolors when the slider moves (dots carry their
-  origin name). Pages without a ladder fall back to the primary clustering.
+  Pages without a ladder fall back to the primary clustering. (The animated
+  ride-dot player that once colored dots by resolution was removed — see
+  above; the ladder now only drives the polygons.)
 - **Month dropdown removed** from the widget topbar (it sat under the Routes
   row): the widget always draws the registry's latest infra snapshot
   (`infra_month` falls back to the newest registry entry); month selection
@@ -408,29 +452,33 @@ repo:
   to 2011) use `--from-trips`. Month sidecars now also carry a tiny
   `stations.parquet` so year builds need no trip-data re-download for
   station coordinates.
-- **Processed dataset moved to the companion repo**
-  `github.com/cornhundred/bike_network_traffic_data` (~2.4 GB: month/year
-  sidecars, manifests, registries, infra snapshots, neighborhood refs — NOT
-  the HTML pages, which stay here). `scripts/sync_data_repo.py` copies +
-  commits (+ `--push`). Committed pages stream it through GitHub's raw
-  endpoint (`--data-base https://raw.githubusercontent.com/cornhundred/bike_network_traffic_data/main`):
-  raw serves `Access-Control-Allow-Origin: *` + `Accept-Ranges: bytes`
-  (verified) so cross-origin parquet range streaming works with no backend;
-  it serves HTML as `text/plain` with `X-Frame-Options: deny`, so the PAGES
-  must not be served from raw — only the dataset files.
-- **Hugging Face dataset mirror (backlog storage)**:
-  `huggingface.co/datasets/cornhundred/bike_network_traffic_data` mirrors the
-  same tree; pages can stream it through
-  `--data-base https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main`
-  (302 -> signed CDN URL valid ~1 h, `Access-Control-Allow-Origin: *`, range
-  reads verified 2026-12). Prefer it over growing the data repo for the full
-  backlog + new bike shares: no 2 GiB-per-push limit, no 100 MB per-file
-  limit. Upload: `cd <data-repo-checkout> && hf upload
-  cornhundred/bike_network_traffic_data . --type dataset` (one `--include`
-  pattern per call). The JS loader is HF-ready: ranged reads go out with
+- **HF is the sole state home (Dec 2026)**: the processed dataset
+  (`huggingface.co/datasets/cornhundred/bike_network_traffic_data`) holds
+  month/year sidecars, manifests, registries, infra snapshots, and
+  neighborhood refs — everything except the demo pages. The GitHub
+  `bike_network_traffic_data` repo was retired after `scripts/check_hf_parity.py`
+  confirmed all 2,830 mirrored files on HF (0 missing); its deletion was
+  still pending GitHub API auth. Committed pages stream the dataset through
+  the HF resolve endpoint
+  (`--data-base https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main`,
+  302 -> signed CDN URL, `Access-Control-Allow-Origin: *`, range reads
+  verified). Uploads go through `scripts/sync_data_repo.py --hf` (stages
+  `data/` in HF layout into a temp tree, then `hf upload` — diff-based, so
+  monthly syncs transfer only new/changed files; no 2 GiB push or 100 MB
+  per-file limits, so NYC year `routes.parquet` at 104–112 MB upload
+  directly). The JS loader is HF-ready: ranged reads go out with
   `cache: 'no-store'` (Chrome otherwise serializes concurrent ranges of one
   file) and each file's redirect is resolved once to its CDN URL and reused
   (avoids the 3,000-redirects/5-min rate limit) — celldega feedback §6.
+  HF serves `.html` as `text/plain`, so demo pages stay on GitHub Pages.
+- **NYC backlog to 2013**: pre-2024 Citi Bike published one annual zip per
+  year (`2013-citibike-tripdata.zip` … `2023-citibike-tripdata.zip`), not
+  monthly zips. `data.py` handles this via `annual_patterns` (monthly first,
+  then the cached annual zip, extracting only the requested month's CSV) and
+  `list_available_months` probes annual zip central directories over HTTP
+  Range requests — 162 NYC months, 2013-06..2026-11. `scripts/backlog_to_hf.sh
+  nyc` was processing it oldest-first as of Dec 29, 2026 (2013–2015 published;
+  resumable — re-running skips months already on HF).
 - **Linear Park fix**: `osmium tags-filter` has NO regex support — the old
   `w/bicycle~^(...)$` selector was a literal key match that silently dropped
   every bike-designated way from local-extract infra snapshots, and
@@ -477,14 +525,18 @@ repo:
 
 ## Gotchas
 
-- **GitHub rejects any single push whose pack exceeds 2 GiB** (separate from
-  the ~5 GB repo-size guidance). The bike_network_traffic_data dataset is
-  ~2.5 GiB, so it went up as per-city commits pushed incrementally
-  (scaffold -> boston -> dc -> chicago -> nyc); keep future data-repo pushes
-  chunked the same way (`sync_data_repo.py --cities <one city>` per push, or
-  split a big month set). The app repo itself stays small (code + pages).
-  For backlog growth prefer the Hugging Face dataset mirror (see above) —
-  GitHub's push/file limits make it a poor fit for multi-GB archives.
+- **HF rate-limits resolve bursts.** A plain `HEAD` storm against the
+  resolve endpoint hit 429s on ~185/2,830 files in the first parity run;
+  `check_hf_parity.py` now uses 2 workers + exponential backoff on 429. If
+  HF uploads fail in CI, check `secrets.HF_TOKEN` first — `DATA_REPO_TOKEN`
+  is dead and nothing uses it anymore.
+- **The app repo's `.git` is ~9.7 GB** of demo-page history (794 tracked
+  `data/` pages). Pushing pages is fine (each pack is small), but a fresh
+  clone is heavy. A history rewrite (`git filter-repo --path data --invert-
+  paths`) would shrink it drastically at the cost of rewriting every commit
+  hash and force-pushing — deliberately not done; say so explicitly if you
+  want it. Do not hand-delete `data/` pages locally to "save disk": Pages
+  serves whatever is committed.
 
 - `estimate_routes(city=...)` downloads from the public Overpass API, which
   is frequently overloaded ("all query workers are busy"). Fallback: pass
@@ -536,4 +588,9 @@ repo:
 
 Pushing to `main` publishes the gallery: GitHub Pages serves the repo root at
 https://cornhundred.github.io/bike_network_traffic. Commit messages are short
-lowercase summaries. There is no CI; verify with pytest + ruff before pushing.
+lowercase summaries. CI exists (`.github/workflows/`: weekly new-month
+exports, monthly infra snapshots, manual month export — all upload state to
+HF and commit only demo pages). Verify with pytest + ruff before pushing
+manually; the workflows do not run tests. The GitHub `bike_network_traffic_data`
+repo is retired (see "Where state lives") — its deletion was still pending
+GitHub API auth as of Dec 2026; do not recreate it or point workflows at it.

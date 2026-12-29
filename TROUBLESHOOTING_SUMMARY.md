@@ -1,5 +1,9 @@
 # Bike Network Traffic - Troubleshooting & Setup Summary
 
+> **Stale (pre-Dec 2026).** Documents the removed ride-animation player and
+> the pre-HF setup. Current commands, invariants, and gotchas live in
+> [AGENTS.md](AGENTS.md).
+
 ## Problem Statement
 
 User reported:

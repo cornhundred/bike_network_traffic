@@ -1,5 +1,11 @@
 # Quick Start Guide
 
+> **Stale (pre-Dec 2026).** This guide predates the removal of the ride-dot
+> player and the move of all dataset state to Hugging Face. For current
+> commands, use [AGENTS.md](AGENTS.md) — it is the source of truth. The
+> `npm start` / `data/boston/2026-03/` examples below still work for a local
+> demo, but the "ride animations" and "Show rides" controls no longer exist.
+
 ## TL;DR - Start the visualization
 
 ```bash
