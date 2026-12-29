@@ -75,6 +75,21 @@ jobs:
       - name: Refresh month registry (homepage dropdown)
         run: .venv/bin/python scripts/write_month_registry.py ${{ matrix.city }}
 
+      - name: Refresh rides registry (homepage timeline)
+        continue-on-error: true
+        env:
+          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+        run: |
+          if [ -z "$DATA_REPO_TOKEN" ]; then
+            echo "::warning::DATA_REPO_TOKEN not set — skipping rides registry refresh"
+            exit 0
+          fi
+          if [ ! -d /tmp/data-repo/.git ]; then
+            rm -rf /tmp/data-repo
+            git clone --depth 1 "https://x-access-token:${DATA_REPO_TOKEN}@github.com/cornhundred/bike_network_traffic_data.git" /tmp/data-repo || { echo "::warning::data repo clone failed — skipping rides refresh"; exit 0; }
+          fi
+          .venv/bin/python scripts/write_rides_registry.py --data-repo /tmp/data-repo ${{ matrix.city }}
+
       - name: Sync sidecars to bike_network_traffic_data
         env:
           DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
@@ -83,7 +98,9 @@ jobs:
             echo "::warning::DATA_REPO_TOKEN secret not set — sidecars stay local-only; run scripts/sync_data_repo.py --push to publish them"
             exit 0
           fi
-          git clone --depth 1 "https://x-access-token:${DATA_REPO_TOKEN}@github.com/cornhundred/bike_network_traffic_data.git" /tmp/data-repo
+          if [ ! -d /tmp/data-repo/.git ]; then
+            git clone --depth 1 "https://x-access-token:${DATA_REPO_TOKEN}@github.com/cornhundred/bike_network_traffic_data.git" /tmp/data-repo
+          fi
           .venv/bin/python scripts/sync_data_repo.py \
             --repo /tmp/data-repo --cities "${{ matrix.city }}" --push \
             --message "data: auto-sync ${{ matrix.city }} (run ${{ github.run_id }})"

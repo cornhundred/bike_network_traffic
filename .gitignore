@@ -64,6 +64,7 @@ data/**/manifest.json
 data/**/index.json
 data/*/months.json
 data/*/years.json
+data/*/rides.json
 data/neighborhood_refs/
 
 # --- Giant generated widget HTMLs (local only) ---

@@ -38,7 +38,7 @@ from pathlib import Path
 # pages stay in the app repo (generated app artifacts; raw GitHub serves
 # them as text/plain — only the dataset needs to live here).
 _DATASET_GLOBS = ("*.parquet", "*.json", "manifest.json", "index.json")
-_REGISTRY_FILES = ("months.json", "years.json")
+_REGISTRY_FILES = ("months.json", "years.json", "rides.json")
 
 
 def _sync_dir(src: Path, dest: Path) -> None:

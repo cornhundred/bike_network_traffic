@@ -130,6 +130,104 @@
     min-height: 620px;
   }
 
+  /* Timeline bar chart — replaces the year/month dropdowns. One thin bar per
+     published month, bottom-aligned; bar height = ride count (scaled to the
+     city max), bar color = season (Okabe-Ito). Year groups are separated by a
+     rule; the year label below each group loads the whole-year aggregate. */
+  .timeline {
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
+    padding: 16px 14px 4px;
+  }
+  .tl-scroll {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: thin;
+    padding-bottom: 2px;
+  }
+  .tl-scroll::-webkit-scrollbar { height: 8px; }
+  .tl-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .tl-track {
+    display: flex;
+    align-items: flex-end;
+    width: max-content;
+    min-width: 100%;
+  }
+  .tl-year {
+    display: flex;
+    flex-direction: column;
+    padding: 0 12px;
+    border-left: 1px solid var(--border);
+  }
+  .tl-year:first-child { border-left: 0; padding-left: 2px; }
+  .tl-bars {
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    height: 64px;
+    border-bottom: 1px solid var(--border);
+  }
+  .tl-bar {
+    width: 10px;
+    min-width: 10px;
+    border: 0;
+    padding: 0;
+    border-radius: 2px 2px 0 0;
+    cursor: pointer;
+    opacity: 0.92;
+    transition: opacity 0.1s ease, filter 0.1s ease;
+  }
+  .tl-bar:hover { opacity: 1; filter: brightness(1.12); }
+  .tl-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .tl-bar.sel { outline: 2px solid var(--fg); outline-offset: 1px; opacity: 1; }
+  .tl-winter { background: #56b4e9; }
+  .tl-spring { background: #009e73; }
+  .tl-summer { background: #e69f00; }
+  .tl-fall { background: #d55e00; }
+  .tl-stub { background: #c8ccd2; }
+  .tl-yearlabel {
+    align-self: center;
+    margin-top: 7px;
+    border: 0;
+    background: none;
+    padding: 2px 7px;
+    font: inherit;
+    font-size: 0.78rem;
+    color: var(--fg-muted);
+    cursor: pointer;
+    border-radius: 4px;
+  }
+  .tl-yearlabel:hover { color: var(--fg); background: rgba(0,0,0,0.05); }
+  .tl-yearlabel.sel { color: var(--fg); font-weight: 600; text-decoration: underline; }
+  .tl-yearlabel.tl-noyear { cursor: default; opacity: 0.5; }
+  .tl-yearlabel.tl-noyear:hover { color: var(--fg-muted); background: none; }
+  .tl-legend {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 9px 14px 11px;
+    font-size: 0.75rem;
+    color: var(--fg-muted);
+    border-bottom: 1px solid var(--border);
+  }
+  .tl-key { display: inline-flex; align-items: center; gap: 5px; }
+  .tl-key i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+  .tl-hint { margin-left: auto; }
+  .tl-tip {
+    position: fixed;
+    display: none;
+    z-index: 60;
+    pointer-events: none;
+    background: var(--fg);
+    color: #fff;
+    padding: 4px 9px;
+    border-radius: 5px;
+    font-size: 0.75rem;
+    white-space: nowrap;
+    box-shadow: var(--shadow);
+  }
+
   .city-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -257,23 +355,35 @@
           <option value="map" selected>Map only</option>
           <option value="linked">Map + Clustergram</option>
         </select>
-        <label for="year-select" style="margin-left:14px">Year:</label>
-        <select id="year-select" aria-label="Choose a year, then fine-tune with the month dropdown"></select>
-        <label for="month-select" style="margin-left:14px">Month:</label>
-        <select id="month-select" aria-label="Choose a month within the selected year, or the whole-year aggregate"></select>
       </span>
       <span class="openlink">
         <a id="open-widget" href="data/boston/2026-03/demo_map_only.html" target="_blank" rel="noopener">open standalone ↗</a>
       </span>
+    </div>
+    <div class="timeline">
+      <div class="tl-scroll" id="tl-scroll">
+        <div class="tl-track" id="tl-track" role="group"
+             aria-label="Rides per month — bar height shows ride count, color shows season"></div>
+      </div>
+    </div>
+    <div class="tl-legend">
+      <span class="tl-key"><i style="background:#56B4E9"></i>Winter</span>
+      <span class="tl-key"><i style="background:#009E73"></i>Spring</span>
+      <span class="tl-key"><i style="background:#E69F00"></i>Summer</span>
+      <span class="tl-key"><i style="background:#D55E00"></i>Fall</span>
+      <span class="tl-key"><i style="background:#c8ccd2"></i>no count</span>
+      <span class="tl-hint">Bar height = rides that month &middot; click a month, or a year label for the whole-year view</span>
     </div>
     <iframe id="city-frame" class="map-full" src="data/boston/2026-03/demo_map_only.html"
             title="Bike network traffic visualization"
             loading="lazy" allow="fullscreen"></iframe>
   </div>
   <p style="font-size: 0.88rem; color: var(--fg-muted); margin-top: 10px;">
-    Pick a <strong>city</strong>, jump to a <strong>year</strong>, then fine-tune
-    the <strong>month</strong> &mdash; or choose <em>Whole year</em> for the
-    year-aggregated view. Each option loads a small page whose
+    Pick a <strong>city</strong>, then scroll the timeline above: each bar is a
+    month, its <strong>height is the ride count</strong> and its <strong>color
+    the season</strong> &mdash; so growth and seasonality read at a glance.
+    Click a bar to load that month, or a <strong>year label</strong> for the
+    whole-year aggregate. Each option loads a small page whose
     <code>parquet_url</code> traitlet streams <code>data/&lt;city&gt;/2026-03/</code> over HTTP
     range requests. Use the <strong>Routes</strong> toggle to switch the
     street-level traffic overlays on and off; the gray underlay frames them with
@@ -285,28 +395,47 @@
   (function () {
     var sel = document.getElementById('city-select');
     var mode = document.getElementById('mode-select');
-    var month = document.getElementById('month-select');
-    var year = document.getElementById('year-select');
     var frame = document.getElementById('city-frame');
     var openWidget = document.getElementById('open-widget');
-    // The processed dataset lives in the HF dataset mirror (the backlog
-    // home; github.com/cornhundred/bike_network_traffic_data remains a
-    // mirror); registries are fetched from there first, falling back to the
-    // local data/ tree for dev checkouts.
+    var track = document.getElementById('tl-track');
+    var scrollEl = document.getElementById('tl-scroll');
+    // Tooltip lives on <body> so no ancestor overflow can clip it.
+    var tip = document.createElement('div');
+    tip.className = 'tl-tip';
+    document.body.appendChild(tip);
+
+    // The processed dataset lives in the HF dataset mirror (the backlog home;
+    // github.com/cornhundred/bike_network_traffic_data remains a mirror);
+    // registries are fetched from there first, falling back to the local
+    // data/ tree for dev checkouts.
     var DATA_BASE =
       'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
-    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    // Registries for the selected city. monthSet maps a published YYYY-MM to
-    // true; yearSet holds the years that also have a whole-year aggregate
-    // (years.json); yearList is the distinct years across both, newest first.
+    var MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December'];
+    var BAR_MAX_PX = 64; // must match the .tl-bars height in CSS
+    var BAR_MIN_PX = 2;
+
+    // Registries for the selected city. monthSet: published YYYY-MM -> true.
+    // yearSet: years that also have a whole-year aggregate (years.json).
+    // ridesMap: YYYY-MM -> ride count (rides.json — drives each bar's length).
+    // monthsAsc: published months, oldest first. yearListAsc: years, oldest first.
     var monthSet = {};
     var yearSet = {};
-    var yearList = [];
+    var ridesMap = {};
+    var monthsAsc = [];
+    var yearListAsc = [];
+
+    // Current selection: {type:'month', ym:'YYYY-MM'} or {type:'year', year:'YYYY'}
+    // (the whole-year aggregate), or null before the first registry load.
+    var selection = null;
+
     function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
     function fetchJson(urls) {
-      // Try each URL in order; resolve with the first OK response, null if
-      // all fail (catch -> next keeps the chain going on 404/network errors).
+      // Try each URL in order; resolve with the first OK response, null if all
+      // fail (catch -> next keeps the chain going on 404/network errors).
+      // cache:'no-store' so concurrent reads of one file don't serialize on
+      // Chrome's default cache mode (see the celldega range-request notes).
       var i = 0;
       function next() {
         if (i >= urls.length) return Promise.resolve(null);
@@ -319,113 +448,205 @@
       }
       return next();
     }
-    // Fetch both registries for a city (months.json drives the year list and
-    // which months exist; years.json gates the Whole-year option). Falls back
-    // to a single 2026-03 month when the registry is missing (local dev before
-    // the first export).
+
+    // Fetch the three registries for a city. months.json drives which months
+    // exist; years.json gates the whole-year view; rides.json gives each bar's
+    // length. Falls back to a single 2026-03 month when the registry is
+    // missing (local dev before the first export).
     function loadRegistries(city) {
       return Promise.all([
         fetchJson([DATA_BASE + '/' + city + '/months.json', 'data/' + city + '/months.json']),
         fetchJson([DATA_BASE + '/' + city + '/years.json', 'data/' + city + '/years.json']),
+        fetchJson([DATA_BASE + '/' + city + '/rides.json', 'data/' + city + '/rides.json']),
       ]).then(function (res) {
         monthSet = {};
+        ridesMap = {};
+        yearSet = {};
         var months = (res[0] && res[0].months) || [];
         if (!months.length) months = ['2026-03'];
         months.forEach(function (ym) { monthSet[ym] = true; });
-        yearSet = {};
         ((res[1] && res[1].years) || []).forEach(function (y) { yearSet[String(y)] = true; });
+        ridesMap = (res[2] && res[2].rides) || {};
+        monthsAsc = Object.keys(monthSet).sort();
         var seen = {};
-        months.forEach(function (ym) { seen[String(ym).slice(0, 4)] = true; });
+        monthsAsc.forEach(function (ym) { seen[ym.slice(0, 4)] = true; });
         Object.keys(yearSet).forEach(function (y) { seen[y] = true; });
-        yearList = Object.keys(seen).sort(function (a, b) { return Number(b) - Number(a); });
+        yearListAsc = Object.keys(seen).sort();
       }).catch(function () { /* keep the previous registries */ });
+    }    // Meteorological season for a YYYY-MM (northern hemisphere): Dec-Feb
+    // winter, Mar-May spring, Jun-Aug summer, Sep-Nov fall.
+    function seasonOf(ym) {
+      var m = Number(ym.slice(5, 7));
+      if (m === 12 || m <= 2) return 'winter';
+      if (m <= 5) return 'spring';
+      if (m <= 8) return 'summer';
+      return 'fall';
     }
 
-    // Year dropdown: the coarse jump control, newest first. Keeps the user's
-    // year across a city switch when the new city has it, else defaults to 2026.
-    function populateYears() {
-      var prev = year.value;
-      year.textContent = '';
-      yearList.forEach(function (y) {
-        var opt = document.createElement('option');
-        opt.value = y;
-        opt.textContent = y;
-        year.appendChild(opt);
+    function fmtRides(n) {
+      return typeof n === 'number' ? n.toLocaleString('en-US') : null;
+    }
+
+    function monthLabel(ym) {
+      return MONTH_FULL[Number(ym.slice(5, 7)) - 1] + ' ' + ym.slice(0, 4);
+    }
+
+    // Build the timeline: one bottom-aligned bar per published month, grouped
+    // by year with a clickable year label under each group. Bar height is the
+    // month's ride count scaled to the city max; color is the season.
+    function renderChart() {
+      track.textContent = '';
+      if (!monthsAsc.length) return;
+      var maxRides = 0;
+      monthsAsc.forEach(function (ym) {
+        var n = ridesMap[ym];
+        if (typeof n === 'number' && n > maxRides) maxRides = n;
       });
-      year.value = yearList.indexOf(prev) !== -1 ? prev
-        : yearList.indexOf('2026') !== -1 ? '2026'
-          : (yearList[0] || '');
+      yearListAsc.forEach(function (year) {
+        var group = document.createElement('div');
+        group.className = 'tl-year';
+        var bars = document.createElement('div');
+        bars.className = 'tl-bars';
+        for (var m = 1; m <= 12; m += 1) {
+          var ym = year + '-' + pad2(m);
+          if (!monthSet[ym]) continue; // only published months get a bar
+          var n = ridesMap[ym];
+          var rides = fmtRides(n);
+          var bar = document.createElement('button');
+          bar.type = 'button';
+          bar.className = 'tl-bar tl-' + seasonOf(ym);
+          bar.setAttribute('data-ym', ym);
+          if (typeof n === 'number' && maxRides > 0) {
+            bar.style.height = Math.max(BAR_MIN_PX, Math.round((n / maxRides) * BAR_MAX_PX)) + 'px';
+          } else {
+            bar.classList.add('tl-stub'); // published but no count yet
+            bar.style.height = '6px';
+          }
+          var tipText = monthLabel(ym) + (rides ? ', ' + rides + ' rides' : ', no ride count yet');
+          bar.setAttribute('aria-label', tipText);
+          bindBar(bar, ym, tipText);
+          bars.appendChild(bar);
+        }
+        var label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'tl-yearlabel';
+        if (!yearSet[year]) label.classList.add('tl-noyear'); // no aggregate yet
+        label.setAttribute('data-year', year);
+        label.textContent = year;
+        label.title = yearSet[year]
+          ? 'View all of ' + year
+          : 'No whole-year aggregate for ' + year + ' yet';
+        if (yearSet[year]) bindYear(label, year);
+        group.appendChild(bars);
+        group.appendChild(label);
+        track.appendChild(group);
+      });
+      updateSelectionUI();
+      scrollToSelection();
+    }    function bindBar(bar, ym, tipText) {
+      bar.addEventListener('click', function () {
+        selection = { type: 'month', ym: ym };
+        updateSelectionUI();
+        refresh();
+      });
+      bar.addEventListener('mouseenter', function () {
+        tip.textContent = tipText;
+        tip.style.display = 'block';
+      });
+      bar.addEventListener('mousemove', function (e) {
+        if (tip.style.display !== 'block') return;
+        tip.style.left = (e.clientX + 14) + 'px';
+        tip.style.top = (e.clientY + 16) + 'px';
+      });
+      bar.addEventListener('mouseleave', function () { tip.style.display = 'none'; });
     }
 
-    // Month dropdown: a FIXED Jan..Dec list for the selected year, plus a
-    // Whole-year entry (empty value) that loads the year-aggregated view.
-    // Months the registry has not published for this year are disabled
-    // (greyed), and Whole-year is disabled while that year has no aggregate
-    // yet. keep is the month value to preserve across a repopulate when it is
-    // still enabled.
-    function populateMonths(keep) {
-      var y = year.value;
-      month.textContent = '';
-      var ok = {};
-      var all = document.createElement('option');
-      all.value = '';
-      all.textContent = 'Whole year';
-      all.disabled = !yearSet[y];
-      ok[''] = Boolean(yearSet[y]);
-      month.appendChild(all);
-      for (var m = 1; m <= 12; m += 1) {
-        var mm = pad2(m);
-        var on = Boolean(monthSet[y + '-' + mm]);
-        var opt = document.createElement('option');
-        opt.value = mm;
-        opt.textContent = MONTHS[m - 1];
-        opt.disabled = !on;
-        ok[mm] = on;
-        month.appendChild(opt);
+    function bindYear(label, year) {
+      label.addEventListener('click', function () {
+        selection = { type: 'year', year: year };
+        updateSelectionUI();
+        refresh();
+      });
+    }
+
+    function selectedEl() {
+      if (!selection) return null;
+      if (selection.type === 'month') {
+        return track.querySelector('.tl-bar[data-ym="' + selection.ym + '"]');
       }
-      var want = keep !== undefined ? keep : month.value;
-      if (ok[want]) {
-        month.value = want;
-      } else if (ok['']) {
-        month.value = '';
-      } else {
-        for (var m2 = 12; m2 >= 1; m2 -= 1) {
-          if (ok[pad2(m2)]) { month.value = pad2(m2); break; }
-        }
+      return track.querySelector('.tl-yearlabel[data-year="' + selection.year + '"]');
+    }
+
+    function updateSelectionUI() {
+      var prev = track.querySelectorAll('.sel');
+      for (var i = 0; i < prev.length; i += 1) prev[i].classList.remove('sel');
+      var el = selectedEl();
+      if (el) el.classList.add('sel');
+    }
+
+    // Bring the selection into the horizontal center of the scroller (else the
+    // latest month), so a first load or city switch lands somewhere sensible.
+    function scrollToSelection() {
+      var el = selectedEl();
+      if (!el && monthsAsc.length) {
+        el = track.querySelector('.tl-bar[data-ym="' + monthsAsc[monthsAsc.length - 1] + '"]');
       }
+      if (!el || !el.getBoundingClientRect) return;
+      var sr = scrollEl.getBoundingClientRect();
+      var er = el.getBoundingClientRect();
+      var target = scrollEl.scrollLeft + (er.left + er.width / 2) - (sr.left + sr.width / 2);
+      if (scrollEl.scrollTo) scrollEl.scrollTo({ left: target, behavior: 'smooth' });
+      else scrollEl.scrollLeft = target;
     }
 
     function refresh() {
       var city = sel.value;
       var page = mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html';
       var url;
-      if (!year.value) {
-        url = 'data/' + city + '/2026-03/' + page;
-      } else if (month.value === '') {
-        url = 'data/' + city + '/years/' + year.value + '/' + page;
+      if (!selection) {
+        url = 'data/' + city + '/2026-03/' + page; // pre-registry fallback
+      } else if (selection.type === 'year') {
+        url = 'data/' + city + '/years/' + selection.year + '/' + page;
       } else {
-        url = 'data/' + city + '/' + year.value + '-' + month.value + '/' + page;
+        url = 'data/' + city + '/' + selection.ym + '/' + page;
       }
       frame.classList.add('map-full');
       frame.src = url;
       openWidget.href = url;
     }
 
-    function reloadCity(firstLoad) {
+    // Keep the selection across a city switch when the new city has that
+    // month/year; otherwise fall back to the latest published month.
+    function pickDefault() {
+      if (selection) {
+        if (selection.type === 'month' && monthSet[selection.ym]) return;
+        if (selection.type === 'year') {
+          var y = selection.year;
+          var has = Boolean(yearSet[y]);
+          if (!has) {
+            for (var i = 0; i < monthsAsc.length; i += 1) {
+              if (monthsAsc[i].slice(0, 4) === y) { has = true; break; }
+            }
+          }
+          if (has) return;
+        }
+      }
+      selection = monthsAsc.length
+        ? { type: 'month', ym: monthsAsc[monthsAsc.length - 1] }
+        : null;
+    }
+
+    function reloadCity() {
       loadRegistries(sel.value).then(function () {
-        populateYears();
-        populateMonths(firstLoad ? '03' : month.value);
+        pickDefault();
+        renderChart();
         refresh();
       });
     }
-    sel.addEventListener('change', function () { reloadCity(false); });
+
+    sel.addEventListener('change', reloadCity);
     mode.addEventListener('change', refresh);
-    year.addEventListener('change', function () {
-      populateMonths(month.value);
-      refresh();
-    });
-    month.addEventListener('change', refresh);
-    reloadCity(true);
+    reloadCity();
   })();
 </script>
 
