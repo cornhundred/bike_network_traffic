@@ -3,15 +3,13 @@
 # first, with HF as the storage home and a flat local disk footprint:
 #
 #   per month:  export sidecars + demo pages (streaming from HF) ->
-#               GAPS candidates -> mirror the sidecars into the data-repo
-#               checkout (commit + push the GitHub mirror) -> upload them
-#               to the HF dataset -> delete the month's raw trip cache.
+#               GAPS candidates -> upload the sidecars to the HF dataset ->
+#               delete the month's raw trip cache.
 #   per year:   once the year's months are all on HF, aggregate the year
-#               (yearly.py, from the local month sidecars), mirror + upload
-#               the year sidecars, refresh + publish the registries, commit
-#               the year's demo pages to the app repo and push, then delete
-#               the year's local month sidecars (pages stay; the sidecars
-#               live on HF + in the data-repo checkout).
+#               (yearly.py, from the local month sidecars), upload the year
+#               sidecars, refresh + publish the registries, commit the
+#               year's demo pages to the app repo and push, then delete the
+#               year's local month sidecars (pages stay; sidecars live on HF).
 #
 # Resumable and idempotent: a month whose sidecars are already on HF is
 # skipped entirely (one curl), so re-running picks up where it stopped.
@@ -26,26 +24,16 @@
 #   nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 &
 #
 # Requires: hf CLI authenticated (hf auth login), the routes+export extras,
-# the data-repo checkout (../bike_network_traffic_data), and (first run per
-# city) the cached OSM graph.
+# and (first run per city) the cached OSM graph. HF is the only storage home
+# — the GitHub bike_network_traffic_data mirror was retired after parity
+# verification (scripts/check_hf_parity.py).
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PY=.venv/bin/python
 HF_REPO=cornhundred/bike_network_traffic_data
 HF_BASE="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"
-# The data-repo checkout (GitHub mirror). Dataset files are mirrored here
-# first (its layout matches HF: <city>/... at the root), committed + pushed,
-# then uploaded to HF from here — hf upload has no path remapping, and the
-# app repo keeps sidecars under data/.
-DATA_REPO=${DATA_REPO:-"$(pwd)/../bike_network_traffic_data"}
 MIN_FREE_GB=${MIN_FREE_GB:-8}
 CITIES=${*:-"boston dc chicago nyc"}
-
-if [ ! -d "$DATA_REPO/.git" ]; then
-  echo "data repo checkout not found at $DATA_REPO — clone it first:" >&2
-  echo "  git clone git@github.com:cornhundred/bike_network_traffic_data.git $DATA_REPO" >&2
-  exit 1
-fi
 
 log() { echo "[backlog $(date -u '+%F %T')] $*"; }
 
@@ -60,39 +48,31 @@ on_hf() {
 
 publish() {
   # $1 = path under data/ (a month/year dir like "boston/2015-01" or
-  # "boston/years/2015", or a file like "boston/months.json"). Mirrors it
-  # into the data-repo checkout (commit + push the GitHub mirror), then
-  # uploads it to the HF dataset. Idempotent: hf upload is diff-based and
-  # skips unchanged files; git skips empty commits.
+  # "boston/years/2015", or a file like "boston/months.json"). Stages it in
+  # HF layout (<city>/... at the root) and uploads to the HF dataset.
+  # Idempotent: hf upload is diff-based and skips unchanged files.
   rel="$1"
   src="data/$rel"
   if [ ! -e "$src" ]; then
     log "publish: missing $src — skipped"
     return 0
   fi
+  stage=$(mktemp -d)
   if [ -d "$src" ]; then
-    mkdir -p "$DATA_REPO/$rel"
-    cp -f "$src"/*.parquet "$src"/*.json "$DATA_REPO/$rel"/ 2>/dev/null || true
+    mkdir -p "$stage/$rel"
+    cp -f "$src"/*.parquet "$src"/*.json "$stage/$rel"/ 2>/dev/null || true
     inc="$rel/*"
   else
-    mkdir -p "$DATA_REPO/$(dirname "$rel")"
-    cp -f "$src" "$DATA_REPO/$rel" 2>/dev/null || true
+    mkdir -p "$stage/$(dirname "$rel")"
+    cp -f "$src" "$stage/$rel" 2>/dev/null || true
     inc="$rel"
   fi
-  git -C "$DATA_REPO" add "$rel" 2>/dev/null || true
-  if ! git -C "$DATA_REPO" diff --cached --quiet; then
-    git -C "$DATA_REPO" commit -q -m "data: backlog $rel" || true
-    if git -C "$DATA_REPO" push -q origin main 2>/dev/null; then
-      log "data-repo mirror pushed: $rel"
-    else
-      log "data-repo push FAILED for $rel (retried on a later run)"
-    fi
-  fi
-  if (cd "$DATA_REPO" && hf upload "$HF_REPO" . --type dataset --include "$inc" -q) >/dev/null 2>&1; then
+  if (cd "$stage" && hf upload "$HF_REPO" . --type dataset --include "$inc" -q) >/dev/null 2>&1; then
     log "published: $rel"
   else
     log "hf upload FAILED: $rel (retried on a later run)"
   fi
+  rm -rf "$stage"
 }
 
 rm_raw_month() {
@@ -145,6 +125,8 @@ for y, m in list_available_months('$city'):
       if [ -f "data/$city/infra/index.json" ]; then
         $PY scripts/export_missing_candidates.py "$city" "$year" "$m" \
           > /dev/null 2>&1 || log "$ym: candidates failed (non-fatal)"
+        $PY scripts/export_infra_coverage.py "$city" "$year" "$m" \
+          > /dev/null 2>&1 || log "$ym: infra coverage failed (non-fatal)"
       fi
       rm_raw_month "$city" "${year}${m}"
       publish "$city/$ym"
@@ -170,12 +152,20 @@ for y, m in list_available_months('$city'):
       publish "$city/years/$year"
     fi
 
+    # The year's annual trip archive (pre-2024 NYC) is no longer needed once
+    # every month has been exported; the monthly sidecars are the artifact.
+    find "$HOME/.cache/bike_network_traffic/$city" -maxdepth 1 \
+      -name "${year}-citibike-tripdata.zip" -o \
+      -name "${year}-citibike-tripdata_extracted" \
+      -exec rm -rf {} + 2>/dev/null || true
+
     $PY scripts/write_month_registry.py "$city" > /dev/null 2>&1 || true
     publish "$city/months.json"
     if [ -f "data/$city/years.json" ]; then publish "$city/years.json"; fi
+    if [ -f "data/$city/infra_coverage.json" ]; then publish "$city/infra_coverage.json"; fi
 
     # Reclaim: delete this year's local month sidecars (pages stay; the
-    # sidecars live on HF + in the data-repo checkout). Only for months
+    # sidecars live on HF). Only for months
     # actually published.
     for ym in $(echo "$months" | grep "^$year-"); do
       dir="data/$city/$ym"

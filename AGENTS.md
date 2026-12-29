@@ -100,17 +100,21 @@ bash scripts/backfill_recent.sh            # CITIES/FROM/MIN_FREE_GB env-tunable
 # Process the ENTIRE published backlog (oldest month first) with HF as the
 # storage home and a flat local disk footprint:
 nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 &
-# -> per month: export sidecars + demo pages -> GAPS candidates -> mirror the
-#    sidecars into the data-repo checkout (commit + push the GitHub mirror) ->
-#    upload them to the HF dataset -> delete the month's raw trip cache.
+# -> per month: export sidecars + demo pages -> GAPS candidates + infra
+#    coverage -> upload them to the HF dataset -> delete the month's raw
+#    trip cache.
 # -> per year: aggregate the year sidecars (from the local month sidecars),
-#    mirror + upload them, refresh + publish the registries, commit the year's
-#    demo pages to the app repo + push, then DELETE the year's local month
-#    sidecars (pages stay; sidecars live on HF + the data-repo checkout).
+#    upload them, refresh + publish the registries, commit the year's demo
+#    pages to the app repo + push, then DELETE the year's local month
+#    sidecars (pages stay; sidecars live on HF).
 # Resumable/idempotent: a month already on HF is skipped (one curl), so a
 # re-run picks up where it stopped. MIN_FREE_GB (default 8) guards each
 # month — below it the month is skipped + logged rather than filling the disk.
-# Requires: hf CLI authenticated, ../bike_network_traffic_data checkout.
+# Requires: hf CLI authenticated. Pre-2024 NYC months come from annual zips
+# (2013-citibike-tripdata.zip etc.) via data.py's annual_patterns fallback;
+# list_available_months probes annual zip central directories over HTTP
+# Range requests (162 NYC months, 2013-06..2026-11). The annual archive is
+# deleted after its year is done.
 
 # Month registry for the homepage dropdown (data/<city>/months.json):
 .venv/bin/python scripts/write_month_registry.py [city ...]
@@ -128,12 +132,20 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 # archives instead — heavy, one pass over every month of the year:
 .venv/bin/python scripts/export_year_parquet.py boston 2018 --from-trips
 
-# The processed dataset lives in the companion repo
-# github.com/cornhundred/bike_network_traffic_data (pages stream it through
-# GitHub's raw endpoint — CORS `*` + range requests, verified). Sync app-repo
-# data/ (parquet sidecars, manifests, registries, infra, neighborhood refs —
-# NOT the HTML pages) into that repo's checkout and commit/push:
-.venv/bin/python scripts/sync_data_repo.py [--cities boston dc] [--push]
+# The processed dataset lives on Hugging Face
+# (huggingface.co/datasets/cornhundred/bike_network_traffic_data; pages stream
+# it through the resolve endpoint — CORS `*` + range requests, verified). The
+# GitHub bike_network_traffic_data repo was retired after
+# scripts/check_hf_parity.py confirmed all 2,830 mirrored files on HF (0
+# missing). Stage app-repo data/ (parquet sidecars, manifests, registries,
+# infra, neighborhood refs — NOT the HTML pages) and upload:
+.venv/bin/python scripts/sync_data_repo.py --hf [--cities boston dc]
+# GitHub Actions upload with secrets.HF_TOKEN (installs hf, hf auth login).
+# Trip-mile shares on bike infra / protected lanes per month:
+.venv/bin/python scripts/export_infra_coverage.py nyc 2013 6
+# -> data/<city>/<YYYY-MM>/infra_coverage.json + data/<city>/infra_coverage.json
+#    registry (trip-weighted; vs the current infra snapshot — see
+#    infra_coverage.py caveat). backlog_to_hf.sh computes it per month.
 ```
 
 The `export-parquet` GitHub Actions workflow does the same on a manual
@@ -227,6 +239,10 @@ src/bike_network_traffic/
   missing.py      compute_missing_candidates — high-traffic route runs with no
                 protected/painted facility within ~25 m (the widget's orange
                 GAPS layer); pure numpy/pyarrow, sidecar-schema in/out
+  infra_coverage.py  compute_infra_coverage — trip-weighted share of month
+                trip-miles on any bike infra vs protected lanes (per-kind
+                rasterized coverage, 25 m radius / 20 m samples); script
+                export_infra_coverage.py writes per-month JSON + registry
   nbhd.py         alpha-shape neighborhood polygons + names + the
                  multi-resolution ladder (compute_nbhd_resolutions: one
                  celldega clustering pass cut at DEFAULT_NBHD_RESOLUTIONS
@@ -251,9 +267,9 @@ scripts/
   export_year_parquet.py     CLI: city year -> year-aggregated sidecars +
                              demo pages (sidecar OD sums by default;
                              --from-trips for pre-sidecar years) + years.json
-  sync_data_repo.py          app-repo data/ -> bike_network_traffic_data
-                             checkout (dataset files only, no HTML pages);
-                             --push publishes to GitHub raw
+  sync_data_repo.py          stage app-repo data/ (dataset files only, no
+                             HTML pages) in HF layout and upload with --hf;
+                             the GitHub data repo is retired (check_hf_parity.py)
   export_bike_infra.py       OSM extract or Overpass -> data/<city>/infra/
                              <YYYY-MM>.parquet snapshot + index.json registry
   export_missing_candidates.py  month sidecar routes.parquet + infra snapshot

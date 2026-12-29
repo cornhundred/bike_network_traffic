@@ -423,10 +423,10 @@
     tip.className = 'tl-tip';
     document.body.appendChild(tip);
 
-    // The processed dataset lives in the HF dataset mirror (the backlog home;
-    // github.com/cornhundred/bike_network_traffic_data remains a mirror);
-    // registries are fetched from there first, falling back to the local
-    // data/ tree for dev checkouts.
+    // The processed dataset lives on Hugging Face (the sole storage home;
+    // the former GitHub bike_network_traffic_data repo was retired after a
+    // parity check). Registries are fetched from there first, falling back
+    // to the local data/ tree for dev checkouts.
     var DATA_BASE =
       'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
     var MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June',
@@ -920,9 +920,9 @@ jupyter lab</pre>
     <a href="https://capitalbikeshare.com/system-data">Capital Bikeshare</a>, and
     <a href="https://divvybikes.com/system-data">Divvy</a>.
     Processed datasets (parquet sidecars, infra snapshots, year aggregates)
-    live in the companion
-    <a href="https://github.com/cornhundred/bike_network_traffic_data">bike_network_traffic_data</a>
-    repo (streamed via GitHub's raw endpoint).
+    live on the Hugging Face dataset
+    <a href="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data">bike_network_traffic_data</a>
+    (streamed via its resolve endpoint).
     &nbsp;·&nbsp;
     <a href="https://github.com/broadinstitute/celldega/tree/bikes/notebooks">Source</a>
     &nbsp;·&nbsp;

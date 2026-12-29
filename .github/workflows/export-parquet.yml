@@ -59,35 +59,27 @@ jobs:
             --out "data/${{ inputs.city }}/${{ inputs.year }}-$(printf '%02d' '${{ inputs.month }}')" \
             --compression zstd --data-base "$DATA_BASE" --map-only-page
 
-      - name: Sync sidecars to bike_network_traffic_data
+      - name: Upload sidecars to Hugging Face
         env:
-          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          if [ -z "$DATA_REPO_TOKEN" ]; then
-            echo "::warning::DATA_REPO_TOKEN secret not set — sidecars stay local-only; run scripts/sync_data_repo.py --push to publish them"
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::warning::HF_TOKEN secret not set — sidecars stay local-only; run scripts/sync_data_repo.py --hf to publish them"
             exit 0
           fi
-          git clone --depth 1 "https://x-access-token:${DATA_REPO_TOKEN}@github.com/cornhundred/bike_network_traffic_data.git" /tmp/data-repo
+          curl -LsSf https://hf.co/cli/install.sh | bash
+          export PATH="$HOME/.local/bin:$PATH"
+          hf auth login --token "$HF_TOKEN"
           .venv/bin/python scripts/sync_data_repo.py \
-            --repo /tmp/data-repo --cities "${{ inputs.city }}" --push \
-            --message "data: ${{ inputs.city }} ${{ inputs.year }}-$(printf '%02d' '${{ inputs.month }}') (run ${{ github.run_id }})"
-
-      - name: Guard git 100 MB per-file limit
-        run: |
-          bad=$(find data -type f -size +95M)
-          if [ -n "$bad" ]; then
-            echo "::error::File(s) over 95 MB cannot be pushed to GitHub:"
-            echo "$bad"
-            exit 1
-          fi
+            --hf --cities "${{ inputs.city }}"
 
       - name: Commit + push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Only the demo pages are committed here — the parquet sidecars /
-          # manifests / registries live in bike_network_traffic_data (the
-          # sync step above) and are gitignored in this repo.
+          # manifests / registries live on the Hugging Face dataset (the
+          # upload step above) and are gitignored in this repo.
           git add data/
           if git diff --cached --quiet; then
             echo "no changes"

@@ -13,11 +13,12 @@ city::
      "stations": {"2015-01": 58, ...},
      "generated_at": "..."}
 
-Manifests are read from the data-repo checkout (the authoritative mirror —
-``../bike_network_traffic_data`` by default, which holds every published
-month) and from the local ``data/`` tree (newer exports), merged by month. An
-existing ``rides.json`` in the data repo is used as the base so re-runs are
-monotonic: counts are added/updated, never dropped.
+Manifests are read from the local ``data/`` tree (newer exports) and, when
+given, an extra ``--data-repo`` root holding older exports, merged by month.
+An existing ``rides.json`` in either root is used as the base so re-runs are
+monotonic: counts are added/updated, never dropped. (The dataset's home is
+now Hugging Face; this script is a local/CI convenience over whatever
+sidecars happen to be on disk.)
 
 Run it after any backfill / new-month export so the homepage timeline picks up
 newly-exported months. With no city argument, every city present in either
@@ -87,17 +88,22 @@ def _existing_registry(repo: Path, city: str) -> tuple[dict[str, int], dict[str,
     )
 
 
-def write_city_registry(city: str, data_root: Path, repo: Path) -> dict | None:
+def write_city_registry(city: str, data_root: Path, repo: Path | None = None) -> dict | None:
     """Merge manifest counts + the existing registry; write ``data/<city>/rides.json``."""
     rides: dict[str, int] = {}
     stations: dict[str, int] = {}
-    # Base: the previously-published registry, so re-runs never drop counts
-    # (months whose sidecars were reclaimed keep their history).
-    e_rides, e_stations = _existing_registry(repo, city)
-    rides.update(e_rides)
-    stations.update(e_stations)
-    # Data-repo checkout (authoritative), then local data/ (newest exports).
+    # Base: the previously-published registry in either root, so re-runs
+    # never drop counts (months whose sidecars were reclaimed keep history).
     for root in (repo, data_root):
+        if root is None:
+            continue
+        e_rides, e_stations = _existing_registry(root, city)
+        rides.update(e_rides)
+        stations.update(e_stations)
+    # Extra root first, then local data/ (newest exports win on conflict).
+    for root in (repo, data_root):
+        if root is None:
+            continue
         r, s = _month_metrics(root, city)
         rides.update(r)
         stations.update(s)
@@ -122,9 +128,9 @@ def main() -> int:
     ap.add_argument("cities", nargs="*", help="city names (default: all in either root)")
     ap.add_argument(
         "--data-repo",
-        default=REPO_ROOT.parent / "bike_network_traffic_data",
+        default=None,
         type=Path,
-        help="checkout of bike_network_traffic_data (default: ../bike_network_traffic_data)",
+        help="optional extra root holding older month manifests (e.g. a local staging tree)",
     )
     ap.add_argument(
         "--data-root", default=REPO_ROOT / "data", type=Path, help="app-repo data/ tree"

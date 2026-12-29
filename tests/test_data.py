@@ -33,3 +33,86 @@ def test_extract_csvs_rejects_non_archive(tmp_path):
     bad.write_bytes(b"\x00\x01")
     with pytest.raises(ValueError, match="neither a zip nor a CSV"):
         _extract_csvs(bad)
+
+
+def test_annual_fallback_picks_the_month_csv(tmp_path, monkeypatch):
+    """Pre-2024 Citi Bike months live inside an annual zip: _download_month_csvs
+    falls back to the annual archive and returns only the requested month."""
+    from bike_network_traffic import data as data_mod
+
+    annual = tmp_path / "2013-citibike-tripdata.zip"
+    with zipfile.ZipFile(annual, "w") as zf:
+        zf.writestr("201305-citibike-tripdata.csv", "a,b\n1,2\n")
+        zf.writestr("201306-citibike-tripdata.csv", "a,b\n3,4\n")
+        zf.writestr("README.txt", "not a csv")
+    cache = tmp_path / "cache"
+
+    def fake_monthly(spec, year, month, cache_dir, *, progress):
+        raise FileNotFoundError("no monthly archive")
+
+    def fake_download(url, dest, *, progress):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(annual.read_bytes())
+
+    monkeypatch.setattr(data_mod, "_try_download_month", fake_monthly)
+    monkeypatch.setattr(data_mod, "_download_with_progress", fake_download)
+    out = data_mod._download_month_csvs(data_mod.CITIES["nyc"], 2013, 5, cache, progress=False)
+    assert [p.name for p in out] == ["201305-citibike-tripdata.csv"]
+
+
+def test_zip_namelist_via_range_against_local_server(tmp_path):
+    """_zip_namelist_via_range reads only the central directory (HTTP Range)."""
+    import http.server
+    import threading
+
+    from bike_network_traffic.data import _zip_namelist_via_range
+
+    z = tmp_path / "annual.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("201307-citibike-tripdata.csv", "x\n1\n")
+        zf.writestr("201308-citibike-tripdata.csv", "x\n2\n")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        # SimpleHTTPRequestHandler ignores Range; serve it properly here.
+        def send_head(self):
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                with open(self.translate_path(self.path), "rb") as fh:
+                    data = fh.read()
+                spec = rng[6:].split("-", 1)
+                start = len(data) - int(spec[1]) if spec[0] == "" else int(spec[0])
+                end = len(data) - 1 if spec[1] == "" else int(spec[1])
+                body = data[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(data)}")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return _Body(body)
+            return super().send_head()
+
+        def log_message(self, *args):  # keep test output quiet
+            pass
+
+    class _Body:
+        def __init__(self, data: bytes):
+            self._data = data
+
+        def read(self, *args):
+            return self._data
+
+        def close(self):
+            pass
+
+    import functools
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Handler, directory=str(tmp_path))
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        names = _zip_namelist_via_range(f"http://127.0.0.1:{server.server_address[1]}/annual.zip")
+    finally:
+        server.shutdown()
+    assert names == ["201307-citibike-tripdata.csv", "201308-citibike-tripdata.csv"]

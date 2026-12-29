@@ -56,6 +56,10 @@ class _CitySpec:
     bucket_url: str  # listing endpoint, must end with '/'
     monthly_patterns: tuple[str, ...]  # tried in order; first that exists wins
     aliases: tuple[str, ...] = ()
+    # Annual archives bundling a whole year's monthly CSVs (pre-2024 Citi
+    # Bike: 2013-citibike-tripdata.zip ... 2023-citibike-tripdata.zip).
+    # Fallback when no monthly archive exists for (year, month).
+    annual_patterns: tuple[str, ...] = ()
 
 
 CITIES: dict[str, _CitySpec] = {
@@ -70,6 +74,9 @@ CITIES: dict[str, _CitySpec] = {
             "{year}{month:02d}-citibike-tripdata.csv",
         ),
         aliases=("citibike", "new_york", "newyork"),
+        # Pre-2024 Citi Bike published one annual zip per year holding every
+        # month's CSV; monthly zips only start in 2024.
+        annual_patterns=("{year}-citibike-tripdata.zip",),
     ),
     "boston": _CitySpec(
         key="boston",
@@ -159,8 +166,70 @@ def _list_bucket_keys(bucket_url: str) -> list[str]:
 _YYYYMM_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(?!\d)")
 
 
+def _range_get(url: str, byte_range: str, timeout: float = 60.0) -> bytes:
+    """GET ``url`` with an HTTP ``Range`` header; require a 206 response."""
+    req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT, "Range": byte_range})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if resp.status != 206:
+            raise ValueError(f"{url}: expected 206 for Range {byte_range}, got {resp.status}")
+        return resp.read()
+
+
+def _zip_namelist_via_range(url: str) -> list[str]:
+    """List a remote zip's entry names using only two HTTP Range requests.
+
+    Reads the End-Of-Central-Directory record from the file's tail, then the
+    central directory itself — never the (up to ~1.6 GB) archive body. This is
+    how annual archives are probed for their monthly CSVs without downloading.
+    """
+    import struct
+
+    tail = _range_get(url, "bytes=-65557")
+    idx = tail.rfind(b"PK\x05\x06")
+    if idx < 0 or idx + 22 > len(tail):
+        raise ValueError(f"{url}: End-Of-Central-Directory record not found")
+    cd_size, cd_offset = struct.unpack_from("<II", tail, idx + 12)
+    cd = _range_get(url, f"bytes={cd_offset}-{cd_offset + cd_size - 1}")
+    names: list[str] = []
+    pos = 0
+    while pos + 46 <= len(cd) and cd[pos : pos + 4] == b"PK\x01\x02":
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", cd, pos + 28)
+        name_start = pos + 46
+        names.append(cd[name_start : name_start + name_len].decode("utf-8", errors="replace"))
+        pos = name_start + name_len + extra_len + comment_len
+    return names
+
+
+def _annual_months(spec: _CitySpec) -> set[tuple[int, int]]:
+    """Months inside ``spec``'s annual archives, probed via Range requests."""
+    import datetime
+
+    found: set[tuple[int, int]] = set()
+    for year in range(2010, datetime.date.today().year + 1):
+        for pattern in spec.annual_patterns:
+            url = spec.bucket_url + pattern.format(year=year)
+            try:
+                for name in _zip_namelist_via_range(url):
+                    m = _YYYYMM_RE.search(name.rsplit("/", 1)[-1])
+                    if m:
+                        found.add((int(m.group(1)), int(m.group(2))))
+                break  # first annual pattern that exists wins
+            except urllib.error.HTTPError as e:
+                if e.code == 404:
+                    continue
+                raise
+            except (ValueError, urllib.error.URLError):
+                continue
+    return found
+
+
 def list_available_months(city: str) -> list[tuple[int, int]]:
-    """Return a sorted list of ``(year, month)`` tuples present in ``city``'s bucket."""
+    """Return a sorted list of ``(year, month)`` tuples present in ``city``'s bucket.
+
+    Monthly archives are found from the bucket listing; months bundled inside
+    annual archives (pre-2024 Citi Bike) are found by probing each annual zip's
+    central directory over HTTP Range requests.
+    """
     spec = _resolve_city(city)
     keys = _list_bucket_keys(spec.bucket_url)
     found: set[tuple[int, int]] = set()
@@ -172,6 +241,8 @@ def list_available_months(city: str) -> list[tuple[int, int]]:
         m = _YYYYMM_RE.search(base)
         if m:
             found.add((int(m.group(1)), int(m.group(2))))
+    if spec.annual_patterns:
+        found |= _annual_months(spec)
     return sorted(found)
 
 
@@ -274,6 +345,50 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     return sorted(out_dir.glob("*.csv"))
 
 
+def _download_month_csvs(
+    spec: _CitySpec, year: int, month: int, cache_dir: Path, *, progress: bool
+) -> list[Path]:
+    """Return the CSV path(s) for (year, month), downloading as needed.
+
+    Monthly archives first; if none exists and the city publishes annual
+    archives (pre-2024 Citi Bike), the annual zip is downloaded once (cached
+    for the whole year) and only the CSV(s) named for this month are kept.
+    """
+    try:
+        archive = _try_download_month(spec, year, month, cache_dir, progress=progress)
+        return _extract_csvs(archive)
+    except FileNotFoundError:
+        if not spec.annual_patterns:
+            raise
+    last_err: Exception | None = None
+    for pattern in spec.annual_patterns:
+        key = pattern.format(year=year)
+        dest = cache_dir / spec.key / key
+        try:
+            if progress:
+                print(
+                    f"Downloading annual archive {spec.bucket_url + key} (contains {year}-{month:02d})"
+                )
+            _download_with_progress(spec.bucket_url + key, dest, progress=progress)
+            hits = [p for p in _extract_csvs(dest) if f"{year}{month:02d}" in p.name]
+            if hits:
+                return hits
+            last_err = FileNotFoundError(
+                f"no CSV named for {year}{month:02d} inside annual archive {key}"
+            )
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code == 404:
+                continue
+            raise
+    raise FileNotFoundError(
+        f"No archive found for {spec.label} {year}-{month:02d} "
+        f"(monthly patterns {[p.format(year=year, month=month) for p in spec.monthly_patterns]}"
+        f" and annual patterns {[p.format(year=year) for p in spec.annual_patterns]})."
+        f" Use list_available_months({spec.key!r}) to see what's published."
+    ) from last_err
+
+
 # ---------------------------------------------------------------------------
 # Trip CSV -> normalized DataFrame
 # ---------------------------------------------------------------------------
@@ -328,8 +443,7 @@ def _read_trip_csv(path: Path) -> pd.DataFrame:
         # caller will need to provide a stations table separately. For the
         # modern API we keep this strict so callers see a useful error.
         raise ValueError(
-            f"{path.name}: missing required columns {missing}. "
-            f"Got: {list(df.columns)[:20]}"
+            f"{path.name}: missing required columns {missing}. Got: {list(df.columns)[:20]}"
         )
     out = df[list(_TRIP_COLUMNS)].copy()
     for candidates, canonical in (
@@ -486,7 +600,7 @@ def get_bike_data(
     missing: list[int] = []
     for m in months:
         try:
-            zip_path = _try_download_month(spec, year, m, cache, progress=progress)
+            csv_paths.extend(_download_month_csvs(spec, year, m, cache, progress=progress))
         except FileNotFoundError as e:
             if month is None:
                 # Auto-mode: silently skip months that don't exist yet.
@@ -494,7 +608,6 @@ def get_bike_data(
                 missing.append(m)
                 continue
             raise
-        csv_paths.extend(_extract_csvs(zip_path))
 
     if not csv_paths:
         raise FileNotFoundError(

@@ -77,50 +77,29 @@ jobs:
 
       - name: Refresh rides registry (homepage timeline)
         continue-on-error: true
-        env:
-          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
-        run: |
-          if [ -z "$DATA_REPO_TOKEN" ]; then
-            echo "::warning::DATA_REPO_TOKEN not set — skipping rides registry refresh"
-            exit 0
-          fi
-          if [ ! -d /tmp/data-repo/.git ]; then
-            rm -rf /tmp/data-repo
-            git clone --depth 1 "https://x-access-token:${DATA_REPO_TOKEN}@github.com/cornhundred/bike_network_traffic_data.git" /tmp/data-repo || { echo "::warning::data repo clone failed — skipping rides refresh"; exit 0; }
-          fi
-          .venv/bin/python scripts/write_rides_registry.py --data-repo /tmp/data-repo ${{ matrix.city }}
+        run: .venv/bin/python scripts/write_rides_registry.py ${{ matrix.city }}
 
-      - name: Sync sidecars to bike_network_traffic_data
+      - name: Upload sidecars to Hugging Face
         env:
-          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          if [ -z "$DATA_REPO_TOKEN" ]; then
-            echo "::warning::DATA_REPO_TOKEN secret not set — sidecars stay local-only; run scripts/sync_data_repo.py --push to publish them"
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::warning::HF_TOKEN secret not set — sidecars stay local-only; run scripts/sync_data_repo.py --hf to publish them"
             exit 0
           fi
-          if [ ! -d /tmp/data-repo/.git ]; then
-            git clone --depth 1 "https://x-access-token:${DATA_REPO_TOKEN}@github.com/cornhundred/bike_network_traffic_data.git" /tmp/data-repo
-          fi
+          curl -LsSf https://hf.co/cli/install.sh | bash
+          export PATH="$HOME/.local/bin:$PATH"
+          hf auth login --token "$HF_TOKEN"
           .venv/bin/python scripts/sync_data_repo.py \
-            --repo /tmp/data-repo --cities "${{ matrix.city }}" --push \
-            --message "data: auto-sync ${{ matrix.city }} (run ${{ github.run_id }})"
-
-      - name: Guard git 100 MB per-file limit
-        run: |
-          bad=$(find data -type f -size +95M)
-          if [ -n "$bad" ]; then
-            echo "::error::File(s) over 95 MB cannot be pushed to GitHub:"
-            echo "$bad"
-            exit 1
-          fi
+            --hf --cities "${{ matrix.city }}"
 
       - name: Commit + push
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           # Only the demo pages are committed here — the parquet sidecars /
-          # manifests / registries live in bike_network_traffic_data (the
-          # sync step above) and are gitignored in this repo.
+          # manifests / registries live on the Hugging Face dataset (the
+          # upload step above) and are gitignored in this repo.
           git add data/
           if git diff --cached --quiet; then
             echo "no new months for ${{ matrix.city }} — nothing to commit"
