@@ -544,6 +544,14 @@ const REAL_RIDE_DOT_ZOOM_IN = 10.0;
 // (a pure client-side store knob, not a synced traitlet) so users can shrink
 // the dots to a finer grain or fatten them into a denser swarm.
 const REAL_RIDE_DOT_RADIUS_PX = 1.7;
+// Rides rebuild at ~30fps instead of every rAF: dot positions derive from
+// wall-clock age (bornMs/lifeMs), so skipping alternate frames costs no
+// drift — it just halves the per-frame CPU work (pool aging + deck.gl
+// accessor re-runs + a forced full redraw) at the slower default speed,
+// where dots move slowly enough that 30fps reads as smooth. At 4x label
+// speed the same throttle still looks fine; only the layer refreshes less
+// often, never the motion model.
+const REAL_RIDE_FRAME_INTERVAL_MS = 33;
 
 // ---------------------------------------------------------------------------
 // Street-network route geometry for ride playback (routes_payload from
@@ -616,16 +624,21 @@ function offsetPathRight(coords, meters) {
 
 const routeGeomCache = new WeakMap();
 
-/** Build (and memoize per payload object) arc-length tables for all paths.
+/** Build (and memoize per payload object) the OD -> path geometry lookup.
+ *
+ * Geometry tables (offset polylines + arc-length `cum` arrays) are built
+ * lazily, one OD at a time on first spawn, instead of eagerly for every
+ * path up front: NYC ships ~78k OD paths, and offsetting + cumulating all
+ * of them in one synchronous burst was the main load-time jank. Spreading
+ * the work across spawns (most ODs never spawn in a given session) keeps
+ * the first frame fast, and the per-OD cache makes repeat spawns free.
  *
  * The memo is incremental on purpose: the parquet sidecar loader grows
  * ``route_paths`` / ``route_by_od`` **in place** as row groups stream in,
  * so a plain identity cache would go stale — rides would only ever see the
- * first row group until the payload object is replaced. We therefore track
- * how many paths were already built and append cumulative tables for the
- * new ones, rebuilding the (cheap) OD lookup whenever the path count
- * changes. Embedded payloads are never mutated, so they always hit the
- * fast path.
+ * first row group until the payload object is replaced. We therefore
+ * re-index the (cheap) key->path-index map whenever the path count
+ * changes; already-built geometry stays cached.
  */
 function routeGeomFor(payload) {
   if (!payload || typeof payload !== 'object') return null;
@@ -635,38 +648,43 @@ function routeGeomFor(payload) {
     return null;
   }
   let geom = routeGeomCache.get(payload);
-  if (geom && geom.builtCount === pathsRaw.length) {
-    return geom.byOd.size ? geom : null;
-  }
   if (!geom) {
-    geom = { paths: [], byOd: new Map(), builtCount: 0 };
+    geom = { pathsRaw, byOdRaw, keyToIdx: new Map(), pathByIdx: new Map(), indexedCount: -1 };
     routeGeomCache.set(payload, geom);
   }
-  for (let i = geom.builtCount; i < pathsRaw.length; i += 1) {
-    const coords = offsetPathRight(pathsRaw[i], ROUTE_SIDE_OFFSET_M);
-    const cum = [0];
-    let total = 0;
-    for (let j = 1; j < coords.length; j += 1) {
-      const dx = coords[j][0] - coords[j - 1][0];
-      const dy = coords[j][1] - coords[j - 1][1];
-      total += Math.sqrt(dx * dx + dy * dy);
-      cum.push(total);
+  if (geom.indexedCount !== pathsRaw.length) {
+    geom.pathsRaw = pathsRaw;
+    geom.byOdRaw = byOdRaw;
+    geom.keyToIdx = new Map(Object.entries(byOdRaw));
+    geom.indexedCount = pathsRaw.length;
+  }
+  // Build one OD's arc-length table on demand; null when the index is bad.
+  geom.pathFor = (key) => {
+    const idx = geom.keyToIdx.get(key);
+    if (idx === undefined || idx >= geom.pathsRaw.length) return null;
+    let path = geom.pathByIdx.get(idx);
+    if (!path) {
+      const coords = offsetPathRight(geom.pathsRaw[idx], ROUTE_SIDE_OFFSET_M);
+      const cum = [0];
+      let total = 0;
+      for (let j = 1; j < coords.length; j += 1) {
+        const dx = coords[j][0] - coords[j - 1][0];
+        const dy = coords[j][1] - coords[j - 1][1];
+        total += Math.sqrt(dx * dx + dy * dy);
+        cum.push(total);
+      }
+      path = { coords, cum, total: total || 1e-9 };
+      geom.pathByIdx.set(idx, path);
     }
-    geom.paths.push({ coords, cum, total: total || 1e-9 });
-  }
-  geom.builtCount = pathsRaw.length;
-  geom.byOd = new Map();
-  for (const [key, idx] of Object.entries(byOdRaw)) {
-    const p = geom.paths[idx];
-    if (p) geom.byOd.set(key, p);
-  }
-  return geom.byOd.size ? geom : null;
+    return path;
+  };
+  return geom;
 }
 
 /** Look up the street polyline for an OD pair; null when none shipped. */
 function routeForOd(routeGeom, from, to) {
   if (!routeGeom || !from || !to) return null;
-  return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
+  return routeGeom.pathFor(`${from}${OD_KEY_SEP}${to}`) || null;
 }
 
 /** Position at normalized progress t ∈ [0, 1] along an arc-length path. */
@@ -683,6 +701,31 @@ function positionAlongPath(path, t) {
   const segLen = cum[hi] - cum[lo] || 1e-9;
   const f = (target - cum[lo]) / segLen;
   const a = coords[lo];
+  const b = coords[hi];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+}
+
+/**
+ * Position at progress `t`, resuming from `dot.seg` (the segment the dot
+ * was last on) instead of binary-searching from scratch. Dots move
+ * monotonically forward along their polyline, so a typical frame advances
+ * 0-2 segments — this turns the per-frame O(pool × log n) binary searches
+ * into O(pool × segments-per-frame). The backward walk is only a safety
+ * net for scrub backdating; `dot.seg` is the `lo` segment of
+ * `positionAlongPath`'s search.
+ */
+function advanceAlongPath(path, t, dot) {
+  const { coords, cum, total } = path;
+  const target = Math.max(0, Math.min(1, t)) * total;
+  let seg = dot.seg || 0;
+  if (seg < 0 || seg >= cum.length - 1) seg = 0;
+  while (seg < cum.length - 2 && cum[seg + 1] <= target) seg += 1;
+  while (seg > 0 && cum[seg] > target) seg -= 1;
+  dot.seg = seg;
+  const hi = seg + 1;
+  const segLen = cum[hi] - cum[seg] || 1e-9;
+  const f = (target - cum[seg]) / segLen;
+  const a = coords[seg];
   const b = coords[hi];
   return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
 }
@@ -2424,12 +2467,19 @@ function render({ model, el }) {
       : ctx.stationCluster
         ? ctx.stationCluster.get(from)
         : null;
+    const color = clusterRgbFromId(cid != null ? cid : 0, ctx.palRgb);
     return {
       path,
       o: from, // origin station name — lets a NBHD-size change recolor the in-flight pool
       bornMs: performance.now(),
       lifeMs: lifeSec * 1000,
-      color: clusterRgbFromId(cid != null ? cid : 0, ctx.palRgb),
+      color,
+      // Opaque RGBA baked at spawn: the layer reads this statically (no
+      // per-frame accessor work); the zoom fade rides on the layer `opacity`
+      // uniform instead. `seg` tracks the dot's current polyline segment so
+      // aging resumes from there instead of binary-searching each frame.
+      rgba: [color[0], color[1], color[2], 255],
+      seg: 0,
       position: positionAlongPath(path, 0),
     };
   };
@@ -2534,7 +2584,7 @@ function render({ model, el }) {
       const dot = pool[i];
       const u = (now - dot.bornMs) / dot.lifeMs;
       if (u >= 1) continue;
-      const pos = positionAlongPath(dot.path, u);
+      const pos = advanceAlongPath(dot.path, u, dot);
       dot.position[0] = pos[0];
       dot.position[1] = pos[1];
       pool[w] = dot;
@@ -2588,19 +2638,22 @@ function render({ model, el }) {
       radiusUnits: 'pixels',
       radiusMinPixels: 0.6,
       radiusMaxPixels: 6.0,
+      // Zoom fade as a layer-level uniform (GPU-side), not per-dot alpha:
+      // colors are baked opaque at spawn, so deck.gl never re-runs the
+      // getFillColor accessor for the pool's tens of thousands of dots.
+      opacity: zoomFade,
       getRadius: () => {
         const m = Number(store.ride_dot_scale.get()) || 1;
         return REAL_RIDE_DOT_RADIUS_PX * m;
       },
       getPosition: (d) => d.position,
-      getFillColor: (d) => [d.color[0], d.color[1], d.color[2], Math.round(235 * zoomFade)],
+      getFillColor: (d) => d.rgba,
       // No dark casing: each dot is a solid fill in its origin station's
       // neighborhood color (assigned at spawn via clusterRgbFromId), so the
       // whole dot reads as the origin's cluster rather than a black-ringed
       // speck on top of the red street lines.
       updateTriggers: {
         getPosition: realRidesFrame,
-        getFillColor: realRidesFrame,
         getRadius: store.ride_dot_scale.get(),
       },
     });
@@ -2753,7 +2806,9 @@ function render({ model, el }) {
       if (realPlayer.lastResKey !== undefined && realPlayer.lastResKey !== resKey) {
         for (const dot of realPlayer.pool) {
           const cid = resCluster.size ? (resCluster.get(dot.o) ?? 0) : null;
-          dot.color = clusterRgbFromId(cid != null ? cid : 0, palRgb);
+          const c = clusterRgbFromId(cid != null ? cid : 0, palRgb);
+          dot.color = c;
+          dot.rgba = [c[0], c[1], c[2], 255];
         }
       }
       realPlayer.lastResKey = resKey;
@@ -3494,6 +3549,8 @@ function render({ model, el }) {
   // each frame, which is what made hover/click feel jammed when rides
   // were on (the main pipeline was being re-run 60×/sec).
   let ridesRaf = 0;
+  let lastRidesFrameMs = 0;
+  let lastUiHour = -1;
   const updatePlayerUi = () => {
     // Fall back to the store payload: the scrub handler can call this
     // before a render pass has populated realRidesCtx.
@@ -3503,6 +3560,10 @@ function render({ model, el }) {
       0,
       Math.min((Number(p.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600)),
     );
+    // The scrubber + clock only change once per simulated hour; skip the
+    // DOM writes on the ~30 frames in between.
+    if (hour === lastUiHour) return;
+    lastUiHour = hour;
     if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
     playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + hour * 3600);
   };
@@ -3517,6 +3578,15 @@ function render({ model, el }) {
     if (!deck) return;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!realOn) return;
+    // Throttle to ~30fps (see REAL_RIDE_FRAME_INTERVAL_MS): positions are
+    // wall-clock derived, so a skipped frame costs nothing but a coarser
+    // update. Keep the loop alive for the next interval.
+    const nowMs = performance.now();
+    if (nowMs - lastRidesFrameMs < REAL_RIDE_FRAME_INTERVAL_MS) {
+      ridesRaf = requestAnimationFrame(ridesTick);
+      return;
+    }
+    lastRidesFrameMs = nowMs;
     // One bad frame must not kill the player loop for the rest of the
     // session: a throw here used to leave ridesRaf at 0 with no restart
     // path until the next full render pass. Log once, keep ticking — the

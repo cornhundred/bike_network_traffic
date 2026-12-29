@@ -54414,6 +54414,7 @@ var REAL_RIDE_SEED_CAP = 1e9;
 var REAL_RIDE_DOT_ZOOM_OUT = 8.5;
 var REAL_RIDE_DOT_ZOOM_IN = 10;
 var REAL_RIDE_DOT_RADIUS_PX = 1.7;
+var REAL_RIDE_FRAME_INTERVAL_MS = 33;
 var ROUTE_SIDE_OFFSET_M = 10;
 function offsetPathRight(coords, meters) {
   if (!Array.isArray(coords) || coords.length < 2 || !(meters > 0)) return coords;
@@ -54467,36 +54468,40 @@ function routeGeomFor(payload) {
     return null;
   }
   let geom = routeGeomCache.get(payload);
-  if (geom && geom.builtCount === pathsRaw.length) {
-    return geom.byOd.size ? geom : null;
-  }
   if (!geom) {
-    geom = { paths: [], byOd: /* @__PURE__ */ new Map(), builtCount: 0 };
+    geom = { pathsRaw, byOdRaw, keyToIdx: /* @__PURE__ */ new Map(), pathByIdx: /* @__PURE__ */ new Map(), indexedCount: -1 };
     routeGeomCache.set(payload, geom);
   }
-  for (let i2 = geom.builtCount; i2 < pathsRaw.length; i2 += 1) {
-    const coords = offsetPathRight(pathsRaw[i2], ROUTE_SIDE_OFFSET_M);
-    const cum = [0];
-    let total = 0;
-    for (let j2 = 1; j2 < coords.length; j2 += 1) {
-      const dx = coords[j2][0] - coords[j2 - 1][0];
-      const dy = coords[j2][1] - coords[j2 - 1][1];
-      total += Math.sqrt(dx * dx + dy * dy);
-      cum.push(total);
+  if (geom.indexedCount !== pathsRaw.length) {
+    geom.pathsRaw = pathsRaw;
+    geom.byOdRaw = byOdRaw;
+    geom.keyToIdx = new Map(Object.entries(byOdRaw));
+    geom.indexedCount = pathsRaw.length;
+  }
+  geom.pathFor = (key) => {
+    const idx = geom.keyToIdx.get(key);
+    if (idx === void 0 || idx >= geom.pathsRaw.length) return null;
+    let path = geom.pathByIdx.get(idx);
+    if (!path) {
+      const coords = offsetPathRight(geom.pathsRaw[idx], ROUTE_SIDE_OFFSET_M);
+      const cum = [0];
+      let total = 0;
+      for (let j2 = 1; j2 < coords.length; j2 += 1) {
+        const dx = coords[j2][0] - coords[j2 - 1][0];
+        const dy = coords[j2][1] - coords[j2 - 1][1];
+        total += Math.sqrt(dx * dx + dy * dy);
+        cum.push(total);
+      }
+      path = { coords, cum, total: total || 1e-9 };
+      geom.pathByIdx.set(idx, path);
     }
-    geom.paths.push({ coords, cum, total: total || 1e-9 });
-  }
-  geom.builtCount = pathsRaw.length;
-  geom.byOd = /* @__PURE__ */ new Map();
-  for (const [key, idx] of Object.entries(byOdRaw)) {
-    const p2 = geom.paths[idx];
-    if (p2) geom.byOd.set(key, p2);
-  }
-  return geom.byOd.size ? geom : null;
+    return path;
+  };
+  return geom;
 }
 function routeForOd(routeGeom, from, to) {
   if (!routeGeom || !from || !to) return null;
-  return routeGeom.byOd.get(`${from}${OD_KEY_SEP}${to}`) || null;
+  return routeGeom.pathFor(`${from}${OD_KEY_SEP}${to}`) || null;
 }
 function positionAlongPath(path, t2) {
   const { coords, cum, total } = path;
@@ -54511,6 +54516,21 @@ function positionAlongPath(path, t2) {
   const segLen = cum[hi] - cum[lo] || 1e-9;
   const f2 = (target - cum[lo]) / segLen;
   const a2 = coords[lo];
+  const b2 = coords[hi];
+  return [a2[0] + (b2[0] - a2[0]) * f2, a2[1] + (b2[1] - a2[1]) * f2];
+}
+function advanceAlongPath(path, t2, dot5) {
+  const { coords, cum, total } = path;
+  const target = Math.max(0, Math.min(1, t2)) * total;
+  let seg = dot5.seg || 0;
+  if (seg < 0 || seg >= cum.length - 1) seg = 0;
+  while (seg < cum.length - 2 && cum[seg + 1] <= target) seg += 1;
+  while (seg > 0 && cum[seg] > target) seg -= 1;
+  dot5.seg = seg;
+  const hi = seg + 1;
+  const segLen = cum[hi] - cum[seg] || 1e-9;
+  const f2 = (target - cum[seg]) / segLen;
+  const a2 = coords[seg];
   const b2 = coords[hi];
   return [a2[0] + (b2[0] - a2[0]) * f2, a2[1] + (b2[1] - a2[1]) * f2];
 }
@@ -55694,13 +55714,20 @@ function render({ model, el }) {
       )
     );
     const cid = ctx2.resCluster && ctx2.resCluster.size ? ctx2.resCluster.get(from) ?? 0 : ctx2.stationCluster ? ctx2.stationCluster.get(from) : null;
+    const color = clusterRgbFromId(cid != null ? cid : 0, ctx2.palRgb);
     return {
       path,
       o: from,
       // origin station name — lets a NBHD-size change recolor the in-flight pool
       bornMs: performance.now(),
       lifeMs: lifeSec * 1e3,
-      color: clusterRgbFromId(cid != null ? cid : 0, ctx2.palRgb),
+      color,
+      // Opaque RGBA baked at spawn: the layer reads this statically (no
+      // per-frame accessor work); the zoom fade rides on the layer `opacity`
+      // uniform instead. `seg` tracks the dot's current polyline segment so
+      // aging resumes from there instead of binary-searching each frame.
+      rgba: [color[0], color[1], color[2], 255],
+      seg: 0,
       position: positionAlongPath(path, 0)
     };
   };
@@ -55776,7 +55803,7 @@ function render({ model, el }) {
       const dot5 = pool[i2];
       const u2 = (now - dot5.bornMs) / dot5.lifeMs;
       if (u2 >= 1) continue;
-      const pos = positionAlongPath(dot5.path, u2);
+      const pos = advanceAlongPath(dot5.path, u2, dot5);
       dot5.position[0] = pos[0];
       dot5.position[1] = pos[1];
       pool[w2] = dot5;
@@ -55815,19 +55842,22 @@ function render({ model, el }) {
       radiusUnits: "pixels",
       radiusMinPixels: 0.6,
       radiusMaxPixels: 6,
+      // Zoom fade as a layer-level uniform (GPU-side), not per-dot alpha:
+      // colors are baked opaque at spawn, so deck.gl never re-runs the
+      // getFillColor accessor for the pool's tens of thousands of dots.
+      opacity: zoomFade,
       getRadius: () => {
         const m2 = Number(store.ride_dot_scale.get()) || 1;
         return REAL_RIDE_DOT_RADIUS_PX * m2;
       },
       getPosition: (d2) => d2.position,
-      getFillColor: (d2) => [d2.color[0], d2.color[1], d2.color[2], Math.round(235 * zoomFade)],
+      getFillColor: (d2) => d2.rgba,
       // No dark casing: each dot is a solid fill in its origin station's
       // neighborhood color (assigned at spawn via clusterRgbFromId), so the
       // whole dot reads as the origin's cluster rather than a black-ringed
       // speck on top of the red street lines.
       updateTriggers: {
         getPosition: realRidesFrame,
-        getFillColor: realRidesFrame,
         getRadius: store.ride_dot_scale.get()
       }
     });
@@ -55921,7 +55951,9 @@ function render({ model, el }) {
       if (realPlayer.lastResKey !== void 0 && realPlayer.lastResKey !== resKey) {
         for (const dot5 of realPlayer.pool) {
           const cid = resCluster.size ? resCluster.get(dot5.o) ?? 0 : null;
-          dot5.color = clusterRgbFromId(cid != null ? cid : 0, palRgb);
+          const c2 = clusterRgbFromId(cid != null ? cid : 0, palRgb);
+          dot5.color = c2;
+          dot5.rgba = [c2[0], c2[1], c2[2], 255];
         }
       }
       realPlayer.lastResKey = resKey;
@@ -56471,6 +56503,8 @@ function render({ model, el }) {
     store.selection_kind
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
   let ridesRaf = 0;
+  let lastRidesFrameMs = 0;
+  let lastUiHour = -1;
   const updatePlayerUi = () => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
     if (!isValidRidesPayload(p2)) return;
@@ -56478,6 +56512,8 @@ function render({ model, el }) {
       0,
       Math.min((Number(p2.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600))
     );
+    if (hour === lastUiHour) return;
+    lastUiHour = hour;
     if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
     playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + hour * 3600);
   };
@@ -56492,6 +56528,12 @@ function render({ model, el }) {
     if (!deck) return;
     const realOn = store.show_real_rides.get() && realRidesCtx.active;
     if (!realOn) return;
+    const nowMs = performance.now();
+    if (nowMs - lastRidesFrameMs < REAL_RIDE_FRAME_INTERVAL_MS) {
+      ridesRaf = requestAnimationFrame(ridesTick);
+      return;
+    }
+    lastRidesFrameMs = nowMs;
     try {
       const extraLayers = [];
       const realLayer = makeRealRidesLayer();
