@@ -40,6 +40,21 @@ from pathlib import Path
 _DATASET_GLOBS = ("*.parquet", "*.json", "manifest.json", "index.json")
 _REGISTRY_FILES = ("months.json", "years.json", "rides.json")
 
+# GitHub's pre-receive hook rejects any push containing a file over 100 MB —
+# the nyc year routes.parquet sidecars (104-112 MB) hit this and stay HF-only.
+# Skip (and warn about) anything above this so a sync never stages a file the
+# mirror cannot push. Matches the weekly Action's `find -size +95M` guard.
+_MAX_SYNC_BYTES = 95 * 1024 * 1024
+
+
+def _copy_one(src: Path, dest: Path) -> bool:
+    """Copy one file, skipping (with a warning) anything over the size limit."""
+    if src.stat().st_size > _MAX_SYNC_BYTES:
+        print(f"  skip (over {_MAX_SYNC_BYTES // (1024 * 1024)} MiB, GitHub push limit): {src}")
+        return False
+    shutil.copy2(src, dest)
+    return True
+
 
 def _sync_dir(src: Path, dest: Path) -> None:
     """Copy the dataset files of ``src`` into ``dest`` (rsync when present)."""
@@ -48,6 +63,7 @@ def _sync_dir(src: Path, dest: Path) -> None:
         cmd = [
             "rsync",
             "-a",
+            f"--max-size={_MAX_SYNC_BYTES // (1024 * 1024)}m",
             *[f"--include={g}" for g in _DATASET_GLOBS],
             "--exclude=*",
             f"{src}/",
@@ -57,7 +73,7 @@ def _sync_dir(src: Path, dest: Path) -> None:
         return
     for pattern in _DATASET_GLOBS:
         for f in src.glob(pattern):
-            shutil.copy2(f, dest / f.name)
+            _copy_one(f, dest / f.name)
 
 
 def sync(data_root: Path, repo: Path, cities: list[str] | None = None) -> list[str]:
@@ -97,8 +113,7 @@ def sync(data_root: Path, repo: Path, cities: list[str] | None = None) -> list[s
             changed.append(f"{city.name}/infra")
         for reg in _REGISTRY_FILES:
             f = city / reg
-            if f.exists():
-                shutil.copy2(f, repo / city.name / reg)
+            if f.exists() and _copy_one(f, repo / city.name / reg):
                 changed.append(f"{city.name}/{reg}")
     # Neighborhood reference points (shared, not per-city).
     refs = data_root / "neighborhood_refs"
