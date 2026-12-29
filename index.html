@@ -271,7 +271,9 @@
             loading="lazy" allow="fullscreen"></iframe>
   </div>
   <p style="font-size: 0.88rem; color: var(--fg-muted); margin-top: 10px;">
-    The dropdowns swap city and view mode. Each option loads a small page whose
+    Pick a <strong>city</strong>, jump to a <strong>year</strong>, then fine-tune
+    the <strong>month</strong> &mdash; or choose <em>Whole year</em> for the
+    year-aggregated view. Each option loads a small page whose
     <code>parquet_url</code> traitlet streams <code>data/&lt;city&gt;/2026-03/</code> over HTTP
     range requests. Use the <strong>Routes</strong> toggle to switch the
     street-level traffic overlays on and off; the gray underlay frames them with
@@ -369,7 +371,7 @@
       all.value = '';
       all.textContent = 'Whole year';
       all.disabled = !yearSet[y];
-      ok[''] = !yearSet[y];
+      ok[''] = Boolean(yearSet[y]);
       month.appendChild(all);
       for (var m = 1; m <= 12; m += 1) {
         var mm = pad2(m);
