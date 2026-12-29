@@ -260,7 +260,34 @@
     color: var(--fg-muted);
     font-size: 0.88rem;
   }
-</style>
+  /* --- network growth (homepage, under the city cards) --- */
+  .gp-panel {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow);
+    padding: 12px 16px 8px;
+    margin: 0 0 14px;
+  }
+  .gp-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 4px; }
+  .gp-title { font-weight: 650; font-size: 0.95rem; }
+  .gp-unit { font-size: 0.78rem; color: var(--fg-muted); }
+  .gp-note { font-size: 0.78rem; color: var(--fg-muted); margin-left: auto; }
+  .gp-chart { width: 100%; }
+  .gp-chart svg { display: block; width: 100%; height: auto; }
+  .gp-grid { stroke: var(--border); stroke-width: 1; }
+  .gp-axis { fill: var(--fg-muted); font-size: 10px; }
+  .gp-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .gp-cross { stroke: var(--fg-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+  .gp-legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 2px 0 6px; }
+  .gp-key {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem;
+    cursor: pointer; user-select: none; color: var(--fg);
+  }
+  .gp-key i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+  .gp-key.off { opacity: 0.4; }
+  .gp-key.off i { background: #c8ccd2 !important; }
+  .gp-foot { font-size: 0.8rem; color: var(--fg-muted); }</style>
 </head>
 
 <body>
@@ -601,7 +628,185 @@
 
     sel.addEventListener('change', reloadCity);
     mode.addEventListener('change', refresh);
-    reloadCity();
+    // ---- network growth: stations + rides-per-month (+ derived per-station,
+    // ---- per-capita), one line per city, under the city cards ----
+    var CITIES = [
+      { id: 'boston', name: 'Boston', color: '#0072B2', pop: 675647 },
+      { id: 'nyc', name: 'New York', color: '#009E73', pop: 8804190 },
+      { id: 'dc', name: 'Washington, DC', color: '#D55E00', pop: 689545 },
+      { id: 'chicago', name: 'Chicago', color: '#E69F00', pop: 2746382 },
+    ];
+    var growthData = {};   // city -> {rides:{ym:n}, stations:{ym:n}}
+    var growthMonths = []; // union of published months, oldest first
+    var hidden = {};       // city id -> true (legend toggled off)
+    var GP_W = 1000, GP_H = 240, GP_PL = 56, GP_PR = 14, GP_PT = 12, GP_PB = 26;
+
+    function gpVal(ym, metric) {
+      return CITIES.map(function (c) {
+        var d = growthData[c.id] || {};
+        var rides = d.rides && d.rides[ym];
+        var stations = d.stations && d.stations[ym];
+        if (metric === 'rides') return typeof rides === 'number' ? rides : null;
+        if (metric === 'stations') return typeof stations === 'number' ? stations : null;
+        if (metric === 'rps') {
+          return typeof rides === 'number' && typeof stations === 'number' && stations > 0
+            ? rides / stations : null;
+        }
+        if (metric === 'rpc') return typeof rides === 'number' ? rides / c.pop : null;
+        return null;
+      });
+    }
+
+    function gpMax(metric) {
+      var max = 0;
+      growthMonths.forEach(function (ym) {
+        gpVal(ym, metric).forEach(function (v) { if (v != null && v > max) max = v; });
+      });
+      return max;
+    }
+
+    function gpNiceCeil(max) {
+      if (!(max > 0)) return 1;
+      var mag = Math.pow(10, Math.floor(Math.log10(max)));
+      return Math.ceil(max / mag) * mag;
+    }
+
+    function gpFmt(n) {
+      if (n == null) return '';
+      var a = Math.abs(n);
+      if (a >= 1e6) return (n / 1e6).toFixed(1) + 'M';
+      if (a >= 1e3) return Math.round(n / 1e3) + 'k';
+      if (a >= 1) return String(Math.round(n));
+      return n.toFixed(2);
+    }
+
+    function gpX(i) {
+      var n = growthMonths.length;
+      var span = GP_W - GP_PL - GP_PR;
+      return GP_PL + (n <= 1 ? span / 2 : (i / (n - 1)) * span);
+    }
+    function gpY(v, max) {
+      var inner = GP_H - GP_PT - GP_PB;
+      return GP_PT + inner - (v / max) * inner;
+    }    // Build one SVG line chart. Splits the polyline into contiguous segments
+    // so missing months (gaps) break the line instead of bridging misleadingly.
+    function gpRender(metric, max, svgEl) {
+      var parts = [];
+      var x, i, y;
+      for (i = 0; i <= 4; i += 1) {
+        y = gpY((max / 4) * i, max);
+        parts.push('<line class="gp-grid" x1="' + GP_PL + '" y1="' + y.toFixed(1) +
+          '" x2="' + (GP_W - GP_PR) + '" y2="' + y.toFixed(1) + '"/>');
+        parts.push('<text class="gp-axis" x="' + (GP_PL - 6) + '" y="' + (y + 3).toFixed(1) +
+          '" text-anchor="end">' + gpFmt((max / 4) * i) + '</text>');
+      }
+      var firstYear = growthMonths.length ? growthMonths[0].slice(0, 4) : '';
+      var lastYear = growthMonths.length ? growthMonths[growthMonths.length - 1].slice(0, 4) : '';
+      parts.push('<text class="gp-axis" x="' + GP_PL + '" y="' + (GP_H - 8) + '">' + firstYear + '</text>');
+      parts.push('<text class="gp-axis" x="' + (GP_W - GP_PR) + '" y="' + (GP_H - 8) +
+        '" text-anchor="end">' + lastYear + '</text>');
+
+      CITIES.forEach(function (city, idx) {
+        if (hidden[city.id]) return;
+        var vals = growthMonths.map(function (ym) { return gpVal(ym, metric)[idx]; });
+        var d = '';
+        var open = false;
+        for (i = 0; i < vals.length; i += 1) {
+          if (vals[i] == null) { open = false; continue; }
+          x = gpX(i); y = gpY(vals[i], max);
+          d += (open ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1) + ' ';
+          open = true;
+        }
+        if (d) parts.push('<path class="gp-line" stroke="' + city.color + '" d="' + d.trim() + '"/>');
+      });
+      parts.push('<line class="gp-cross" id="gp-cross-' + metric + '" x1="0" y1="' + GP_PT +
+        '" x2="0" y2="' + (GP_H - GP_PB) + '" style="display:none"/>');
+      svgEl.innerHTML = '<svg viewBox="0 0 ' + GP_W + ' ' + GP_H + '" preserveAspectRatio="none" ' +
+        'role="img" aria-label="' + metric + ' over time">' + parts.join('') + '</svg>';
+    }
+
+    function gpTipHtml(ym, metric) {
+      var rows = CITIES.map(function (city, idx) {
+        if (hidden[city.id]) return '';
+        var v = gpVal(ym, metric)[idx];
+        return '<div><span style="color:' + city.color + '">&#9632;</span> ' + city.name +
+          ': <strong>' + (v == null ? 'n/a' : gpFmt(v)) + '</strong></div>';
+      }).join('');
+      return '<strong>' + monthLabel(ym) + '</strong>' + rows;
+    }
+
+    function gpBindHover(metric) {
+      var host = document.getElementById('gp-' + metric);
+      var cross = document.getElementById('gp-cross-' + metric);
+      var svg = host.querySelector('svg');
+      if (!svg) return;
+      svg.addEventListener('mousemove', function (e) {
+        var rect = svg.getBoundingClientRect();
+        var fx = (e.clientX - rect.left) / rect.width * GP_W;
+        var n = growthMonths.length;
+        if (n < 1) return;
+        var i = Math.round((fx - GP_PL) / ((GP_W - GP_PL - GP_PR) / Math.max(1, n - 1)));
+        i = Math.max(0, Math.min(n - 1, i));
+        if (cross) { cross.setAttribute('x1', gpX(i)); cross.setAttribute('x2', gpX(i)); cross.style.display = ''; }
+        tip.innerHTML = gpTipHtml(growthMonths[i], metric);
+        tip.style.display = 'block';
+        tip.style.left = (e.clientX + 14) + 'px';
+        tip.style.top = (e.clientY + 16) + 'px';
+      });
+      svg.addEventListener('mouseleave', function () {
+        tip.style.display = 'none';
+        if (cross) cross.style.display = 'none';
+      });
+    }
+
+    function renderGrowth() {
+      if (!growthMonths.length) return;
+      ['stations', 'rides', 'rps', 'rpc'].forEach(function (metric) {
+        gpRender(metric, gpNiceCeil(gpMax(metric)), document.getElementById('gp-' + metric));
+        gpBindHover(metric);
+      });
+      document.getElementById('gp-units-stations').textContent = 'active stations';
+      document.getElementById('gp-units-rides').textContent = 'rides / month';
+      var cov = CITIES.map(function (c) {
+        var ms = Object.keys((growthData[c.id] || {}).rides || {}).sort();
+        return c.name + ' ' + (ms[0] || '?') + '&ndash;' + (ms[ms.length - 1] || '?');
+      });
+      document.getElementById('gp-coverage').innerHTML = 'Coverage: ' + cov.join(' &middot; ');
+    }
+
+    function renderGrowthLegend() {
+      var el = document.getElementById('gp-legend');
+      el.textContent = '';
+      CITIES.forEach(function (city) {
+        var key = document.createElement('span');
+        key.className = 'gp-key' + (hidden[city.id] ? ' off' : '');
+        key.innerHTML = '<i style="background:' + city.color + '"></i>' + city.name;
+        key.addEventListener('click', function () {
+          hidden[city.id] = !hidden[city.id];
+          renderGrowthLegend();
+          renderGrowth();
+        });
+        el.appendChild(key);
+      });
+    }
+
+    function loadGrowth() {
+      Promise.all(CITIES.map(function (c) {
+        return fetchJson([DATA_BASE + '/' + c.id + '/rides.json', 'data/' + c.id + '/rides.json']);
+      })).then(function (results) {
+        growthData = {};
+        var seen = {};
+        CITIES.forEach(function (c, i) {
+          var d = results[i] || {};
+          growthData[c.id] = { rides: d.rides || {}, stations: d.stations || {} };
+          Object.keys(growthData[c.id].rides).forEach(function (ym) { seen[ym] = true; });
+        });
+        growthMonths = Object.keys(seen).sort();
+        renderGrowthLegend();
+        renderGrowth();
+      });
+    }    reloadCity();
+    loadGrowth();
   })();
 </script>
 
@@ -632,6 +837,32 @@
 </section>
 
 <section>
+  <h2>Network growth across the four cities</h2>
+  <p>
+    Station counts and monthly rides for Boston, New York, Washington DC, and Chicago,
+    2015&ndash;present, from the processed registries (<code>rides.json</code>). Per-capita
+    uses each city's resident population (2020 U.S. census). Hover for exact values;
+    toggle cities in the legend. Full charts on the <a href="growth.html">growth page &rarr;</a>.
+  </p>
+  <div class="gp-panel">
+    <div class="gp-head"><span class="gp-title">Stations</span><span class="gp-unit" id="gp-units-stations"></span></div>
+    <div class="gp-chart" id="gp-stations"></div>
+  </div>
+  <div class="gp-panel">
+    <div class="gp-head"><span class="gp-title">Rides per month</span><span class="gp-unit" id="gp-units-rides"></span></div>
+    <div class="gp-chart" id="gp-rides"></div>
+  </div>
+  <div class="gp-panel">
+    <div class="gp-head"><span class="gp-title">Rides per station</span><span class="gp-unit" id="gp-units-rps"></span><span class="gp-note">monthly rides &divide; active stations</span></div>
+    <div class="gp-chart" id="gp-rps"></div>
+  </div>
+  <div class="gp-panel">
+    <div class="gp-head"><span class="gp-title">Rides per capita</span><span class="gp-unit" id="gp-units-rpc"></span><span class="gp-note">monthly rides &divide; city population</span></div>
+    <div class="gp-chart" id="gp-rpc"></div>
+  </div>
+  <div class="gp-legend" id="gp-legend"></div>
+  <div class="gp-foot" id="gp-coverage"></div>
+</section><section>
   <h2>How the API works</h2>
   <p>
     The Python package fetches data straight from each city's S3 bucket and returns
