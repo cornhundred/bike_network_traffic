@@ -93,6 +93,15 @@ publish() {
   else
     log "hf upload FAILED: $rel (retried on a later run)"
   fi
+}
+
+rm_raw_month() {
+  # Drop the month's downloaded trip archives (zip + extracted); the OSM
+  # graph + infra caches are untouched.
+  find "$HOME/.cache/bike_network_traffic/$1" -maxdepth 1 -name "$2-*" \
+    -exec rm -rf {} + 2>/dev/null || true
+}
+
 for city in $CITIES; do
   log "=== $city ==="
   months=$($PY -c "
@@ -190,11 +199,3 @@ for y, m in list_available_months('$city'):
   log "=== $city done ==="
 done
 log "BACKLOG RUN COMPLETE"
-}
-
-rm_raw_month() {
-  # Drop the month's downloaded trip archives (zip + extracted); the OSM
-  # graph + infra caches are untouched.
-  find "$HOME/.cache/bike_network_traffic/$1" -maxdepth 1 -name "$2-*" \
-    -exec rm -rf {} + 2>/dev/null || true
-}
