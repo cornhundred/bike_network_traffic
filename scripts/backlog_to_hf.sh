@@ -134,8 +134,29 @@ for y, m in list_available_months('$city'):
 
     # ---- year step: aggregate, publish, then reclaim the month sidecars ----
     ydir="data/$city/years/$year"
-    if [ ! -f "$ydir/manifest.json" ]; then
-      free=$(free_gb)
+    free=$(free_gb)
+    # Existing year sidecars may be partial (a month failed on an earlier
+    # run), and the local month sidecars for published months were reclaimed
+    # then — re-aggregate the whole year from raw trips (annual zip for
+    # pre-2024 NYC) whenever the manifest's month list doesn't cover every
+    # published month of the year.
+    need_reagg=0
+    if [ -f "$ydir/manifest.json" ]; then
+      expected=$(echo "$months" | grep "^$year-" | cut -d- -f2 | paste -sd, -)
+      if ! $PY -c 'import json, sys; man = json.load(open(sys.argv[1])); exp = {int(x) for x in sys.argv[2].split(",") if x}; sys.exit(0 if set(man.get("months", [])) == exp else 1)' "$ydir/manifest.json" "$expected"; then
+        need_reagg=1
+      fi
+    fi
+    if [ "$need_reagg" -eq 1 ]; then
+      if [ "$free" -ge "$MIN_FREE_GB" ]; then
+        log "$year: year sidecars partial — re-aggregating year from trips"
+        $PY scripts/export_year_parquet.py "$city" "$year" --from-trips \
+          --force-rerun --data-base "$HF_BASE" --map-only-page \
+          || log "$year: YEAR RE-AGGREGATION FAILED"
+      else
+        log "$year: re-aggregation SKIPPED — low disk"
+      fi
+    elif [ ! -f "$ydir/manifest.json" ]; then
       if [ "$free" -ge "$MIN_FREE_GB" ]; then
         log "$year: aggregating year sidecars"
         $PY scripts/export_year_parquet.py "$city" "$year" \

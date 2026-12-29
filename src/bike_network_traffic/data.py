@@ -319,7 +319,10 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     """Extract any CSVs in ``archive_path`` next to it (cached) and return their paths.
 
     Bare-``.csv`` archives (months published without a zip, e.g. Bluebikes
-    2026-09) are returned as-is — the cached file *is* the CSV.
+    2026-09) are returned as-is — the cached file *is* the CSV. Annual Citi
+    Bike archives nest the monthly archives inside the year zip (2020-2023
+    bundle one ``YYYYMM-citibike-tripdata.zip`` per month), so nested zips
+    are extracted one level deep and their CSVs collected too.
     """
     if not zipfile.is_zipfile(archive_path):
         if archive_path.suffix.lower() == ".csv":
@@ -332,16 +335,30 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     out_dir = out_dir.parent / (out_dir.name + "_extracted")
     if not out_dir.exists():
         out_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(zip_path) as zf:
+
+        def _write_csvs(zf: zipfile.ZipFile, dest_dir: Path) -> list[Path]:
+            """Write every CSV in ``zf`` into ``dest_dir``; return nested zip paths."""
+            nested: list[Path] = []
             for name in zf.namelist():
                 base = os.path.basename(name)
                 # Skip MACOSX resource forks and directories.
                 if not base or name.startswith("__MACOSX/") or base.startswith("._"):
                     continue
-                if not name.lower().endswith(".csv"):
-                    continue
-                with zf.open(name) as src, open(out_dir / base, "wb") as dst:
-                    dst.write(src.read())
+                if name.lower().endswith(".csv"):
+                    with zf.open(name) as src, open(dest_dir / base, "wb") as dst:
+                        dst.write(src.read())
+                elif name.lower().endswith(".zip"):
+                    nested.append(dest_dir / base)
+                    with zf.open(name) as src, open(dest_dir / base, "wb") as dst:
+                        dst.write(src.read())
+            return nested
+
+        with zipfile.ZipFile(zip_path) as zf:
+            nested = _write_csvs(zf, out_dir)
+        for inner in nested:
+            if zipfile.is_zipfile(inner):
+                with zipfile.ZipFile(inner) as zf:
+                    _write_csvs(zf, out_dir)
     return sorted(out_dir.glob("*.csv"))
 
 
@@ -412,9 +429,12 @@ _TRIP_COLUMNS = (
 # ``starttime``/``stoptime``. Whichever is present is normalized to
 # ``start_time``/``end_time`` (parsed datetimes).
 _TRIP_START_TIME_CANDIDATES = ("started_at", "starttime", "start time")
-_TRIP_END_TIME_CANDIDATES = ("ended_at", "stoptime", "end time")
+_TRIP_END_TIME_CANDIDATES = ("ended_at", "stoptime", "end time", "stop time")
 
 # Map legacy column names (pre-2020 NYC/Boston, pre-2018 DC) onto the modern schema.
+# Keys are matched case-insensitively: early Citi Bike CSVs use Title Case
+# headers ("Start Station ID", "Start Station Latitude", ...), later ones
+# lowercase ("start station id"), and the modern files use snake_case.
 _LEGACY_RENAME = {
     "start station id": "start_station_id",
     "start station name": "start_station_name",
@@ -430,13 +450,14 @@ _LEGACY_RENAME = {
     "to_station_id": "end_station_id",
     "to_station_name": "end_station_name",
 }
+_LEGACY_RENAME_LC = {k.lower(): v for k, v in _LEGACY_RENAME.items()}
 
 
 def _read_trip_csv(path: Path) -> pd.DataFrame:
     import pandas as pd
 
     df = pd.read_csv(path, low_memory=False)
-    df = df.rename(columns={c: _LEGACY_RENAME.get(c, c) for c in df.columns})
+    df = df.rename(columns={c: _LEGACY_RENAME_LC.get(str(c).lower(), c) for c in df.columns})
     missing = [c for c in _TRIP_COLUMNS if c not in df.columns]
     if missing:
         # Older Divvy/NYC files can be missing lat/lng entirely; in that case the
@@ -446,11 +467,12 @@ def _read_trip_csv(path: Path) -> pd.DataFrame:
             f"{path.name}: missing required columns {missing}. Got: {list(df.columns)[:20]}"
         )
     out = df[list(_TRIP_COLUMNS)].copy()
+    by_lower = {str(c).lower(): c for c in df.columns}
     for candidates, canonical in (
         (_TRIP_START_TIME_CANDIDATES, "start_time"),
         (_TRIP_END_TIME_CANDIDATES, "end_time"),
     ):
-        source = next((c for c in candidates if c in df.columns), None)
+        source = next((by_lower[c.lower()] for c in candidates if c.lower() in by_lower), None)
         if source is not None:
             out[canonical] = pd.to_datetime(df[source], errors="coerce")
     return out

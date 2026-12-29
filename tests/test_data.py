@@ -28,6 +28,52 @@ def test_extract_csvs_bare_csv_passthrough(tmp_path):
     assert _extract_csvs(c) == [c]
 
 
+def test_extract_csvs_nested_monthly_zips(tmp_path):
+    """Annual Citi Bike zips nest one YYYYMM zip per month (2020-2023)."""
+    import io
+
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w") as zf:
+        zf.writestr("202001-citibike-tripdata.csv", "a,b\n1,2\n")
+    outer = tmp_path / "2020-citibike-tripdata.zip"
+    with zipfile.ZipFile(outer, "w") as zf:
+        zf.writestr("2020-citibike-tripdata/202001-citibike-tripdata.zip", inner.getvalue())
+        zf.writestr("2020-citibike-tripdata/202002-citibike-tripdata.csv", "a,b\n3,4\n")
+    out = _extract_csvs(outer)
+    assert sorted(p.name for p in out) == [
+        "202001-citibike-tripdata.csv",
+        "202002-citibike-tripdata.csv",
+    ]
+
+
+def test_read_trip_csv_title_case_headers(tmp_path):
+    """Early Citi Bike CSVs use Title Case headers + Start/Stop Time."""
+    from bike_network_traffic.data import _read_trip_csv
+
+    p = tmp_path / "201610-citibike-tripdata_1.csv"
+    p.write_text(
+        "Trip Duration,Start Time,Stop Time,Start Station ID,Start Station Name,"
+        "Start Station Latitude,Start Station Longitude,End Station ID,"
+        "End Station Name,End Station Latitude,End Station Longitude,Bike ID\n"
+        "600,2016-10-01 00:01:00,2016-10-01 00:11:00,504,1 Ave & E 16 St,"
+        "40.732219,-73.981666,2003,1 Ave & E 18 St,40.733812,-73.980544,12345\n"
+    )
+    df = _read_trip_csv(p)
+    assert list(df.columns)[:8] == [
+        "start_station_id",
+        "start_station_name",
+        "start_lat",
+        "start_lng",
+        "end_station_id",
+        "end_station_name",
+        "end_lat",
+        "end_lng",
+    ]
+    assert df.loc[0, "start_station_name"] == "1 Ave & E 16 St"
+    assert str(df.loc[0, "start_time"]) == "2016-10-01 00:01:00"
+    assert str(df.loc[0, "end_time"]) == "2016-10-01 00:11:00"
+
+
 def test_extract_csvs_rejects_non_archive(tmp_path):
     bad = tmp_path / "thing.bin"
     bad.write_bytes(b"\x00\x01")
