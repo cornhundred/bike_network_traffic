@@ -115,6 +115,11 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 # Month registry for the homepage dropdown (data/<city>/months.json):
 .venv/bin/python scripts/write_month_registry.py [city ...]
 
+# Per-month metric registry (data/<city>/rides.json: n_rides + station counts
+# from each month's manifest — drives the homepage timeline bar lengths and
+# the growth.html line charts; monotonic, so re-runs never drop months):
+.venv/bin/python scripts/write_rides_registry.py [city ...]
+
 # Year-aggregated sidecars + pages (aggregates the year's month sidecar OD
 # volumes, re-routes over the same cached graph, writes
 # data/<city>/years/<YYYY>/ + demo pages + years.json; partial years OK):
@@ -261,6 +266,8 @@ scripts/
   backfill_recent.sh         newest-first multi-month backfill with a free-disk
                              guard + per-month trip-cache cleanup (local boxes)
   write_month_registry.py    data/<city>/months.json for the homepage month dropdown
+  write_rides_registry.py    data/<city>/rides.json — per-month n_rides + station
+                             counts (homepage timeline bars + growth.html charts)
   stream_routes_example.html browser demo: reads routes.parquet over HTTP
                 range requests with hyparquet (serve repo, open the page)
 tests/          pytest, synthetic data only — tests must never hit the network
@@ -276,6 +283,9 @@ build_htmls.ipynb          regenerates the older full-analysis pages (*.html) �
 index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
               / Map only) iframing the per-city sidecar demo pages under
               data/<city>/<YYYY-MM>/; served as-is by GitHub Pages
+growth.html   network-growth line charts (stations + rides/month per city;
+              log/linear toggle, legend toggles, 5-min refetch) reading the
+              same rides.json registries from the HF mirror
 ```
 
 ## Data flow (Python -> widget)
