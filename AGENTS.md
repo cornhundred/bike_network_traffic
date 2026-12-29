@@ -15,7 +15,7 @@ anywidget deck.gl map linked to the clustergram.
 ## Where state lives (read this first)
 
 - **GitHub (`bike_network_traffic`, this repo) = app logic + deployment
-  output only.** Code, `js/`, tests, workflows, static shell pages
+  output only.** Code, `js/`, tests, static shell pages
   (`index.html`, `growth.html`, `engineering.html`, `quad_view.html`), and the
   generated `data/<city>/<YYYY-MM>/demo_*.html` pages that GitHub Pages
   serves. Demo pages are build output, not state: they stream their data
@@ -91,13 +91,14 @@ Bike-infrastructure snapshot registry (the gray track-bookend layer):
 # PROTECTED/PAINTED/GAPS text buttons (Celldega clerk-button style) toggle
 # the groups — PROTECTED + PAINTED on by default, GAPS (the orange proposal
 # layer) off; the Lanes slider scales every alpha. The monthly
-# export-infra-snapshot workflow appends a snapshot per city on the 1st —
-# the forward-log. A true historical *backlog* needs history-aware OSM data
-# (planet-with-history + osmium time-filter) or city open-data bike-lane GIS
-# with construction dates; Overpass cannot time-travel.
+# Appending a snapshot per city each month is the forward-log — run
+# `export_bike_infra.py` locally (monthly, no CI) and upload with
+# `sync_data_repo.py --hf`. A true historical *backlog* needs history-aware
+# OSM data (planet-with-history + osmium time-filter) or city open-data
+# bike-lane GIS with construction dates; Overpass cannot time-travel.
 # 2026-12 snapshots: boston 11.5k / nyc 12.8k / chicago 9.3k / dc 7.8k ways.
-# Snapshots are state: the monthly workflow uploads them to HF (sync_data_repo
-# --hf), never commits them — data/<city>/infra/ is gitignored.
+# Snapshots are state: upload them to HF (sync_data_repo --hf), never commit
+# them — data/<city>/infra/ is gitignored.
 
 # "Gaps in the bike-lane network" candidates (the widget's bright-orange
 # GAPS layer — orange is the complement of the bike-lane green): high-traffic
@@ -171,7 +172,7 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 .venv/bin/python scripts/sync_data_repo.py --hf [--cities boston dc]
 # Verify a local checkout against HF (0 missing = safe to retire it):
 .venv/bin/python scripts/check_hf_parity.py
-# GitHub Actions upload with secrets.HF_TOKEN (installs hf, hf auth login).
+# Uploads are local-only (`hf auth login` once; no CI — see below).
 # Trip-mile shares on bike infra / protected lanes per month:
 .venv/bin/python scripts/export_infra_coverage.py nyc 2013 6
 # -> data/<city>/<YYYY-MM>/infra_coverage.json + data/<city>/infra_coverage.json
@@ -179,10 +180,31 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 #    infra_coverage.py caveat). backlog_to_hf.sh computes it per month.
 ```
 
-The `export-parquet` GitHub Actions workflow does the same on a manual
-dispatch: uploads the sidecars to HF (`sync_data_repo.py --hf`, needs
-`secrets.HF_TOKEN`) and commits only the demo pages under
-`data/<city>/<YYYY-MM>/`.
+## Monthly update (local-only — no CI)
+
+GitHub Actions was tried as a candidate for the monthly refresh and dropped
+before ever running: the exports are compute-heavy (a month's routing +
+year aggregation over a full OSM graph, annual-zip downloads up to 1.6 GB),
+which is a poor fit for free-tier runners, and writing to HF from CI needs a
+`secrets.HF_TOKEN` plus `hf auth login` plumbing that was never validated.
+Everything runs locally on the maintainer's machine (cached OSM graphs,
+`hf` CLI already authenticated) instead:
+
+```bash
+# 1. Preview what's new (published-but-not-yet-exported, per city):
+.venv/bin/python scripts/build_backlog.py nyc --missing-only --dry-run
+# 2. Process everything missing, oldest first, HF as the storage home
+#    (skips months already on HF via a manifest HEAD check; exports sidecars
+#    + demo pages, GAPS + infra coverage, year aggregates, registries,
+#    publishes to HF, commits+pushes demo pages, reclaims local sidecars):
+nohup sh scripts/backlog_to_hf.sh nyc boston dc chicago > /tmp/backlog.log 2>&1 &
+#    Ad-hoc single month instead: build_backlog.py <city> --year Y --month M
+#    --pages-relative (streams from the HF --data-base), then the step-2/3
+#    commands below for that month.
+# 3. Monthly infra snapshot (forward-log; Overpass only, no trip data):
+.venv/bin/python scripts/export_bike_infra.py nyc --month <YYYY-MM>
+.venv/bin/python scripts/sync_data_repo.py --hf --cities nyc
+```
 
 Backfill several months at once with `scripts/build_backlog.py`, which loops
 `export_month_parquet.py` and skips months whose sidecars already exist
@@ -192,15 +214,7 @@ Backfill several months at once with `scripts/build_backlog.py`, which loops
 .venv/bin/python scripts/build_backlog.py boston --last 6        # 6 most recent months
 .venv/bin/python scripts/build_backlog.py dc --from 2025-01 --all  # everything since 2025-01
 .venv/bin/python scripts/build_backlog.py nyc --missing-only --dry-run  # what's unpublished?
-# --missing-only = published-but-not-yet-exported (the scheduled automation's mode)
 ```
-
-The `export-parquet-new-months` GitHub Actions workflow runs weekly (and on
-manual dispatch): per city it runs `build_backlog.py --missing-only` to detect
-newly-published months, exports them, uploads the sidecars to HF, and commits
-only the demo pages — the "process new data as it arrives" automation.
-Dispatch it with `last: 1` to build only the newest missing month (fast);
-the weekly cron builds everything missing.
 
 Rebuild the static gallery pages (executes `build_widget_htmls.ipynb`, which
 runs one embedded notebook per city and exports via nbconvert; ~4 min total
@@ -330,15 +344,8 @@ scripts/
   stream_routes_example.html browser demo: reads routes.parquet over HTTP
                 range requests with hyparquet (serve repo, open the page)
 tests/          pytest, synthetic data only — tests must never hit the network
-.github/workflows/export-parquet.yml  manual-dispatch build of a month's
-                sidecars -> HF upload + demo pages committed under
-                data/<city>/<YYYY-MM>/
-.github/workflows/export-parquet-new-months.yml  weekly + dispatch: export
-                newly-published months per city (build_backlog --missing-only)
-                -> HF upload + demo pages committed
-.github/workflows/export-infra-snapshot.yml  monthly + dispatch: append a
-                bike-infrastructure OSM snapshot per city and upload it to HF
-                (forward-log; snapshots are never committed)
+(no CI: monthly updates are local-only — see "Monthly update" above; the
+ old GitHub Actions workflows were removed before ever running)
 build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (gallery pages)
 build_htmls.ipynb          regenerates the older full-analysis pages (*.html) — stale, pre-routes
 index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
@@ -378,8 +385,8 @@ from `scripts/export_missing_candidates.py`: high-traffic route runs with no
 protected/painted facility within ~25 m, written as `candidates.parquet`
 into the month sidecar (manifest-driven fetch) and drawn bright orange above
 the red network (orange = the complement of the bike-lane green — "where the
-green should go"). The monthly `export-infra-snapshot` workflow appends
-snapshots (the forward-log; a real backlog needs history-aware OSM data).
+green should go"). Appending infra snapshots locally each month is the
+forward-log (a real backlog needs history-aware OSM data).
 The real-ride playback transport strip (play/pause, bold wall-clock label,
 hour scrubber, speed) sits ABOVE the topbar as the first row — 40px, tinted
 `#e7edf4` — and appears only when a `rides_payload` ships (quad mode hides
@@ -596,9 +603,8 @@ the sole state home:
 
 Pushing to `main` publishes the gallery: GitHub Pages serves the repo root at
 https://cornhundred.github.io/bike_network_traffic. Commit messages are short
-lowercase summaries. CI exists (`.github/workflows/`: weekly new-month
-exports, monthly infra snapshots, manual month export — all upload state to
-HF and commit only demo pages). Verify with pytest + ruff before pushing
-manually; the workflows do not run tests. The GitHub `bike_network_traffic_data`
-repo is retired (see "Where state lives") — its deletion was still pending
-GitHub API auth as of Dec 2026; do not recreate it or point workflows at it.
+lowercase summaries. There is no CI — monthly updates run locally (see
+"Monthly update" above) and verify with pytest + ruff before pushing. The
+GitHub `bike_network_traffic_data` repo is retired (see "Where state lives")
+— its deletion was still pending GitHub API auth as of Dec 2026; do not
+recreate it or point anything at it.

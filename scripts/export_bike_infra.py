@@ -13,14 +13,15 @@ Usage::
 
 Writes ``data/<city>/infra/<YYYY-MM>.parquet`` (coords/kind/name per way)
 and merges it into ``data/<city>/infra/index.json`` — the snapshot registry
-the widget's topbar "Infra" month dropdown streams from (gray track-style
-bookends framing the red traffic routes; see ``bike_network_traffic.infra``
-for the tag classification). Snapshots are small (~1-4 MB, zstd) and are
-meant to be committed to the repo. The month defaults to the current UTC
+the widget streams from (gray track-style bookends framing the red traffic
+routes; see ``bike_network_traffic.infra`` for the tag classification).
+Snapshots are small (~1-4 MB, zstd) and are state: upload them to the Hugging
+Face dataset with ``scripts/sync_data_repo.py --hf`` — never commit them
+(``data/<city>/infra/`` is gitignored). The month defaults to the current UTC
 month; re-running replaces that month's entry (idempotent).
 
-The monthly ``export-infra-snapshot`` GitHub Actions workflow appends a new
-snapshot per city on the 1st — the forward-log. A true historical *backlog*
+Appending a new snapshot per city each month (locally, no CI) is the
+forward-log. A true historical *backlog*
 needs history-aware OSM data (planet-with-history + ``osmium time-filter``, or
 city open-data bike-lane GIS with construction dates); Overpass cannot
 time-travel a region cheaply, so snapshots only accumulate going forward.

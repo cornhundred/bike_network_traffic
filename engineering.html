@@ -632,13 +632,16 @@
     skipped.
   </p>
   <p>
-    The <code>export-parquet-new-months</code> GitHub Actions workflow runs weekly (and on
-    manual dispatch): per city it runs <code>build_backlog.py --missing-only</code> to
-    detect newly-published months, exports them, guards the 100 MB/file git limit, and
-    commits the sidecars under <code>data/&lt;city&gt;/&lt;YYYY-MM&gt;/</code>. The manual
-    per-month path stays in <code>export-parquet.yml</code>. Data currently lives in the
-    repo; a later move to a separate repo or a Hugging Face dataset is planned (the
-    <code>--data-root</code> flag already points the export anywhere).
+    Monthly updates are local-only (no CI): the GitHub Actions workflows that
+    were drafted for this were removed before ever running &mdash; month exports
+    and year aggregation are too compute-heavy for free-tier runners, and
+    writing to Hugging Face from CI needs an <code>HF_TOKEN</code> secret plus
+    <code>hf auth login</code> plumbing that was never validated. Locally,
+    <code>build_backlog.py --missing-only</code> detects newly-published months
+    per city, <code>scripts/sync_data_repo.py --hf</code> uploads the sidecars
+    to the Hugging Face dataset
+    (<code>cornhundred/bike_network_traffic_data</code>, the sole state home),
+    and only the generated demo pages are committed to this repo.
   </p>
 </section>
 
