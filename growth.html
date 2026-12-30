@@ -90,11 +90,14 @@
 <header>
   <h1>Network growth</h1>
   <p class="tagline">
-    Stations and monthly rides across the four bike-share networks, aggregated from
-    the processed-dataset registries on
+    Stations, monthly rides, and the share of trip-miles on protected lanes
+    across the four bike-share networks, aggregated from the processed-dataset
+    registries on
     <a href="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data">Hugging Face</a>.
-    The chart refetches every five minutes, so it fills in as the backlog publishes
-    more months.
+    The protected-lane share is measured against each city's current (2026-12)
+    infrastructure snapshot, so early months show how much of that month's
+    demand now runs on protected lanes. The chart refetches every five
+    minutes, so it fills in as the backlog publishes more months.
   </p>
   <a class="backlink" href="index.html">&larr; back to the gallery</a>
 </header>
@@ -115,8 +118,12 @@
        aria-label="Station count over time per city"></svg>
   <div class="panel-title">Rides per month</div>
   <div class="panel-sub">Total trips in each month</div>
-  <svg class="gl" id="svg-rides" viewBox="0 0 1000 252" role="img"
+  <svg class="gl" id="svg-rides" viewBox="0 0 1000 240" role="img"
        aria-label="Monthly ride counts per city"></svg>
+  <div class="panel-title">Protected lanes</div>
+  <div class="panel-sub">Share of trip-miles on protected lanes (vs. current infra snapshot)</div>
+  <svg class="gl" id="svg-protected" viewBox="0 0 1000 252" role="img"
+       aria-label="Share of trip-miles on protected lanes per city"></svg>
   <div class="empty-msg" id="empty-msg" style="display:none">
     No registry data could be loaded &mdash; is the HF dataset reachable?
   </div>
@@ -142,11 +149,11 @@
   // so the time axes line up; the rides panel is a little taller for year labels.
   var PAD = { l: 56, r: 14, t: 12, b: 30 };
   var VB_W = 1000;
-  var VB_H = { stations: 240, rides: 252 };
+  var VB_H = { stations: 240, rides: 240, protected: 252 };
   var REFRESH_MS = 5 * 60 * 1000; // watch the backlog fill it in
 
   var state = {
-    data: {},      // city id -> {rides: {ym: n}, stations: {ym: n}}
+    data: {},      // city id -> {rides, stations, protected, any_infra: {ym: n}}
     months: [],    // sorted union of all months across cities
     monthIndex: {},
     hidden: {},    // city id -> true when toggled off in the legend
@@ -163,6 +170,7 @@
     svgs: {
       stations: document.getElementById('svg-stations'),
       rides: document.getElementById('svg-rides'),
+      protected: document.getElementById('svg-protected'),
     },
   };
   var tip = document.createElement('div');
@@ -186,17 +194,35 @@
 
   function loadData() {
     return Promise.all(CITIES.map(function (c) {
-      return fetchJson([DATA_BASE + '/' + c.id + '/rides.json', 'data/' + c.id + '/rides.json'])
-        .then(function (r) {
-          state.data[c.id] = r && typeof r === 'object'
-            ? { rides: r.rides || {}, stations: r.stations || {} }
-            : { rides: {}, stations: {} };
+      return Promise.all([
+        fetchJson([DATA_BASE + '/' + c.id + '/rides.json', 'data/' + c.id + '/rides.json']),
+        fetchJson([
+          DATA_BASE + '/' + c.id + '/infra_coverage.json',
+          'data/' + c.id + '/infra_coverage.json',
+        ]),
+      ]).then(function (res) {
+        var r = res[0];
+        var cov = res[1] && typeof res[1] === 'object' ? res[1].months || {} : {};
+        var protectedMap = {};
+        var anyInfraMap = {};
+        Object.keys(cov).forEach(function (ym) {
+          var rec = cov[ym] || {};
+          if (typeof rec.protected_share === 'number') protectedMap[ym] = rec.protected_share;
+          if (typeof rec.any_infra_share === 'number') anyInfraMap[ym] = rec.any_infra_share;
         });
+        state.data[c.id] = r && typeof r === 'object'
+          ? {
+              rides: r.rides || {}, stations: r.stations || {},
+              protected: protectedMap, any_infra: anyInfraMap,
+            }
+          : { rides: {}, stations: {}, protected: {}, any_infra: {} };
+      });
     })).then(function () {
       var seen = {};
       CITIES.forEach(function (c) {
         Object.keys(state.data[c.id].rides).forEach(function (ym) { seen[ym] = true; });
         Object.keys(state.data[c.id].stations).forEach(function (ym) { seen[ym] = true; });
+        Object.keys(state.data[c.id].protected).forEach(function (ym) { seen[ym] = true; });
       });
       state.months = Object.keys(seen).sort();
       state.monthIndex = {};
@@ -257,6 +283,18 @@
     if (!vals.length) return null;
     var max = Math.max.apply(null, vals);
     var min = Math.min.apply(null, vals);
+    // Shares are proportions in (0, 1]: always a 0-based linear axis in
+    // 10-point steps, regardless of the log/linear toggle (which is for
+    // counts).
+    if (metric === 'protected' || metric === 'any_infra') {
+      var hiShare = Math.max(0.1, Math.ceil(max * 10) / 10);
+      var ticksShare = [];
+      for (var vs = 0; vs <= hiShare + 1e-9; vs += 0.1) ticksShare.push(Math.round(vs * 10) / 10);
+      return {
+        toY: function (v, plotB) { return plotB - (v / hiShare) * (plotB - plotT); },
+        ticks: ticksShare,
+      };
+    }
     if (state.scale === 'log') {
       var lo = Math.pow(10, Math.floor(Math.log10(Math.max(min, 1))));
       var hi = Math.pow(10, Math.ceil(Math.log10(max)));
@@ -294,9 +332,14 @@
     els.empty.style.display = hasData ? 'none' : 'block';
     els.svgs.stations.style.display = hasData ? 'block' : 'none';
     els.svgs.rides.style.display = hasData ? 'block' : 'none';
+    var hasProtected = CITIES.some(function (c) {
+      return Object.keys(state.data[c.id].protected || {}).length > 0;
+    });
+    els.svgs.protected.style.display = hasData && hasProtected ? 'block' : 'none';
     if (!hasData) { els.coverage.textContent = ''; return; }
     buildPanel('stations', els.svgs.stations, false);
-    buildPanel('rides', els.svgs.rides, true);
+    buildPanel('rides', els.svgs.rides, false);
+    if (hasProtected) buildPanel('protected', els.svgs.protected, true);
     renderCoverage();
   }
 
@@ -318,7 +361,9 @@
         x: PAD.l - 8, y: y + 4, 'text-anchor': 'end',
         'font-size': 11, fill: '#5b6470',
       });
-      label.textContent = fmtShort(v);
+      label.textContent = (metric === 'protected' || metric === 'any_infra')
+        ? Math.round(v * 100) + '%'
+        : fmtShort(v);
       svg.appendChild(label);
     });
 
@@ -453,7 +498,8 @@
       if (state.hidden[c.id]) return;
       var st = metricAt(c.id, 'stations', ym);
       var rd = metricAt(c.id, 'rides', ym);
-      if (st === null && rd === null) return; // city not published yet
+      var pr = metricAt(c.id, 'protected', ym);
+      if (st === null && rd === null && pr === null) return; // city not published yet
       var row = document.createElement('div');
       row.className = 'tip-row';
       var sw = document.createElement('i');
@@ -466,7 +512,8 @@
       val.textContent =
         (st === null ? '—' : st.toLocaleString('en-US') + ' stations') +
         ' · ' +
-        (rd === null ? '—' : rd.toLocaleString('en-US') + ' rides');
+        (rd === null ? '—' : rd.toLocaleString('en-US') + ' rides') +
+        (pr === null ? '' : ' · ' + (pr * 100).toFixed(1) + '% protected');
       row.appendChild(sw);
       row.appendChild(nm);
       row.appendChild(val);
