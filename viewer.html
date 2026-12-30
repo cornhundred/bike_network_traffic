@@ -170,7 +170,9 @@
         try { cgm.finalize(); } catch { /* already gone */ }
         cgm = null;
         cgmBase = null;
-        ensureClustergram(sidecarBase(city, month));
+        ensureClustergram(sidecarBase(city, month)).catch((err) => {
+          console.error('Clustergram rebuild on resize failed:', err);
+        });
       }
     }, 250);
   });
@@ -182,31 +184,43 @@
     splitEl.classList.toggle('map-only', view === 'map');
     history.replaceState(null, '', `viewer.html?city=${city}&month=${month}&view=${view}`);
     status(`Loading ${city} ${month}…`);
-    const config = await fetchJson([
-      `${sidecarBase(city, month)}/config.json`,
-      `${localBase(city, month)}/config.json`,
-    ]);
-    if (!config) {
-      status(`No config.json for ${city} ${month} (export the month first)`);
-      return;
+    // A throw anywhere below (map init, Clustergram/Zarr load) must not
+    // strand the "Loading…" banner: always clear it, or replace it with
+    // the actual error.
+    let keepMessage = false;
+    try {
+      const config = await fetchJson([
+        `${sidecarBase(city, month)}/config.json`,
+        `${localBase(city, month)}/config.json`,
+      ]);
+      if (!config) {
+        status(`No config.json for ${city} ${month} (export the month first)`);
+        keepMessage = true;
+        return;
+      }
+      // The map fills its pane in both views; fullPage (fixed positioning)
+      // is only for the legacy standalone demo pages.
+      config.fill_parent = true;
+      config.full_page = false;
+      currentConfig = config;
+      if (!map) {
+        map = createBikeFlowMap(mapEl, { initialState: config, onStateChange: onMapState });
+      } else {
+        map.applyState(config);
+      }
+      if (view === 'linked') {
+        await ensureClustergram(sidecarBase(city, month));
+      } else if (cgm) {
+        try { cgm.finalize(); } catch { /* already gone */ }
+        cgm = null; cgmBase = null;
+      }
+    } catch (err) {
+      console.error(`loadMonth ${city} ${month}:`, err);
+      status(`Failed to load ${city} ${month}`);
+      keepMessage = true;
+    } finally {
+      if (!keepMessage) status('');
     }
-    // The map fills its pane in both views; fullPage (fixed positioning)
-    // is only for the legacy standalone demo pages.
-    config.fill_parent = true;
-    config.full_page = false;
-    currentConfig = config;
-    if (!map) {
-      map = createBikeFlowMap(mapEl, { initialState: config, onStateChange: onMapState });
-    } else {
-      map.applyState(config);
-    }
-    if (view === 'linked') {
-      await ensureClustergram(sidecarBase(city, month));
-    } else if (cgm) {
-      try { cgm.finalize(); } catch { /* already gone */ }
-      cgm = null; cgmBase = null;
-    }
-    status('');
   }
 
   // Parent-page control (index.html timeline): month switches post a
