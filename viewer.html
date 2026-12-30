@@ -14,7 +14,9 @@
   #split.map-only { grid-template-columns: 1fr; }
   #split.map-only #cgm-pane { display: none; }
   #map-pane { overflow: hidden; min-width: 0; min-height: 0; height: 100%; }
-  #cgm-pane { overflow: auto; border-left: 1px solid #e3e6ea; min-width: 0; min-height: 0; height: 100%; }
+  /* overflow: hidden — the Clustergram is sized to the pane exactly
+     (see clustergramSize), so there is nothing to scroll. */
+  #cgm-pane { overflow: hidden; border-left: 1px solid #e3e6ea; min-width: 0; min-height: 0; height: 100%; }
   #status { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 10;
             background: #1c1f24; color: #fff; padding: 6px 12px; border-radius: 6px;
             font-size: 13px; display: none; }
@@ -133,15 +135,45 @@
       status(`No Clustergram data for ${city} ${month} (export the month first)`);
       return;
     }
+    const { width, height } = clustergramSize();
     cgm = await celldega.clustergram(cgmEl, {
       matrices,
-      width: 670,
-      height: 790,
+      width,
+      height,
       active_matrix: 'Station to station',
     });
     cgmBase = base;
     linkClustergram();
   }
+
+  // celldega renders a (width + 100) x (height + 100) root div: the +100
+  // height_margin holds the dendrogram/label strips at the top/left, so
+  // the canvas itself must be the pane size MINUS 100 in both dimensions
+  // or the root div overflows the pane and the column dendrogram is
+  // clipped (the old fixed 670x790 only fit a 1440x900 viewport).
+  // Measure the live pane instead of assuming one.
+  function clustergramSize() {
+    const MARGIN = 100;
+    return {
+      width: Math.max(320, cgmEl.clientWidth - MARGIN),
+      height: Math.max(320, cgmEl.clientHeight - MARGIN),
+    };
+  }
+
+  // The standalone Clustergram has no resize API, so rebuild it (cheap:
+  // the Zarr stores are cached) when the pane changes size.
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (view === 'linked' && cgm) {
+        try { cgm.finalize(); } catch { /* already gone */ }
+        cgm = null;
+        cgmBase = null;
+        ensureClustergram(sidecarBase(city, month));
+      }
+    }, 250);
+  });
 
 
   async function loadMonth(nextCity, nextMonth, nextView) {

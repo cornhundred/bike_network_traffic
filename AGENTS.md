@@ -571,6 +571,12 @@ state in HTML:
   jsDelivr, matching the Python pin) — `url` loads an AnnData Zarr
   store via `matrix_from_zarr`; the viewer falls back to DegaFiles
   (`{name, base_url, dega_name}`) when a month has no Zarr store.
+  Sizing: celldega renders a `(width+100) x (height+100)` root div
+  (the +100 `height_margin` holds the dendrogram/label strips), so
+  `viewer.html` measures the pane and passes `clientWidth-100` /
+  `clientHeight-100` (rebuilding on resize) — a fixed 670x790 canvas
+  only fit a 1440x900 viewport and clipped the column dendrogram
+  below it.
 - `index.html` loads `viewer.html` once and posts
   `{type: 'load-month', city, month, view}` on timeline/city/mode
   changes. `quad_view.html` still uses the widget demo pages.
