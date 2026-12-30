@@ -105,6 +105,52 @@ def _demo_matrix(stations: pd.DataFrame, trips: pd.DataFrame) -> Any:
     return (arr / arr.sum(axis=0).replace(0, 1)).astype(float)
 
 
+_FLOW_CONFIG_TRAITS = (
+    "stations",
+    "edge_index",
+    "palette_rgb",
+    "transition_topk",
+    "station_outflow",
+    "cluster_polygons",
+    "nbhd_resolutions",
+    "alpha_index",
+    "show_neighborhoods",
+    "show_stations",
+    "fit_zoom_min",
+    "fit_center_lat",
+    "fit_center_lng",
+    "basemap_url",
+    "basemap_tile_size",
+    "basemap_attribution",
+    "basemap_attribution_url",
+    "infra_index",
+    "infra_month",
+    "infra_base",
+    "parquet_url",
+    "width",
+    "height",
+    "full_page",
+    "fill_parent",
+    "show_routes",
+    "show_real_rides",
+    "debug",
+)
+
+
+def _write_flow_config(out: Path, flow: Any) -> Path:
+    """Dump the flow widget's synced traits as ``config.json``.
+
+    The standalone host (``viewer.html``) fetches this instead of embedding
+    widget state: a month switch is one JSON fetch + ``applyState()``, with
+    the deck.gl instance and Clustergram untouched. The values are exactly
+    the traits ``make_flow_widget`` set (JSON-native by construction).
+    """
+    config = {name: getattr(flow, name, None) for name in _FLOW_CONFIG_TRAITS}
+    path = out / "config.json"
+    path.write_text(json.dumps(config, separators=(",", ":")), encoding="utf-8")
+    return path
+
+
 def _write_demo_page(
     out: Path,
     sidecar_base: str,
@@ -223,6 +269,7 @@ def _write_demo_page(
 
     from ipywidgets import HBox, Layout
 
+    streets_mat = None
     if map_only:
         # Full-page map: the widget takes the whole frame, no clustergram.
         # full_page=True makes the JS pin itself to the whole browser viewport
@@ -286,6 +333,44 @@ def _write_demo_page(
         # so ipywidgets' default drop_defaults=True serializes the state without
         # it — the page then loads the AMD loader but no widget JS (blank map).
         save_minimal_html(box, path=demo, drop_defaults=False)
+
+    # Archive the clustered matrices as h5ad sidecars (the demo page
+    # embeds parquet bytes in widget state; the h5ad is the durable,
+    # re-openable record — Matrix.from_clustered_adata restores it
+    # without re-clustering). Map-only pages archive just the OD
+    # matrix (streets_mat is None there); linked pages archive both.
+    from bike_network_traffic.clustergram_store import (
+        record_clustergrams_in_manifest,
+        save_clustergrams_h5ad,
+    )
+
+    written = save_clustergrams_h5ad(out, od_mat=od_mat, streets_mat=streets_mat)
+    shapes = {
+        kind: (len(mat.data.index), len(mat.data.columns))
+        for kind, mat in (("od", od_mat), ("streets", streets_mat))
+        if mat is not None and getattr(mat, "data", None) is not None
+    }
+    record_clustergrams_in_manifest(out / "manifest.json", written, shapes=shapes)
+
+    # Standalone-host artifacts: config.json (synced traits as fetchable
+    # JSON) and AnnData Zarr stores (cgm/od.zarr + cgm/streets.zarr — the
+    # same format the Celldega gallery hosts its Clustergrams in, read by
+    # the standalone celldega.js Clustergram via matrix_from_zarr). Both
+    # are HF-only state; failures here must not block the demo page.
+    try:
+        _write_flow_config(out, flow)
+    except Exception as err:  # pragma: no cover - defensive
+        print(f"warning: config.json export failed: {err}")
+    try:
+        from bike_network_traffic.clustergram_store import (
+            record_zarr_in_manifest,
+            save_clustergrams_zarr,
+        )
+
+        zarr_written = save_clustergrams_zarr(out, od_mat=od_mat, streets_mat=streets_mat)
+        record_zarr_in_manifest(out / "manifest.json", zarr_written, shapes=shapes)
+    except Exception as err:  # pragma: no cover - defensive
+        print(f"warning: Zarr export failed: {err}")
 
     # Prepend a comment explaining how to serve the page (file:// breaks
     # the fetch + tile origins, so the page must be served over http).

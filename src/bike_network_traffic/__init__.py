@@ -1,4 +1,8 @@
 from bike_network_traffic._warnings import silence_warnings
+from bike_network_traffic.clustergram_store import (
+    load_clustered_matrix_h5ad,
+    save_clustered_matrix_h5ad,
+)
 from bike_network_traffic.data import (
     CITIES,
     BikeData,
@@ -30,11 +34,11 @@ __all__ = [
     "BikeData",
     "BikeFlowMapWidget",
     "RouteData",
+    "build_city_graph",
     "build_coord_df",
+    "build_rides_payload",
     "build_stations",
     "build_transition_prob",
-    "build_city_graph",
-    "build_rides_payload",
     "estimate_routes",
     "filter_top_destinations",
     "flat_clusters_from_matrix",
@@ -42,9 +46,11 @@ __all__ = [
     "hex_palette_to_rgb",
     "link_flow_to_clustergram",
     "list_available_months",
+    "load_clustered_matrix_h5ad",
     "make_flow_widget",
     "make_station_clustergram",
     "rides_segment_traffic",
+    "save_clustered_matrix_h5ad",
     "save_minimal_html",
     "silence_warnings",
     "snap_stations",

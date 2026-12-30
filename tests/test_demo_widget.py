@@ -86,6 +86,17 @@ def test_synthetic_export_and_demo_page(tmp_path: Path) -> None:
     # page with no widget JS at all.
     assert '"_esm"' in body, "widget JS (_esm) missing from embedded state"
 
+    # Standalone-host artifacts: config.json (synced traits, fetchable)
+    # and AnnData Zarr stores (cgm/<name>.zarr for the standalone
+    # celldega.js Clustergram, loaded via matrix_from_zarr) written
+    # next to the sidecars.
+    config = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
+    assert config["parquet_url"] == "http://localhost:8765/synth/"
+    assert [s["name"] for s in config["stations"]] == ["A", "B", "C"]
+    assert config["transition_topk"]
+    for name in ("od", "streets"):
+        assert (tmp_path / "cgm" / f"{name}.zarr" / "zarr.json").exists(), f"cgm/{name}.zarr"
+
 
 def test_existing_sidecars_skip_and_regenerate_demo(tmp_path: Path) -> None:
     mod = _load_script()

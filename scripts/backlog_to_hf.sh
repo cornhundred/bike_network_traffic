@@ -60,14 +60,20 @@ publish() {
   stage=$(mktemp -d)
   if [ -d "$src" ]; then
     mkdir -p "$stage/$rel"
-    cp -f "$src"/*.parquet "$src"/*.json "$stage/$rel"/ 2>/dev/null || true
+    # Top-level sidecars + h5ad archives, plus the cgm/ Zarr stores
+    # (directories of many small files — a flat *.parquet/*.json copy
+    # silently dropped config.json's siblings: cgm/ and *.h5ad).
+    cp -f "$src"/*.parquet "$src"/*.json "$src"/*.h5ad "$stage/$rel"/ 2>/dev/null || true
+    if [ -d "$src/cgm" ]; then cp -rf "$src/cgm" "$stage/$rel"/; fi
     inc="$rel/*"
+    inc_cgm="$rel/cgm/**"
   else
     mkdir -p "$stage/$(dirname "$rel")"
     cp -f "$src" "$stage/$rel" 2>/dev/null || true
     inc="$rel"
+    inc_cgm="$rel"
   fi
-  if (cd "$stage" && hf upload "$HF_REPO" . --type dataset --include "$inc" -q) >/dev/null 2>&1; then
+  if (cd "$stage" && hf upload "$HF_REPO" . --type dataset --include "$inc" --include "$inc_cgm" -q) >/dev/null 2>&1; then
     log "published: $rel"
   else
     log "hf upload FAILED: $rel (retried on a later run)"
@@ -191,7 +197,8 @@ for y, m in list_available_months('$city'):
     for ym in $(echo "$months" | grep "^$year-"); do
       dir="data/$city/$ym"
       if on_hf "$city/$ym"; then
-        rm -f "$dir"/*.parquet "$dir/manifest.json" "$dir/index.json" 2>/dev/null || true
+        rm -f "$dir"/*.parquet "$dir"/*.h5ad "$dir/manifest.json" "$dir/index.json" "$dir/config.json" 2>/dev/null || true
+        rm -rf "$dir/cgm" 2>/dev/null || true
       fi
     done
 

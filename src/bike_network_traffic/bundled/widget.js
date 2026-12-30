@@ -54023,6 +54023,12 @@ var createStore = () => ({
   click_info: Observable({}),
   selected_rows: Observable([]),
   selected_cols: Observable([]),
+  // Axis name lists + entities, supplied by the linked Clustergram
+  // (widget: cg_row_names/cg_col_names traits; standalone: config.json).
+  cg_row_names: Observable([]),
+  cg_col_names: Observable([]),
+  row_entity: Observable(""),
+  col_entity: Observable(""),
   width: Observable(560),
   height: Observable(800),
   debug: Observable(false),
@@ -54213,18 +54219,17 @@ function stationClusterMapForNbhd(payload) {
   }
   return map3;
 }
-function pushRowColMatrixSliceRequest(model, rowIndex2, colIndex) {
-  if (!model?.set) return;
+function pushRowColMatrixSliceRequest(emit, rowIndex2, colIndex) {
+  if (typeof emit !== "function") return;
   const req_id = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `r${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  model.set("matrix_slice_request_out", {});
-  model.set("matrix_slice_request_out", {
+  emit("matrix_slice_request_out", {});
+  emit("matrix_slice_request_out", {
     req_id,
     op: "row_col",
     row_index: Number(rowIndex2),
     col_index: Number(colIndex),
     max_entries: MAP_STATION_SLICE_TOP_K
   });
-  model.save_changes();
 }
 function findAxisIndex(names, raw) {
   const want = String(raw || "").trim();
@@ -54908,10 +54913,12 @@ function fitViewState(stations, zoomMin = 10, centerLat = 0, centerLng = 0) {
   const zoom = Math.min(14, Math.max(floor4, 13 - Math.log2(span * 80)));
   return { latitude, longitude, zoom, pitch: 0, bearing: 0 };
 }
-function render({ model, el }) {
+function createBikeFlowMap(el, options = {}) {
   const store = createStore();
+  const emit = typeof options.onStateChange === "function" ? options.onStateChange : () => {
+  };
   const quadMode = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("quad");
-  const fullPage = !quadMode && Boolean(model.get("full_page"));
+  const fullPage = !quadMode && Boolean(options.fullPage ?? false);
   const quadSync = {
     active: false,
     // the parent has taken over the clock
@@ -55105,10 +55112,7 @@ function render({ model, el }) {
     btn.addEventListener("click", () => {
       const next = !onObs.get();
       onObs.set(next);
-      if (modelKey) {
-        model.set(modelKey, next);
-        model.save_changes();
-      }
+      if (modelKey) emit(modelKey, next);
       syncToggle(next);
       scheduleRender();
     });
@@ -55360,7 +55364,7 @@ function render({ model, el }) {
     }
     const acoord = (n2) => n2 && idx[n2]?.coord || (n2 ? coordMap[n2] : void 0);
     const rowEnt = String(
-      info.row_entity || v2.row_entity || info.row_entity_full && info.row_entity_full.entity || v2.row_entity_full && v2.row_entity_full.entity || model.get("row_entity") || ""
+      info.row_entity || v2.row_entity || info.row_entity_full && info.row_entity_full.entity || v2.row_entity_full && v2.row_entity_full.entity || store.row_entity.get() || ""
     ).toLowerCase();
     const isStationName = (n2) => Boolean(n2 && (idx[n2] || coordMap[n2]));
     let streetSet = null;
@@ -55964,8 +55968,7 @@ function render({ model, el }) {
           realPlayer.playing = true;
           realPlayer.lastFrameTs = 0;
           store.show_real_rides.set(true);
-          model.set("show_real_rides", true);
-          model.save_changes();
+          emit("show_real_rides", true);
         }
         ensureRidesAnimating();
       }
@@ -55995,16 +55998,14 @@ function render({ model, el }) {
             realPlayer.lastFrameTs = 0;
             realAutoPlayed = true;
             store.show_real_rides.set(true);
-            model.set("show_real_rides", true);
-            model.save_changes();
+            emit("show_real_rides", true);
           }
           seedActiveRealRides();
         } else if (realAutoPlayed && wasFiltering) {
           realAutoPlayed = false;
           realPlayer.playing = false;
           store.show_real_rides.set(false);
-          model.set("show_real_rides", false);
-          model.save_changes();
+          emit("show_real_rides", false);
         } else if (realPlayer.playing || realPlayer.simT > 0) {
           seedActiveRealRides();
         }
@@ -56133,9 +56134,8 @@ function render({ model, el }) {
         if (hadSel) {
           setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
           lastActionKey = null;
-          model.set("click_info", {});
-          model.set("matrix_axis_slice", {});
-          model.save_changes();
+          emit("click_info", {});
+          emit("matrix_axis_slice", {});
         }
         setDerivedState(store, {
           focus: "",
@@ -56144,8 +56144,7 @@ function render({ model, el }) {
           kind: "nbhd_cluster"
         });
         lastActionKey = null;
-        model.set("matrix_axis_slice", {});
-        model.save_changes();
+        emit("matrix_axis_slice", {});
         scheduleRender();
         log3(store, "nbhd click -> pin + dendro-style rides", cid, "stations", hl.length);
       }
@@ -56252,15 +56251,14 @@ function render({ model, el }) {
         if (store.focus.get() === n2) {
           setDerivedState(store, { focus: "", highlights: [], edges: [] });
           lastActionKey = null;
-          model.set("click_info", {});
-          model.set("matrix_axis_slice", {});
-          model.save_changes();
+          emit("click_info", {});
+          emit("matrix_axis_slice", {});
           scheduleRender();
           log3(store, "map toggle off", n2);
           return;
         }
-        const rowNames = model.get("cg_row_names") || [];
-        const colNames = model.get("cg_col_names") || [];
+        const rowNames = store.cg_row_names.get() || [];
+        const colNames = store.cg_col_names.get() || [];
         if (!rowNames.length && !colNames.length) {
           const edges = topkEdgesForStation(store.transition_topk.get() || {}, n2);
           setDerivedState(store, { focus: n2, highlights: [n2], edges });
@@ -56291,10 +56289,9 @@ function render({ model, el }) {
           log3(store, "map click: missing matrix axis index", n2, "row", rowIx, "col", colIx);
           return;
         }
-        model.set("click_info", {});
-        model.set("matrix_axis_slice", {});
-        model.save_changes();
-        pushRowColMatrixSliceRequest(model, rowIx, colIx);
+        emit("click_info", {});
+        emit("matrix_axis_slice", {});
+        pushRowColMatrixSliceRequest(emit, rowIx, colIx);
         setDerivedState(store, { focus: n2, highlights: [n2], edges: [] });
         lastActionKey = null;
         scheduleRender();
@@ -56592,8 +56589,7 @@ function render({ model, el }) {
       }
       realPlayer.lastFrameTs = 0;
       store.show_real_rides.set(true);
-      model.set("show_real_rides", true);
-      model.save_changes();
+      emit("show_real_rides", true);
       ensureRidesAnimating();
     }
     stylePlayerPlayBtn();
@@ -56863,80 +56859,90 @@ function render({ model, el }) {
       log3(store, "infra snapshot load failed", String(err2));
     }
   };
-  const syncFromModel = () => {
-    const ci = JSON.stringify(model.get("click_info") || {});
-    const rows = JSON.stringify(model.get("selected_rows") || []);
-    const cols = JSON.stringify(model.get("selected_cols") || []);
-    const sl = JSON.stringify(model.get("matrix_axis_slice") || {});
+  const syncFromState = (state) => {
+    const s2 = state || {};
+    const ci = JSON.stringify(s2.click_info || {});
+    const rows = JSON.stringify(s2.selected_rows || []);
+    const cols = JSON.stringify(s2.selected_cols || []);
+    const sl = JSON.stringify(s2.matrix_axis_slice || {});
+    if (ci !== linkSnap.ci) linkInteractionSeq += 1;
     if (ci !== linkSnap.ci || rows !== linkSnap.rows || cols !== linkSnap.cols || sl !== linkSnap.sl) {
       linkSnap = { ci, rows, cols, sl };
     }
-    log3(store, "syncFromModel start");
-    store.stations.set(model.get("stations") || []);
-    store.palette_rgb.set(model.get("palette_rgb") || []);
-    store.edge_index.set(model.get("edge_index") || {});
-    store.click_info.set(model.get("click_info") || {});
-    store.selected_rows.set(model.get("selected_rows") || []);
-    store.selected_cols.set(model.get("selected_cols") || []);
-    store.matrix_axis_slice.set(model.get("matrix_axis_slice") || {});
-    store.width.set(model.get("width") || 560);
-    store.height.set(model.get("height") || 800);
-    store.debug.set(Boolean(model.get("debug")));
-    const cp = model.get("cluster_polygons") || {};
+    log3(store, "syncFromState start");
+    store.stations.set(s2.stations || []);
+    store.palette_rgb.set(s2.palette_rgb || []);
+    store.edge_index.set(s2.edge_index || {});
+    store.click_info.set(s2.click_info || {});
+    store.selected_rows.set(s2.selected_rows || []);
+    store.selected_cols.set(s2.selected_cols || []);
+    store.matrix_axis_slice.set(s2.matrix_axis_slice || {});
+    store.width.set(s2.width || 560);
+    store.height.set(s2.height || 800);
+    store.debug.set(Boolean(s2.debug));
+    const cp = s2.cluster_polygons || {};
     store.cluster_polygons.set(cp && typeof cp === "object" ? cp : {});
-    const nr = model.get("nbhd_resolutions");
+    const nr = s2.nbhd_resolutions;
     store.nbhd_resolutions.set(Array.isArray(nr) ? nr : []);
-    store.fill_parent.set(Boolean(model.get("fill_parent") ?? false));
-    const ai = Number(model.get("alpha_index"));
+    store.fill_parent.set(Boolean(s2.fill_parent ?? false));
+    const ai = Number(s2.alpha_index);
     store.alpha_index.set(Number.isFinite(ai) ? ai | 0 : 4);
-    store.show_neighborhoods.set(Boolean(model.get("show_neighborhoods") ?? true));
-    store.show_stations.set(Boolean(model.get("show_stations") ?? true));
-    store.full_page.set(Boolean(model.get("full_page") ?? false));
-    const fzm = Number(model.get("fit_zoom_min"));
+    store.show_neighborhoods.set(Boolean(s2.show_neighborhoods ?? true));
+    store.show_stations.set(Boolean(s2.show_stations ?? true));
+    store.full_page.set(Boolean(s2.full_page ?? false));
+    const fzm = Number(s2.fit_zoom_min);
     store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
-    const fcl = Number(model.get("fit_center_lat"));
+    const fcl = Number(s2.fit_center_lat);
     store.fit_center_lat.set(Number.isFinite(fcl) ? fcl : 0);
-    const fcg = Number(model.get("fit_center_lng"));
+    const fcg = Number(s2.fit_center_lng);
     store.fit_center_lng.set(Number.isFinite(fcg) ? fcg : 0);
-    const ii = model.get("infra_index");
+    const prevInfraKey = JSON.stringify([
+      store.infra_index.get(),
+      store.infra_month.get(),
+      store.infra_base.get()
+    ]);
+    const ii = s2.infra_index;
     store.infra_index.set(ii && typeof ii === "object" ? ii : null);
-    store.infra_month.set(String(model.get("infra_month") || ""));
+    store.infra_month.set(String(s2.infra_month || ""));
     if (!store.infra_month.get()) {
       const idx = store.infra_index.get();
       const snaps = idx && Array.isArray(idx.snapshots) ? idx.snapshots : [];
       if (snaps.length) {
-        const newest = [...snaps].map((s2) => String(s2.month)).sort().pop();
+        const newest = [...snaps].map((s3) => String(s3.month)).sort().pop();
         store.infra_month.set(newest || "");
       }
     }
-    store.infra_base.set(String(model.get("infra_base") || ""));
+    store.infra_base.set(String(s2.infra_base || ""));
     if (!Boolean(store.parquet_url.get())) {
-      const rp = model.get("routes_payload") || {};
+      const rp = s2.routes_payload || {};
       store.routes_payload.set(rp && typeof rp === "object" ? rp : {});
-      const rl = model.get("rides_payload") || {};
+      const rl = s2.rides_payload || {};
       store.rides_payload.set(rl && typeof rl === "object" ? rl : {});
     }
-    store.show_routes.set(Boolean(model.get("show_routes") ?? true));
-    store.show_real_rides.set(Boolean(model.get("show_real_rides") ?? false));
-    const tk = model.get("transition_topk") || {};
+    store.show_routes.set(Boolean(s2.show_routes ?? true));
+    store.show_real_rides.set(Boolean(s2.show_real_rides ?? false));
+    const tk = s2.transition_topk || {};
     store.transition_topk.set(tk && typeof tk === "object" ? tk : {});
-    const pqUrl = String(model.get("parquet_url") || "");
+    const pqUrl = String(s2.parquet_url || "");
     if (pqUrl !== store.parquet_url.get()) {
       store.parquet_url.set(pqUrl);
       restartParquetSidecar();
     }
     store.basemap_url.set(
-      String(model.get("basemap_url") || "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+      String(s2.basemap_url || "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
     );
-    const bts = Number(model.get("basemap_tile_size"));
+    const bts = Number(s2.basemap_tile_size);
     store.basemap_tile_size.set(Number.isFinite(bts) && bts > 0 ? bts | 0 : 256);
     store.basemap_attribution.set(
-      String(model.get("basemap_attribution") || "\xA9 OpenStreetMap contributors")
+      String(s2.basemap_attribution || "\xA9 OpenStreetMap contributors")
     );
     store.basemap_attribution_url.set(
-      String(model.get("basemap_attribution_url") || "https://www.openstreetmap.org/copyright")
+      String(s2.basemap_attribution_url || "https://www.openstreetmap.org/copyright")
     );
-    log3(store, "syncFromModel done", {
+    if (JSON.stringify([store.infra_index.get(), store.infra_month.get(), store.infra_base.get()]) !== prevInfraKey) {
+      refreshInfra();
+    }
+    log3(store, "syncFromState done", {
       linkSeq: linkInteractionSeq,
       rows: (store.selected_rows.get() || []).length,
       cols: (store.selected_cols.get() || []).length,
@@ -56944,61 +56950,77 @@ function render({ model, el }) {
     });
     scheduleRender();
   };
-  model.on("change:click_info", () => {
-    linkInteractionSeq += 1;
-    syncFromModel();
-  });
-  [
-    "stations",
-    "edge_index",
-    "selected_rows",
-    "selected_cols",
-    "width",
-    "height",
-    "debug",
-    "palette_rgb",
-    "matrix_axis_slice",
-    "cluster_polygons",
-    "nbhd_resolutions",
-    "fill_parent",
-    "alpha_index",
-    "show_neighborhoods",
-    "show_stations",
-    "full_page",
-    "fit_zoom_min",
-    "fit_center_lat",
-    "fit_center_lng",
-    "routes_payload",
-    "show_routes",
-    "rides_payload",
-    "show_real_rides",
-    "transition_topk",
-    "parquet_url",
-    "basemap_url",
-    "basemap_tile_size",
-    "basemap_attribution",
-    "basemap_attribution_url"
-  ].forEach((name2) => model.on(`change:${name2}`, syncFromModel));
-  const infraChanged = () => {
-    syncFromModel();
-    refreshInfra();
-  };
-  model.on("change:infra_index", infraChanged);
-  model.on("change:infra_month", infraChanged);
-  model.on("change:infra_base", infraChanged);
-  model.on("change:cg_row_names", () => scheduleRender());
-  model.on("change:cg_col_names", () => scheduleRender());
-  syncFromModel();
+  if (options.initialState) syncFromState(options.initialState);
   refreshInfra();
-  return () => {
-    clearTimeout(hoverTimer);
-    if (raf) cancelAnimationFrame(raf);
-    if (ridesRaf) cancelAnimationFrame(ridesRaf);
-    if (parquetCancel) parquetCancel();
-    if (deck) deck.finalize();
+  return {
+    store,
+    applyState: syncFromState,
+    finalize: () => {
+      clearTimeout(hoverTimer);
+      if (raf) cancelAnimationFrame(raf);
+      if (ridesRaf) cancelAnimationFrame(ridesRaf);
+      if (parquetCancel) parquetCancel();
+      if (deck) deck.finalize();
+    }
   };
+}
+var MODEL_STATE_KEYS = [
+  "stations",
+  "edge_index",
+  "click_info",
+  "selected_rows",
+  "selected_cols",
+  "width",
+  "height",
+  "debug",
+  "palette_rgb",
+  "matrix_axis_slice",
+  "cluster_polygons",
+  "nbhd_resolutions",
+  "fill_parent",
+  "alpha_index",
+  "show_neighborhoods",
+  "show_stations",
+  "full_page",
+  "fit_zoom_min",
+  "fit_center_lat",
+  "fit_center_lng",
+  "routes_payload",
+  "show_routes",
+  "rides_payload",
+  "show_real_rides",
+  "transition_topk",
+  "parquet_url",
+  "basemap_url",
+  "basemap_tile_size",
+  "basemap_attribution",
+  "basemap_attribution_url",
+  "infra_index",
+  "infra_month",
+  "infra_base",
+  "cg_row_names",
+  "cg_col_names"
+];
+function readModelState(model) {
+  const state = {};
+  for (const key of MODEL_STATE_KEYS) state[key] = model.get(key);
+  return state;
+}
+function render({ model, el }) {
+  const handle = createBikeFlowMap(el, {
+    fullPage: Boolean(model.get("full_page")),
+    onStateChange: (key, value) => {
+      model.set(key, value);
+      model.save_changes();
+    }
+  });
+  const sync = () => handle.applyState(readModelState(model));
+  for (const key of MODEL_STATE_KEYS) model.on(`change:${key}`, sync);
+  sync();
+  return () => handle.finalize();
 }
 var bike_flow_map_widget_default = { render };
 export {
+  createBikeFlowMap,
   bike_flow_map_widget_default as default
 };

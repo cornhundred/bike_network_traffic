@@ -69,6 +69,8 @@
   }
 
   .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
+  .dataset-total { margin: 12px 0 0; font-size: 1rem; color: var(--fg-muted); }
+  .dataset-total strong { color: var(--fg); }
   .pill {
     display: inline-flex;
     align-items: center;
@@ -309,6 +311,7 @@
     <a class="pill" href="growth.html" style="color: var(--accent); border-color: var(--accent);">Network growth &rarr;</a>
     <a class="pill" href="engineering.html" style="color: var(--accent); border-color: var(--accent);">Engineering notes &rarr;</a>
   </div>
+  <p class="dataset-total" data-total-rides-line hidden></p>
 </header>
 
 <section>
@@ -318,7 +321,9 @@
     Bikeshare DC, Divvy Chicago) publishes monthly trip CSVs to a public S3 bucket. This
     project turns one month of trips into a <em>destination-probability matrix</em> — for
     every origin station, the probability distribution over its destinations — and visualizes
-    it as a Celldega clustergram linked to a deck.gl map of the stations.
+    it as a Celldega clustergram linked to a deck.gl map of the stations. Across all four
+    systems and every published month, the processed dataset currently holds
+    <strong data-total-rides-count>&hellip;</strong> rides in total.
   </p>
   <p>
     The two views are <strong>linked in the browser</strong>: hovering, selecting, or slicing
@@ -377,7 +382,7 @@
         </select>
       </span>
       <span class="openlink">
-        <a id="open-widget" href="data/boston/2026-03/demo_map_only.html" target="_blank" rel="noopener">open standalone ↗</a>
+        <a id="open-widget" href="viewer.html?city=boston&month=2026-03&view=map" target="_blank" rel="noopener">open standalone ↗</a>
       </span>
     </div>
     <div class="timeline">
@@ -394,7 +399,7 @@
       <span class="tl-key"><i style="background:#c8ccd2"></i>no count</span>
       <span class="tl-hint">Bar height = rides that month &middot; click a month to load it</span>
     </div>
-    <iframe id="city-frame" class="map-full" src="data/boston/2026-03/demo_map_only.html"
+    <iframe id="city-frame" class="map-full" src="viewer.html?city=boston&month=2026-03&view=map"
             title="Bike network traffic visualization"
             loading="lazy" allow="fullscreen"></iframe>
   </div>
@@ -402,9 +407,10 @@
     Pick a <strong>city</strong>, then scroll the timeline above: each bar is a
     month, its <strong>height is the ride count</strong> and its <strong>color
     the season</strong> &mdash; so growth and seasonality read at a glance.
-    Click a bar to load that month. Each option loads a small page whose
-    <code>parquet_url</code> traitlet streams <code>data/&lt;city&gt;/2026-03/</code> over HTTP
-    range requests. Use the <strong>Routes</strong> toggle to switch the
+    Click a bar to load that month. The viewer loads once and swaps months
+    in place: a <code>config.json</code> fetch plus a state update on the
+    live deck.gl component, with routes streamed from
+    <code>data/&lt;city&gt;/2026-03/</code> over HTTP range requests. Use the <strong>Routes</strong> toggle to switch the
     street-level traffic overlays on and off; the gray underlay frames them with
     the mapped bike infrastructure (protected lanes / lanes / sharrows / paths).
   </p>
@@ -600,15 +606,25 @@
       else scrollEl.scrollLeft = target;
     }
 
+    // Standalone viewer: the iframe is loaded once; city/month/view
+    // changes post a message so the deck.gl instance survives (no
+    // full page reset per month). Falls back to setting src on the
+    // first load, before the viewer has booted.
+    var viewerReady = false;
+    frame.addEventListener('load', function () { viewerReady = true; });
     function refresh() {
       var city = sel.value;
-      var page = mode.value === 'map' ? 'demo_map_only.html' : 'demo_widget.html';
-      var url = selYM
-        ? 'data/' + city + '/' + selYM + '/' + page
-        : 'data/' + city + '/2026-03/' + page; // pre-registry fallback
+      var view = mode.value === 'map' ? 'map' : 'linked';
+      var ym = selYM || '2026-03'; // pre-registry fallback
+      var url = 'viewer.html?city=' + city + '&month=' + ym + '&view=' + view;
       frame.classList.add('map-full');
-      frame.src = url;
       openWidget.href = url;
+      if (viewerReady) {
+        frame.contentWindow.postMessage(
+          { type: 'load-month', city: city, month: ym, view: view }, '*');
+      } else {
+        frame.src = url;
+      }
     }
 
     // Keep the selected month across a city switch when the new city has it;
@@ -804,6 +820,35 @@
         growthMonths = Object.keys(seen).sort();
         renderGrowthLegend();
         renderGrowth();
+        // Aggregate ride total across all four cities (every published
+        // month in each rides.json) for the header + "What is this?" text.
+        // Computed live from the registries, so new months update it
+        // automatically; the placeholders stay as-is if a fetch fails.
+        var totalRides = 0;
+        var totalMonths = 0;
+        var breakdown = CITIES.map(function (c) {
+          var rides = growthData[c.id].rides || {};
+          var cityTotal = 0;
+          Object.keys(rides).forEach(function (ym) {
+            if (typeof rides[ym] === 'number') cityTotal += rides[ym];
+          });
+          totalRides += cityTotal;
+          totalMonths += Object.keys(rides).length;
+          return c.name + ' ' + cityTotal.toLocaleString('en-US');
+        });
+        if (totalRides > 0) {
+          var countEls = document.querySelectorAll('[data-total-rides-count]');
+          for (var i = 0; i < countEls.length; i += 1) {
+            countEls[i].textContent = totalRides.toLocaleString('en-US');
+          }
+          var line = document.querySelector('[data-total-rides-line]');
+          if (line) {
+            line.innerHTML = '<strong>' + totalRides.toLocaleString('en-US') +
+              ' rides</strong> processed across four cities and ' + totalMonths +
+              ' published months (' + breakdown.join(' &middot; ') + ')';
+            line.hidden = false;
+          }
+        }
       });
     }    reloadCity();
     loadGrowth();

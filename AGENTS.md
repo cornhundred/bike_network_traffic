@@ -296,6 +296,17 @@ src/bike_network_traffic/
                  celldega clustering pass cut at DEFAULT_NBHD_RESOLUTIONS
                  cluster counts, constant alpha radius, refs-based names,
                  per-cluster members) — feeds the widget's NBHD SIZE slider
+  clustergram_store.py  clustered-Matrix h5ad persistence: `to_clustered_adata`
+                + `write_h5ad` / `from_clustered_adata` (Celldega 0.30 has
+                no direct Matrix h5ad writer; plain `to_adata` drops
+                clustering state). `_write_demo_page` writes
+                `clustergram_od.h5ad` (+ `clustergram_streets.h5ad`) next to
+                each sidecar dir and records them in `manifest.json`
+                (`clustergrams` + `files`); gitignored, HF via
+                `sync_data_repo.py --hf` (`*.h5ad` in its dataset globs).
+                The same matrices also export as AnnData Zarr stores
+                (`cgm/od.zarr`, `cgm/streets.zarr` via `Matrix.write_zarr` /
+                `save_clustergrams_zarr`) for the standalone viewer
   yearly.py       year-level aggregation of the month sidecars — sums the
                  monthly routes.parquet OD volumes into a year demand matrix
                  (partial years fine), re-routes over the same cached graph
@@ -354,6 +365,10 @@ index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
 growth.html   network-growth line charts (stations + rides/month per city;
               log/linear toggle, legend toggles, 5-min refetch) reading the
               same rides.json registries from the HF mirror
+  index.html's header + "What is this?" also show the all-city aggregate
+  ride total, computed live in `loadGrowth()` by summing every month in
+  all four `rides.json` registries (no hardcoded number — new months
+  update it automatically; placeholders stay if a fetch fails)
 ```
 
 ## Data flow (Python -> widget)
@@ -486,14 +501,19 @@ the sole state home:
   file) and each file's redirect is resolved once to its CDN URL and reused
   (avoids the 3,000-redirects/5-min rate limit) — celldega feedback §6.
   HF serves `.html` as `text/plain`, so demo pages stay on GitHub Pages.
-- **NYC backlog to 2013**: pre-2024 Citi Bike published one annual zip per
-  year (`2013-citibike-tripdata.zip` … `2023-citibike-tripdata.zip`), not
-  monthly zips. `data.py` handles this via `annual_patterns` (monthly first,
-  then the cached annual zip, extracting only the requested month's CSV) and
-  `list_available_months` probes annual zip central directories over HTTP
-  Range requests — 162 NYC months, 2013-06..2026-11. `scripts/backlog_to_hf.sh
-  nyc` was processing it oldest-first as of Dec 29, 2026 (2013–2015 published;
-  resumable — re-running skips months already on HF).
+- **NYC backlog to 2013 — DONE (Dec 29, 2026)**: pre-2024 Citi Bike
+  published one annual zip per year (`2013-citibike-tripdata.zip` …
+  `2023-citibike-tripdata.zip`), not monthly zips. `data.py` handles this
+  via `annual_patterns` (monthly first, then the cached annual zip,
+  extracting only the requested month's CSV) and `list_available_months`
+  probes annual zip central directories over HTTP Range requests — all
+  162 NYC months, 2013-06..2026-11, are in `data/nyc/months.json` with
+  year sidecars 2013–2026 on HF (verified: every month's manifest +
+  years 2013–2026 return 200 on the resolve endpoint; git HEAD carries
+  the 2026 pages). Re-running `scripts/backlog_to_hf.sh nyc` is a
+  no-op (every month already on HF). Only the standalone `config.json`/
+  Zarr artifacts are missing for these months — see the Standalone JS
+  section above.
 - **Linear Park fix**: `osmium tags-filter` has NO regex support — the old
   `w/bicycle~^(...)$` selector was a literal key match that silently dropped
   every bike-designated way from local-extract infra snapshots, and
@@ -504,6 +524,56 @@ the sole state home:
   and the classifier maps construction=cycleway (bicycle≠no) to `path`.
   Boston 2026-12 snapshot: 8,490 -> 11,486 ways; the corridor is continuous.
   A regression test (`tests/test_infra.py`) pins both.
+
+## Standalone JS (no widget) — Dec 2026
+
+The homepage no longer embeds Jupyter widgets. `viewer.html` (repo root)
+loads the map as a plain JS component and the Clustergram as
+`celldega.js` from the npm CDN, so a month switch is a `config.json`
+fetch + `applyState()` on the live deck — no iframe reload, no widget
+state in HTML:
+
+- `js/bike_flow_map_widget.mjs` is now `createBikeFlowMap(el, options)`
+  (named export) with a thin anywidget `render({model, el})` adapter at
+  the bottom (`MODEL_STATE_KEYS` bridge). Outbound state goes through
+  `options.onStateChange(key, value)`; inbound state is a plain object
+  via `applyState(state)`. `syncFromState` must refresh infra **last**
+  (after `parquet_url` is set — `resolveInfraUrl` resolves against it).
+- `npm run build:standalone` bundles `js/standalone_entry.mjs` ->
+  `js/dist/bike-flow-map.js` (committed, Pages-served; `npm run
+  build:all` builds both bundles). `js/package.json` is publishable as
+  `bike-flow-map@0.1.0` (`npm pack --dry-run` verified) — **not yet
+  published** (needs `npm login`); publish with `cd js && npm publish`
+  once an npm account exists, then point `viewer.html` at jsDelivr.
+- Python writes the standalone sidecars in `_write_demo_page`:
+  `config.json` (the synced traits, compact JSON) and AnnData Zarr
+  stores (`cgm/od.zarr`, `cgm/streets.zarr` via `Matrix.write_zarr` —
+  the same format the Celldega gallery hosts its Clustergrams in;
+  `clustergram_store.save_clustergrams_zarr`) alongside the h5ad
+  archives. All are HF-only state (`.gitignore`:
+  `data/**/config.json`, `data/**/cgm/`; `sync_data_repo.py` walks
+  `cgm/` recursively). The widget demo pages still work for notebooks.
+  Months exported before the Zarr switch have no standalone artifacts
+  on HF at all (the old `backlog_to_hf.sh publish()` copied only
+  top-level `*.parquet`/`*.json`, silently dropping `cgm/` and
+  `*.h5ad`); regenerate one pages-only with the exporter's skip path
+  (download `manifest.json` + `routes.parquet` + `streets.parquet`
+  from HF, then `export_month_parquet.py <city> <y> <m> --out
+  data/<city>/<YYYY-MM> --data-base <HF_BASE> --map-only-page`).
+  Only Boston 2026-11 had been regenerated this way as of Dec 29,
+  2026 — every other month still needs the pass for the linked view.
+- `viewer.html` links the two components by trait: Clustergram
+  `model.on('change:...')` -> `map.applyState({...config, ...linkPatch})`
+  (always merge over `currentConfig` — partial state wipes the store);
+  map `matrix_slice_request_out` -> `cgm.model.set('matrix_slice_request', ...)`.
+  Celldega standalone API: `celldega.clustergram(el, {matrices:
+  [{name, url}], width, height})` (pinned `celldega@0.30.0` on
+  jsDelivr, matching the Python pin) — `url` loads an AnnData Zarr
+  store via `matrix_from_zarr`; the viewer falls back to DegaFiles
+  (`{name, base_url, dega_name}`) when a month has no Zarr store.
+- `index.html` loads `viewer.html` once and posts
+  `{type: 'load-month', city, month, view}` on timeline/city/mode
+  changes. `quad_view.html` still uses the widget demo pages.
 
 ## Invariants — do not break
 
@@ -540,6 +610,21 @@ the sole state home:
 
 ## Gotchas
 
+- **Pages artifact blew past 1 GB (run 52627460655, Dec 2026) — it was
+  not the Clustergrams.** Tracked `data/` HTML totaled 12.58 GB uncompressed
+  (930 pages); the Clustergram's embedded `export_viz_parquet` payload is
+  already zstd parquet bytes and is small. Two embed bugs dominated:
+  `embed_minimal_html` with `state=None` serializes ipywidgets' global
+  `_instances` registry (every widget ever created in the process — a
+  map-only page written second embedded *both* flow widgets), and its
+  default `indent=2` pretty-printed state (NYC 2026-03: 18 MB compact ->
+  44 MB page). `embed.save_minimal_html` now embeds only the requested
+  views + dependencies (`dependency_state`) with `indent=None` (~3x
+  smaller pages; synthetic check: both pages embed exactly one flow
+  model). Committed pages still carry the old bloat until regenerated
+  from existing sidecars: `scripts/build_backlog.py <city> --all
+  --pages-relative` (skip path rewrites pages only, no re-routing).
+  The `actions/upload-artifact@v4` Node-20 warning is cosmetic.
 - **HF rate-limits resolve bursts.** A plain `HEAD` storm against the
   resolve endpoint hit 429s on ~185/2,830 files in the first parity run;
   `check_hf_parity.py` now uses 2 workers + exponential backoff on 429. If

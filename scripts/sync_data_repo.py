@@ -31,7 +31,7 @@ from pathlib import Path
 # Dataset file patterns synced per city/month/year directory. HTML demo
 # pages stay in the app repo (generated app artifacts; only the dataset
 # needs to live on HF).
-_DATASET_GLOBS = ("*.parquet", "*.json", "manifest.json", "index.json")
+_DATASET_GLOBS = ("*.parquet", "*.h5ad", "*.json", "manifest.json", "index.json")
 _REGISTRY_FILES = ("months.json", "years.json", "rides.json")
 
 
@@ -43,21 +43,21 @@ def _copy_one(src: Path, dest: Path) -> bool:
 
 
 def _sync_dir(src: Path, dest: Path) -> None:
-    """Copy the dataset files of ``src`` into ``dest`` (rsync when present)."""
+    """Copy the dataset files of ``src`` into ``dest``.
+
+    Top-level files matching ``_DATASET_GLOBS`` (parquet sidecars, h5ad
+    archives, JSON/manifests) plus everything under ``cgm/`` — the
+    Clustergram Zarr stores (``cgm/od.zarr``, ``cgm/streets.zarr``) are
+    directories of many small files, so they need the recursive walk.
+    """
     dest.mkdir(parents=True, exist_ok=True)
-    if shutil.which("rsync"):
-        cmd = [
-            "rsync",
-            "-a",
-            *[f"--include={g}" for g in _DATASET_GLOBS],
-            "--exclude=*",
-            f"{src}/",
-            f"{dest}/",
-        ]
-        subprocess.run(cmd, check=True)
-        return
-    for pattern in _DATASET_GLOBS:
-        for f in src.glob(pattern):
+    for f in sorted(src.rglob("*")):
+        if not f.is_file():
+            continue
+        rel = f.relative_to(src)
+        if rel.parts[0] == "cgm":
+            _copy_one(f, dest / rel)
+        elif len(rel.parts) == 1 and any(f.match(g) for g in _DATASET_GLOBS):
             _copy_one(f, dest / f.name)
 
 
@@ -139,7 +139,9 @@ def main(argv: list[str] | None = None) -> int:
         print("staged only — pass --hf to upload to Hugging Face")
         return 0
     if not shutil.which("hf"):
-        raise SystemExit("hf CLI not found — install: curl -LsSf https://hf.co/cli/install.sh | bash")
+        raise SystemExit(
+            "hf CLI not found — install: curl -LsSf https://hf.co/cli/install.sh | bash"
+        )
     subprocess.run(
         ["hf", "upload", args.hf_repo, str(staging), "--type", "dataset"],
         check=True,

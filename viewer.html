@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bike_network_traffic — standalone viewer</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #ffffff; height: 100%; }
+  body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  /* Split view, celldega-app .linked-panels pattern: map ~45%, Clustergram
+     ~55%. Map-only view gives the map the whole frame. */
+  #split { display: grid; grid-template-columns: minmax(420px, 45fr) minmax(560px, 55fr);
+           width: 100vw; height: 100vh; }
+  #split.map-only { grid-template-columns: 1fr; }
+  #split.map-only #cgm-pane { display: none; }
+  #map-pane { overflow: hidden; min-width: 0; min-height: 0; height: 100%; }
+  #cgm-pane { overflow: auto; border-left: 1px solid #e3e6ea; min-width: 0; min-height: 0; height: 100%; }
+  #status { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 10;
+            background: #1c1f24; color: #fff; padding: 6px 12px; border-radius: 6px;
+            font-size: 13px; display: none; }
+</style>
+</head>
+<body>
+<div id="split">
+  <div id="map-pane"></div>
+  <div id="cgm-pane"></div>
+</div>
+<div id="status" role="status"></div>
+
+<script type="module">
+  // Standalone viewer: no Jupyter widget, no iframe-per-month.
+  // The map is the `bike-flow-map` JS component; the Clustergram is
+  // celldega.js loaded from the npm CDN (pinned to the Python version).
+  // A month switch is a config.json fetch + applyState() on the live
+  // component; the Clustergram is rebuilt only when its data changes.
+  import celldega from 'https://cdn.jsdelivr.net/npm/celldega@0.30.0/src/celldega/static/celldega.js';
+  import { createBikeFlowMap } from './js/dist/bike-flow-map.js';
+
+  const DATA_BASE =
+    'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
+  const params = new URLSearchParams(location.search);
+  let city = params.get('city') || 'boston';
+  let month = params.get('month') || '2026-03';
+  let view = params.get('view') === 'linked' ? 'linked' : 'map';
+
+  const splitEl = document.getElementById('split');
+  const mapEl = document.getElementById('map-pane');
+  const cgmEl = document.getElementById('cgm-pane');
+  const statusEl = document.getElementById('status');
+
+  function status(msg) {
+    statusEl.textContent = msg || '';
+    statusEl.style.display = msg ? 'block' : 'none';
+  }
+
+  async function fetchJson(urls) {
+    for (const u of urls) {
+      try {
+        const r = await fetch(u, { cache: 'no-store' });
+        if (r.ok) return await r.json();
+      } catch { /* try next */ }
+    }
+    return null;
+  }
+
+  const sidecarBase = (c, m) => `${DATA_BASE}/${c}/${m}`;
+  const localBase = (c, m) => `data/${c}/${m}`;
+
+  let map = null;
+  let currentConfig = null;
+  let cgm = null;
+
+  // Map -> Clustergram: slice requests (station click) go to the
+  // Clustergram's matrix_slice_request trait, as the jsdlinks did.
+  function onMapState(key, value) {
+    if (key === 'matrix_slice_request_out' && cgm && value && Object.keys(value).length) {
+      cgm.model.set('matrix_slice_request', value);
+    }
+  }
+
+  function applyLink(patch) {
+    if (!map || !currentConfig) return;
+    map.applyState({ ...currentConfig, ...patch });
+  }
+
+  function linkClustergram() {
+    const model = cgm.model;
+    const push = () => applyLink({
+      click_info: model.get('click_info') || {},
+      selected_rows: model.get('selected_rows') || [],
+      selected_cols: model.get('selected_cols') || [],
+      matrix_axis_slice: model.get('matrix_slice_result') || {},
+      cg_row_names: model.get('row_names') || [],
+      cg_col_names: model.get('col_names') || [],
+      row_entity: model.get('row_entity') || '',
+      col_entity: model.get('col_entity') || '',
+    });
+    for (const key of ['click_info', 'selected_rows', 'selected_cols',
+                       'matrix_slice_result', 'row_names', 'col_names']) {
+      model.on(`change:${key}`, push);
+    }
+    push();
+  }
+
+  async function ensureClustergram(base) {
+    if (cgm && cgmBase === base) return;
+    if (cgm) { try { cgm.finalize(); } catch { /* already gone */ } cgm = null; }
+    cgmEl.textContent = '';
+    // Prefer AnnData Zarr stores (cgm/od.zarr, cgm/streets.zarr — the
+    // format the Celldega gallery hosts; celldega.js loads them via
+    // matrix_from_zarr from a `url`). Months exported before the Zarr
+    // switch only have DegaFiles (cgm/<name>/meta.json) — fall back to
+    // those until the month is regenerated.
+    const hasZarr = async (name) =>
+      fetch(`${base}/cgm/${name}.zarr/zarr.json`, { cache: 'no-store' })
+        .then((r) => r.ok).catch(() => false);
+    const hasDega = async (name) =>
+      fetch(`${base}/cgm/${name}/meta.json`, { cache: 'no-store' })
+        .then((r) => r.ok).catch(() => false);
+    const matrices = [];
+    if (await hasZarr('od')) {
+      matrices.push({ name: 'Station to station', url: `${base}/cgm/od.zarr` });
+      if (await hasZarr('streets')) {
+        matrices.push({ name: 'Station by street', url: `${base}/cgm/streets.zarr` });
+      }
+    } else if (await hasDega('od')) {
+      matrices.push({ name: 'Station to station', base_url: base, dega_name: 'od' });
+      if (await hasDega('streets')) {
+        matrices.push({ name: 'Station by street', base_url: base, dega_name: 'streets' });
+      }
+    }
+    if (!matrices.length) {
+      status(`No Clustergram data for ${city} ${month} (export the month first)`);
+      return;
+    }
+    cgm = await celldega.clustergram(cgmEl, {
+      matrices,
+      width: 670,
+      height: 790,
+      active_matrix: 'Station to station',
+    });
+    cgmBase = base;
+    linkClustergram();
+  }
+
+
+  async function loadMonth(nextCity, nextMonth, nextView) {
+    if (nextCity === city && nextMonth === month && nextView === view && map) return;
+    city = nextCity; month = nextMonth; view = nextView;
+    splitEl.classList.toggle('map-only', view === 'map');
+    history.replaceState(null, '', `viewer.html?city=${city}&month=${month}&view=${view}`);
+    status(`Loading ${city} ${month}…`);
+    const config = await fetchJson([
+      `${sidecarBase(city, month)}/config.json`,
+      `${localBase(city, month)}/config.json`,
+    ]);
+    if (!config) {
+      status(`No config.json for ${city} ${month} (export the month first)`);
+      return;
+    }
+    // The map fills its pane in both views; fullPage (fixed positioning)
+    // is only for the legacy standalone demo pages.
+    config.fill_parent = true;
+    config.full_page = false;
+    currentConfig = config;
+    if (!map) {
+      map = createBikeFlowMap(mapEl, { initialState: config, onStateChange: onMapState });
+    } else {
+      map.applyState(config);
+    }
+    if (view === 'linked') {
+      await ensureClustergram(sidecarBase(city, month));
+    } else if (cgm) {
+      try { cgm.finalize(); } catch { /* already gone */ }
+      cgm = null; cgmBase = null;
+    }
+    status('');
+  }
+
+  // Parent-page control (index.html timeline): month switches post a
+  // message instead of resetting the iframe, so the deck survives.
+  window.addEventListener('message', (e) => {
+    const msg = e.data || {};
+    if (msg.type === 'load-month') {
+      loadMonth(msg.city, msg.month, msg.view === 'linked' ? 'linked' : 'map');
+    }
+  });
+
+  loadMonth(city, month, view);
+</script>
+</body>
+</html>
+
+  let cgmBase = null;

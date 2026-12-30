@@ -6,6 +6,9 @@ __pycache__/
 *.egg
 build/
 dist/
+# ...except the standalone JS bundle (Pages-served, like bundled/widget.js)
+!js/dist/
+!js/dist/bike-flow-map.js
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -60,6 +63,9 @@ data/cache/
 # pages (data/<city>/<YYYY-MM>/demo_*.html); local copies of the dataset files
 # stay for dev (ignored, not deleted).
 data/**/*.parquet
+data/**/*.h5ad
+data/**/config.json
+data/**/cgm/
 data/**/manifest.json
 data/**/index.json
 data/*/months.json

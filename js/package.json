@@ -1,8 +1,20 @@
 {
-  "name": "bike-network-traffic-js",
-  "private": true,
+  "name": "bike-flow-map",
+  "version": "0.1.0",
+  "description": "Standalone deck.gl bike-share flow map (no Jupyter widget needed): station flows, OSM street routes, neighborhoods, and bike-infrastructure layers over parquet sidecars.",
+  "type": "module",
+  "main": "dist/bike-flow-map.js",
+  "module": "dist/bike-flow-map.js",
+  "exports": {
+    ".": "./dist/bike-flow-map.js"
+  },
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "esbuild bike_flow_map_widget.mjs --bundle --format=esm --outfile=../src/bike_network_traffic/bundled/widget.js --platform=browser --target=es2022 --legal-comments=none --define:define.amd=false",
+    "build:standalone": "esbuild standalone_entry.mjs --bundle --format=esm --outfile=dist/bike-flow-map.js --platform=browser --target=es2022 --legal-comments=none --define:define.amd=false",
+    "build:all": "npm run build && npm run build:standalone",
     "serve": "python3 -m http.server 8765 --directory .."
   },
   "dependencies": {

@@ -37,6 +37,12 @@ const createStore = () => ({
   click_info: Observable({}),
   selected_rows: Observable([]),
   selected_cols: Observable([]),
+  // Axis name lists + entities, supplied by the linked Clustergram
+  // (widget: cg_row_names/cg_col_names traits; standalone: config.json).
+  cg_row_names: Observable([]),
+  cg_col_names: Observable([]),
+  row_entity: Observable(''),
+  col_entity: Observable(''),
   width: Observable(560),
   height: Observable(800),
   debug: Observable(false),
@@ -263,21 +269,20 @@ function stationClusterMapForNbhd(payload) {
 /**
  * Ask the Clustergram for a normal row-axis + col-axis slice (same station on both axes).
  */
-function pushRowColMatrixSliceRequest(model, rowIndex, colIndex) {
-  if (!model?.set) return;
+function pushRowColMatrixSliceRequest(emit, rowIndex, colIndex) {
+  if (typeof emit !== 'function') return;
   const req_id =
     typeof crypto !== 'undefined' && crypto.randomUUID
       ? crypto.randomUUID()
       : `r${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  model.set('matrix_slice_request_out', {});
-  model.set('matrix_slice_request_out', {
+  emit('matrix_slice_request_out', {});
+  emit('matrix_slice_request_out', {
     req_id,
     op: 'row_col',
     row_index: Number(rowIndex),
     col_index: Number(colIndex),
     max_entries: MAP_STATION_SLICE_TOP_K,
   });
-  model.save_changes();
 }
 
 function findAxisIndex(names, raw) {
@@ -1341,8 +1346,13 @@ function fitViewState(stations, zoomMin = 10, centerLat = 0, centerLng = 0) {
   return { latitude, longitude, zoom, pitch: 0, bearing: 0 };
 }
 
-function render({ model, el }) {
+function createBikeFlowMap(el, options = {}) {
   const store = createStore();
+  // Outbound state (show_real_rides, click clears, slice requests): the
+  // widget adapter forwards these to model.set + save_changes; the
+  // standalone host forwards them to the linked Clustergram / its own
+  // state. No-op when neither is attached.
+  const emit = typeof options.onStateChange === 'function' ? options.onStateChange : () => {};
 
   // ---- Quad-view sync mode -------------------------------------------------
   // When this widget is loaded inside the synced four-city quad view
@@ -1358,7 +1368,7 @@ function render({ model, el }) {
   // (it *is* the whole page — there is no parent chrome). Read straight from
   // the model: the flag is static per page, and the DOM-construction block
   // below runs before the first syncFromModel() would populate the store.
-  const fullPage = !quadMode && Boolean(model.get('full_page'));
+  const fullPage = !quadMode && Boolean(options.fullPage ?? false);
   // Shared wall-clock reference for drift-free sync across the quad iframes.
   // While the parent is playing, the playhead is derived from
   // (Date.now() - wallStart) instead of integrating per-frame dt, so all four
@@ -1680,10 +1690,7 @@ function render({ model, el }) {
     btn.addEventListener('click', () => {
       const next = !onObs.get();
       onObs.set(next);
-      if (modelKey) {
-        model.set(modelKey, next);
-        model.save_changes();
-      }
+      if (modelKey) emit(modelKey, next);
       syncToggle(next);
       scheduleRender();
     });
@@ -2039,7 +2046,7 @@ function render({ model, el }) {
         v.row_entity ||
         (info.row_entity_full && info.row_entity_full.entity) ||
         (v.row_entity_full && v.row_entity_full.entity) ||
-        model.get('row_entity') ||
+        store.row_entity.get() ||
         '',
     ).toLowerCase();
 
@@ -2824,8 +2831,7 @@ function render({ model, el }) {
           realPlayer.playing = true;
           realPlayer.lastFrameTs = 0;
           store.show_real_rides.set(true);
-          model.set('show_real_rides', true);
-          model.save_changes();
+          emit('show_real_rides', true);
         }
         ensureRidesAnimating();
       }
@@ -2859,8 +2865,7 @@ function render({ model, el }) {
             realPlayer.lastFrameTs = 0;
             realAutoPlayed = true;
             store.show_real_rides.set(true);
-            model.set('show_real_rides', true);
-            model.save_changes();
+            emit('show_real_rides', true);
           }
           seedActiveRealRides();
         } else if (realAutoPlayed && wasFiltering) {
@@ -2869,8 +2874,7 @@ function render({ model, el }) {
           realAutoPlayed = false;
           realPlayer.playing = false;
           store.show_real_rides.set(false);
-          model.set('show_real_rides', false);
-          model.save_changes();
+          emit('show_real_rides', false);
         } else if (realPlayer.playing || realPlayer.simT > 0) {
           seedActiveRealRides();
         }
@@ -3051,9 +3055,8 @@ function render({ model, el }) {
         if (hadSel) {
           setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
           lastActionKey = null;
-          model.set('click_info', {});
-          model.set('matrix_axis_slice', {});
-          model.save_changes();
+          emit('click_info', {});
+          emit('matrix_axis_slice', {});
         }
         setDerivedState(store, {
           focus: '',
@@ -3065,8 +3068,7 @@ function render({ model, el }) {
         // Drop any lingering row/col axis slice so the next
         // computeStateFromInputs pass doesn't re-apply a stale `row_col`
         // focus and wipe this NBHD selection.
-        model.set('matrix_axis_slice', {});
-        model.save_changes();
+        emit('matrix_axis_slice', {});
         scheduleRender();
         log(store, 'nbhd click -> pin + dendro-style rides', cid, 'stations', hl.length);
       },
@@ -3190,15 +3192,14 @@ function render({ model, el }) {
         if (store.focus.get() === n) {
           setDerivedState(store, { focus: '', highlights: [], edges: [] });
           lastActionKey = null;
-          model.set('click_info', {});
-          model.set('matrix_axis_slice', {});
-          model.save_changes();
+          emit('click_info', {});
+          emit('matrix_axis_slice', {});
           scheduleRender();
           log(store, 'map toggle off', n);
           return;
         }
-        const rowNames = model.get('cg_row_names') || [];
-        const colNames = model.get('cg_col_names') || [];
+        const rowNames = store.cg_row_names.get() || [];
+        const colNames = store.cg_col_names.get() || [];
         // Map-only mode (demo_map_only.html): no Clustergram is linked, so
         // the axis lists are empty and a slice request would have no
         // responder. The transition matrix's top-K table still ships
@@ -3238,10 +3239,9 @@ function render({ model, el }) {
           log(store, 'map click: missing matrix axis index', n, 'row', rowIx, 'col', colIx);
           return;
         }
-        model.set('click_info', {});
-        model.set('matrix_axis_slice', {});
-        model.save_changes();
-        pushRowColMatrixSliceRequest(model, rowIx, colIx);
+        emit('click_info', {});
+        emit('matrix_axis_slice', {});
+        pushRowColMatrixSliceRequest(emit, rowIx, colIx);
         setDerivedState(store, { focus: n, highlights: [n], edges: [] });
         lastActionKey = null;
         scheduleRender();
@@ -3668,8 +3668,7 @@ function render({ model, el }) {
       // The dot layer follows the play button; keep the traitlet in sync
       // so Python remains the source of truth.
       store.show_real_rides.set(true);
-      model.set('show_real_rides', true);
-      model.save_changes();
+      emit('show_real_rides', true);
       ensureRidesAnimating();
     }
     stylePlayerPlayBtn();
@@ -4027,44 +4026,51 @@ function render({ model, el }) {
     }
   };
 
-  const syncFromModel = () => {
-    const ci = JSON.stringify(model.get('click_info') || {});
-    const rows = JSON.stringify(model.get('selected_rows') || []);
-    const cols = JSON.stringify(model.get('selected_cols') || []);
-    const sl = JSON.stringify(model.get('matrix_axis_slice') || {});
+  const syncFromState = (state) => {
+    const s = state || {};
+    const ci = JSON.stringify(s.click_info || {});
+    const rows = JSON.stringify(s.selected_rows || []);
+    const cols = JSON.stringify(s.selected_cols || []);
+    const sl = JSON.stringify(s.matrix_axis_slice || {});
+    if (ci !== linkSnap.ci) linkInteractionSeq += 1;
     if (ci !== linkSnap.ci || rows !== linkSnap.rows || cols !== linkSnap.cols || sl !== linkSnap.sl) {
       linkSnap = { ci, rows, cols, sl };
     }
-    log(store, 'syncFromModel start');
-    store.stations.set(model.get('stations') || []);
-    store.palette_rgb.set(model.get('palette_rgb') || []);
-    store.edge_index.set(model.get('edge_index') || {});
-    store.click_info.set(model.get('click_info') || {});
-    store.selected_rows.set(model.get('selected_rows') || []);
-    store.selected_cols.set(model.get('selected_cols') || []);
-    store.matrix_axis_slice.set(model.get('matrix_axis_slice') || {});
-    store.width.set(model.get('width') || 560);
-    store.height.set(model.get('height') || 800);
-    store.debug.set(Boolean(model.get('debug')));
-    const cp = model.get('cluster_polygons') || {};
+    log(store, 'syncFromState start');
+    store.stations.set(s.stations || []);
+    store.palette_rgb.set(s.palette_rgb || []);
+    store.edge_index.set(s.edge_index || {});
+    store.click_info.set(s.click_info || {});
+    store.selected_rows.set(s.selected_rows || []);
+    store.selected_cols.set(s.selected_cols || []);
+    store.matrix_axis_slice.set(s.matrix_axis_slice || {});
+    store.width.set(s.width || 560);
+    store.height.set(s.height || 800);
+    store.debug.set(Boolean(s.debug));
+    const cp = s.cluster_polygons || {};
     store.cluster_polygons.set(cp && typeof cp === 'object' ? cp : {});
-    const nr = model.get('nbhd_resolutions');
+    const nr = s.nbhd_resolutions;
     store.nbhd_resolutions.set(Array.isArray(nr) ? nr : []);
-    store.fill_parent.set(Boolean(model.get('fill_parent') ?? false));
-    const ai = Number(model.get('alpha_index'));
+    store.fill_parent.set(Boolean(s.fill_parent ?? false));
+    const ai = Number(s.alpha_index);
     store.alpha_index.set(Number.isFinite(ai) ? (ai | 0) : 4);
-    store.show_neighborhoods.set(Boolean(model.get('show_neighborhoods') ?? true));
-    store.show_stations.set(Boolean(model.get('show_stations') ?? true));
-    store.full_page.set(Boolean(model.get('full_page') ?? false));
-    const fzm = Number(model.get('fit_zoom_min'));
+    store.show_neighborhoods.set(Boolean(s.show_neighborhoods ?? true));
+    store.show_stations.set(Boolean(s.show_stations ?? true));
+    store.full_page.set(Boolean(s.full_page ?? false));
+    const fzm = Number(s.fit_zoom_min);
     store.fit_zoom_min.set(Number.isFinite(fzm) ? fzm : 10);
-    const fcl = Number(model.get('fit_center_lat'));
+    const fcl = Number(s.fit_center_lat);
     store.fit_center_lat.set(Number.isFinite(fcl) ? fcl : 0);
-    const fcg = Number(model.get('fit_center_lng'));
+    const fcg = Number(s.fit_center_lng);
     store.fit_center_lng.set(Number.isFinite(fcg) ? fcg : 0);
-    const ii = model.get('infra_index');
+    const prevInfraKey = JSON.stringify([
+      store.infra_index.get(),
+      store.infra_month.get(),
+      store.infra_base.get(),
+    ]);
+    const ii = s.infra_index;
     store.infra_index.set(ii && typeof ii === 'object' ? ii : null);
-    store.infra_month.set(String(model.get('infra_month') || ''));
+    store.infra_month.set(String(s.infra_month || ''));
     // If the page ships no explicit month but does ship a snapshot registry,
     // fall back to the registry's newest snapshot (the month dropdown was
     // removed — month selection lives on the homepage now).
@@ -4079,41 +4085,50 @@ function render({ model, el }) {
         store.infra_month.set(newest || '');
       }
     }
-    store.infra_base.set(String(model.get('infra_base') || ''));
+    store.infra_base.set(String(s.infra_base || ''));
     // In sidecar mode the streamed parquet owns routes_payload /
     // rides_payload: the Python traitlets stay empty, and copying them
     // over would wipe the streamed routes/rides on *every* model change
     // (e.g. a clustergram click), killing the overlays mid-session.
     if (!Boolean(store.parquet_url.get())) {
-      const rp = model.get('routes_payload') || {};
+      const rp = s.routes_payload || {};
       store.routes_payload.set(rp && typeof rp === 'object' ? rp : {});
-      const rl = model.get('rides_payload') || {};
+      const rl = s.rides_payload || {};
       store.rides_payload.set(rl && typeof rl === 'object' ? rl : {});
     }
-    store.show_routes.set(Boolean(model.get('show_routes') ?? true));
-    store.show_real_rides.set(Boolean(model.get('show_real_rides') ?? false));
+    store.show_routes.set(Boolean(s.show_routes ?? true));
+    store.show_real_rides.set(Boolean(s.show_real_rides ?? false));
     // transition_topk comes from Python in every mode (sidecar or embedded) —
     // unlike routes_payload/rides_payload it is never owned by the sidecar
     // stream, so it syncs unconditionally.
-    const tk = model.get('transition_topk') || {};
+    const tk = s.transition_topk || {};
     store.transition_topk.set(tk && typeof tk === 'object' ? tk : {});
-    const pqUrl = String(model.get('parquet_url') || '');
+    const pqUrl = String(s.parquet_url || '');
     if (pqUrl !== store.parquet_url.get()) {
       store.parquet_url.set(pqUrl);
       restartParquetSidecar();
     }
     store.basemap_url.set(
-      String(model.get('basemap_url') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
+      String(s.basemap_url || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'),
     );
-    const bts = Number(model.get('basemap_tile_size'));
+    const bts = Number(s.basemap_tile_size);
     store.basemap_tile_size.set(Number.isFinite(bts) && bts > 0 ? bts | 0 : 256);
     store.basemap_attribution.set(
-      String(model.get('basemap_attribution') || '© OpenStreetMap contributors'),
+      String(s.basemap_attribution || '© OpenStreetMap contributors'),
     );
     store.basemap_attribution_url.set(
-      String(model.get('basemap_attribution_url') || 'https://www.openstreetmap.org/copyright'),
+      String(s.basemap_attribution_url || 'https://www.openstreetmap.org/copyright'),
     );
-    log(store, 'syncFromModel done', {
+    // Infra refresh goes last: resolveInfraUrl() resolves the snapshot
+    // against parquet_url, which is set above — refreshing mid-sync (before
+    // parquet_url lands) resolves against the wrong base and drops the layer.
+    if (
+      JSON.stringify([store.infra_index.get(), store.infra_month.get(), store.infra_base.get()]) !==
+      prevInfraKey
+    ) {
+      refreshInfra();
+    }
+    log(store, 'syncFromState done', {
       linkSeq: linkInteractionSeq,
       rows: (store.selected_rows.get() || []).length,
       cols: (store.selected_cols.get() || []).length,
@@ -4122,66 +4137,57 @@ function render({ model, el }) {
     scheduleRender();
   };
 
-  model.on('change:click_info', () => {
-    linkInteractionSeq += 1;
-    syncFromModel();
-  });
-
-  [
-    'stations',
-    'edge_index',
-    'selected_rows',
-    'selected_cols',
-    'width',
-    'height',
-    'debug',
-    'palette_rgb',
-    'matrix_axis_slice',
-    'cluster_polygons',
-    'nbhd_resolutions',
-    'fill_parent',
-    'alpha_index',
-    'show_neighborhoods',
-    'show_stations',
-    'full_page',
-    'fit_zoom_min',
-    'fit_center_lat',
-    'fit_center_lng',
-    'routes_payload',
-    'show_routes',
-    'rides_payload',
-    'show_real_rides',
-    'transition_topk',
-    'parquet_url',
-    'basemap_url',
-    'basemap_tile_size',
-    'basemap_attribution',
-    'basemap_attribution_url',
-  ].forEach((name) => model.on(`change:${name}`, syncFromModel));
-
-  // Infra registry changes need the snapshot refetch too, not just the store
-  // sync (the dropdown's month write flows through model.set -> here).
-  const infraChanged = () => {
-    syncFromModel();
-    refreshInfra();
-  };
-  model.on('change:infra_index', infraChanged);
-  model.on('change:infra_month', infraChanged);
-  model.on('change:infra_base', infraChanged);
-
-  model.on('change:cg_row_names', () => scheduleRender());
-  model.on('change:cg_col_names', () => scheduleRender());
-
-  syncFromModel();
+  if (options.initialState) syncFromState(options.initialState);
   refreshInfra();
 
-  return () => {
-    clearTimeout(hoverTimer);
-    if (raf) cancelAnimationFrame(raf);
-    if (ridesRaf) cancelAnimationFrame(ridesRaf);
-    if (parquetCancel) parquetCancel();
-    if (deck) deck.finalize();
+  return {
+    store,
+    applyState: syncFromState,
+    finalize: () => {
+      clearTimeout(hoverTimer);
+      if (raf) cancelAnimationFrame(raf);
+      if (ridesRaf) cancelAnimationFrame(ridesRaf);
+      if (parquetCancel) parquetCancel();
+      if (deck) deck.finalize();
+    },
   };
 }
 
+// ---- anywidget adapter ---------------------------------------------------
+// Notebooks / embedded demo pages: bridge the Jupyter model to the
+// standalone component. State flows model -> applyState on every change;
+// outbound emit() calls write back through model.set + save_changes.
+const MODEL_STATE_KEYS = [
+  'stations', 'edge_index', 'click_info', 'selected_rows', 'selected_cols',
+  'width', 'height', 'debug', 'palette_rgb', 'matrix_axis_slice',
+  'cluster_polygons', 'nbhd_resolutions', 'fill_parent', 'alpha_index',
+  'show_neighborhoods', 'show_stations', 'full_page', 'fit_zoom_min',
+  'fit_center_lat', 'fit_center_lng', 'routes_payload', 'show_routes',
+  'rides_payload', 'show_real_rides', 'transition_topk', 'parquet_url',
+  'basemap_url', 'basemap_tile_size', 'basemap_attribution',
+  'basemap_attribution_url', 'infra_index', 'infra_month', 'infra_base',
+  'cg_row_names', 'cg_col_names',
+];
+
+function readModelState(model) {
+  const state = {};
+  for (const key of MODEL_STATE_KEYS) state[key] = model.get(key);
+  return state;
+}
+
+function render({ model, el }) {
+  const handle = createBikeFlowMap(el, {
+    fullPage: Boolean(model.get('full_page')),
+    onStateChange: (key, value) => {
+      model.set(key, value);
+      model.save_changes();
+    },
+  });
+  const sync = () => handle.applyState(readModelState(model));
+  for (const key of MODEL_STATE_KEYS) model.on(`change:${key}`, sync);
+  sync();
+  return () => handle.finalize();
+}
+
+export { createBikeFlowMap };
 export default { render };
