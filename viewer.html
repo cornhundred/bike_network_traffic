@@ -152,12 +152,20 @@
   // the canvas itself must be the pane size MINUS 100 in both dimensions
   // or the root div overflows the pane and the column dendrogram is
   // clipped (the old fixed 670x790 only fit a 1440x900 viewport).
+  // On top of that, celldega stacks a 100px `ui_container` control panel
+  // ABOVE the canvas div, so the height passed in must also subtract the
+  // panel — otherwise the total (100px panel + height+100 root) exceeds
+  // the pane by 100px and the bottom row labels / dendrogram are cut
+  // off (pane is overflow:hidden; measured in headless Chrome:
+  // scrollHeight 1102 vs pane 1000). Width needs no panel subtraction:
+  // the panel is width:100% and the root fits exactly.
   // Measure the live pane instead of assuming one.
   function clustergramSize() {
     const MARGIN = 100;
+    const UI_PANEL = 100;
     return {
       width: Math.max(320, cgmEl.clientWidth - MARGIN),
-      height: Math.max(320, cgmEl.clientHeight - MARGIN),
+      height: Math.max(320, cgmEl.clientHeight - MARGIN - UI_PANEL),
     };
   }
 

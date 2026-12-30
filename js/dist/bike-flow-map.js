@@ -20321,9 +20321,6 @@ function mod(value, divisor) {
   const modulus = value % divisor;
   return modulus < 0 ? divisor + modulus : modulus;
 }
-function lerp6(start, end, step) {
-  return step * end + (1 - step) * start;
-}
 function clamp2(x2, min4, max4) {
   return x2 < min4 ? min4 : x2 > max4 ? max4 : x2;
 }
@@ -20348,9 +20345,6 @@ var TILE_SIZE = 512;
 var EARTH_CIRCUMFERENCE = 4003e4;
 var MAX_LATITUDE = 85.051129;
 var DEFAULT_ALTITUDE = 1.5;
-function zoomToScale(zoom) {
-  return Math.pow(2, zoom);
-}
 function scaleToZoom(scale7) {
   return log22(scale7);
 }
@@ -20605,77 +20599,6 @@ function normalizeViewportProps(props) {
     }
   }
   return { width, height, longitude, latitude, zoom, pitch, bearing };
-}
-
-// node_modules/@math.gl/web-mercator/dist/fly-to-viewport.js
-var EPSILON21 = 0.01;
-var VIEWPORT_TRANSITION_PROPS = ["longitude", "latitude", "zoom"];
-var DEFAULT_OPTS = {
-  curve: 1.414,
-  speed: 1.2
-  // screenSpeed and maxDuration are used only if specified
-};
-function flyToViewport(startProps, endProps, t2, options) {
-  const { startZoom, startCenterXY, uDelta, w0, u1, S: S2, rho, rho2, r0 } = getFlyToTransitionParams(startProps, endProps, options);
-  if (u1 < EPSILON21) {
-    const viewport = {};
-    for (const key of VIEWPORT_TRANSITION_PROPS) {
-      const startValue = startProps[key];
-      const endValue = endProps[key];
-      viewport[key] = lerp6(startValue, endValue, t2);
-    }
-    return viewport;
-  }
-  const s2 = t2 * S2;
-  const w2 = Math.cosh(r0) / Math.cosh(r0 + rho * s2);
-  const u2 = w0 * ((Math.cosh(r0) * Math.tanh(r0 + rho * s2) - Math.sinh(r0)) / rho2) / u1;
-  const scaleIncrement = 1 / w2;
-  const newZoom = startZoom + scaleToZoom(scaleIncrement);
-  const newCenterWorld = vec2_exports.scale([], uDelta, u2);
-  vec2_exports.add(newCenterWorld, newCenterWorld, startCenterXY);
-  const newCenter = worldToLngLat(newCenterWorld);
-  return {
-    longitude: newCenter[0],
-    latitude: newCenter[1],
-    zoom: newZoom
-  };
-}
-function getFlyToDuration(startProps, endProps, options) {
-  const opts = { ...DEFAULT_OPTS, ...options };
-  const { screenSpeed, speed, maxDuration } = opts;
-  const { S: S2, rho } = getFlyToTransitionParams(startProps, endProps, opts);
-  const length5 = 1e3 * S2;
-  let duration;
-  if (Number.isFinite(screenSpeed)) {
-    duration = length5 / (screenSpeed / rho);
-  } else {
-    duration = length5 / speed;
-  }
-  return Number.isFinite(maxDuration) && duration > maxDuration ? 0 : duration;
-}
-function getFlyToTransitionParams(startProps, endProps, opts) {
-  opts = Object.assign({}, DEFAULT_OPTS, opts);
-  const rho = opts.curve;
-  const startZoom = startProps.zoom;
-  const startCenter = [startProps.longitude, startProps.latitude];
-  const startScale = zoomToScale(startZoom);
-  const endZoom = endProps.zoom;
-  const endCenter = [endProps.longitude, endProps.latitude];
-  const scale7 = zoomToScale(endZoom - startZoom);
-  const startCenterXY = lngLatToWorld(startCenter);
-  const endCenterXY = lngLatToWorld(endCenter);
-  const uDelta = vec2_exports.sub([], endCenterXY, startCenterXY);
-  const w0 = Math.max(startProps.width, startProps.height);
-  const w1 = w0 / scale7;
-  const u1 = vec2_exports.length(uDelta) * startScale;
-  const _u1 = Math.max(u1, EPSILON21);
-  const rho2 = rho * rho;
-  const b0 = (w1 * w1 - w0 * w0 + rho2 * rho2 * _u1 * _u1) / (2 * w0 * rho2 * _u1);
-  const b1 = (w1 * w1 - w0 * w0 - rho2 * rho2 * _u1 * _u1) / (2 * w1 * rho2 * _u1);
-  const r0 = Math.log(Math.sqrt(b0 * b0 + 1) - b0);
-  const r1 = Math.log(Math.sqrt(b1 * b1 + 1) - b1);
-  const S2 = (r1 - r0) / rho;
-  return { startZoom, startCenterXY, uDelta, w0, u1, S: S2, rho, rho2, r0, r1 };
 }
 
 // node_modules/@deck.gl/core/dist/shaderlib/shadow/shadow.js
@@ -36072,7 +35995,7 @@ var CPUInterpolationTransition = class extends Transition {
 };
 
 // node_modules/@deck.gl/core/dist/transitions/cpu-spring-transition.js
-var EPSILON22 = 1e-5;
+var EPSILON21 = 1e-5;
 function updateSpringElement(prev, cur, dest, damping, stiffness) {
   const velocity = cur - prev;
   const delta = dest - cur;
@@ -36111,7 +36034,7 @@ var CPUSpringTransition = class extends Transition {
     let nextValue2 = updateSpring(_prevValue, _currValue, toValue, damping, stiffness);
     const delta = distance4(nextValue2, toValue);
     const velocity = distance4(nextValue2, _currValue);
-    if (delta < EPSILON22 && velocity < EPSILON22) {
+    if (delta < EPSILON21 && velocity < EPSILON21) {
       nextValue2 = toValue;
       this.end();
     }
@@ -38255,42 +38178,6 @@ function transformVector2(matrix, vector) {
   vec4_exports.scale(result, result, 1 / result[3]);
   return result;
 }
-
-// node_modules/@deck.gl/core/dist/transitions/fly-to-interpolator.js
-var LINEARLY_INTERPOLATED_PROPS = {
-  bearing: 0,
-  pitch: 0,
-  position: [0, 0, 0]
-};
-var DEFAULT_OPTS2 = {
-  speed: 1.2,
-  curve: 1.414
-};
-var FlyToInterpolator = class extends TransitionInterpolator {
-  constructor(opts = {}) {
-    super({
-      compare: ["longitude", "latitude", "zoom", "bearing", "pitch", "position"],
-      extract: ["width", "height", "longitude", "latitude", "zoom", "bearing", "pitch", "position"],
-      required: ["width", "height", "latitude", "longitude", "zoom"]
-    });
-    this.opts = { ...DEFAULT_OPTS2, ...opts };
-  }
-  interpolateProps(startProps, endProps, t2) {
-    const viewport = flyToViewport(startProps, endProps, t2, this.opts);
-    for (const key in LINEARLY_INTERPOLATED_PROPS) {
-      viewport[key] = lerp(startProps[key] || LINEARLY_INTERPOLATED_PROPS[key], endProps[key] || LINEARLY_INTERPOLATED_PROPS[key], t2);
-    }
-    return viewport;
-  }
-  // computes the transition duration
-  getDuration(startProps, endProps) {
-    let { transitionDuration } = endProps;
-    if (transitionDuration === "auto") {
-      transitionDuration = getFlyToDuration(startProps, endProps, this.opts);
-    }
-    return transitionDuration;
-  }
-};
 
 // node_modules/@deck.gl/core/dist/utils/tesselator.js
 var Tesselator = class {
@@ -56603,25 +56490,35 @@ function createBikeFlowMap(el, options = {}) {
       return;
     }
     if (flyRaf) cancelAnimationFrame(flyRaf);
-    const width = mapHolder.clientWidth || 800;
-    const height = mapHolder.clientHeight || 600;
-    const interpolator = new FlyToInterpolator();
-    const DURATION = 1400;
+    const WIDE_ZOOM = 4.5;
+    const DURATION = 2e3;
+    const midLat = (from.latitude + target.latitude) / 2;
+    const midLng = (from.longitude + target.longitude) / 2;
+    const smooth = (x2) => x2 * x2 * (3 - 2 * x2);
     const t0 = performance.now();
     const step = (now) => {
       const t2 = Math.min(1, (now - t0) / DURATION);
-      const vs7 = interpolator.interpolateProps(
-        { ...from, width, height },
-        { ...target, width, height },
-        t2
-      );
+      let lat;
+      let lng;
+      let zoom;
+      if (t2 < 0.45) {
+        const u2 = smooth(t2 / 0.45);
+        lat = from.latitude + (midLat - from.latitude) * u2;
+        lng = from.longitude + (midLng - from.longitude) * u2;
+        zoom = from.zoom + (WIDE_ZOOM - from.zoom) * u2;
+      } else {
+        const u2 = smooth((t2 - 0.45) / 0.55);
+        lat = midLat + (target.latitude - midLat) * u2;
+        lng = midLng + (target.longitude - midLng) * u2;
+        zoom = WIDE_ZOOM + (target.zoom - WIDE_ZOOM) * u2;
+      }
       deck.setProps({
         viewState: {
-          longitude: vs7.longitude,
-          latitude: vs7.latitude,
-          zoom: vs7.zoom,
-          bearing: vs7.bearing || 0,
-          pitch: vs7.pitch || 0
+          longitude: lng,
+          latitude: lat,
+          zoom,
+          bearing: from.bearing + (target.bearing - from.bearing) * t2,
+          pitch: from.pitch + (target.pitch - from.pitch) * t2
         }
       });
       if (t2 < 1) {

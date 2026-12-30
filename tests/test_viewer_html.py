@@ -63,6 +63,17 @@ def test_loadMonth_only_commits_state_after_config_success():
     ), "URL must not be rewritten for a load that never happened"
 
 
+def test_clustergramSize_subtracts_control_panel_height():
+    # Regression: celldega stacks a 100px ui_container control panel
+    # above its (height + 100) root div. clustergramSize subtracted only
+    # the 100px margin, so the pane content overflowed by 100px and the
+    # bottom of the Clustergram was cut off (overflow:hidden; measured
+    # scrollHeight 1102 vs pane 1000 in headless Chrome).
+    script = _module_script()
+    assert "const UI_PANEL = 100" in script
+    assert "cgmEl.clientHeight - MARGIN - UI_PANEL" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

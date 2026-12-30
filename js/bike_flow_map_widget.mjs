@@ -1,7 +1,6 @@
 import {
   BitmapLayer,
   Deck,
-  FlyToInterpolator,
   PathLayer,
   PolygonLayer,
   ScatterplotLayer,
@@ -3539,45 +3538,45 @@ function createBikeFlowMap(el, options = {}) {
       return;
     }
     if (flyRaf) cancelAnimationFrame(flyRaf);
-    const width = mapHolder.clientWidth || 800;
-    const height = mapHolder.clientHeight || 600;
-    const interpolator = new FlyToInterpolator();
-    const DURATION = 1400;
+    // Two-phase flight: zoom out to a wide continental view while
+    // drifting to the midpoint, then zoom in on the destination city.
+    // (A single FlyToInterpolator dip is too subtle for a 3-degree hop;
+    // the explicit wide leg reads as "leaving" the old city.)
+    const WIDE_ZOOM = 4.5;
+    const DURATION = 2000;
+    const midLat = (from.latitude + target.latitude) / 2;
+    const midLng = (from.longitude + target.longitude) / 2;
+    const smooth = (x) => x * x * (3 - 2 * x); // smoothstep easing
     const t0 = performance.now();
     const step = (now) => {
       const t = Math.min(1, (now - t0) / DURATION);
-      const vs = interpolator.interpolateProps(
-        { ...from, width, height },
-        { ...target, width, height },
-        t,
-      );
+      let lat;
+      let lng;
+      let zoom;
+      if (t < 0.45) {
+        const u = smooth(t / 0.45);
+        lat = from.latitude + (midLat - from.latitude) * u;
+        lng = from.longitude + (midLng - from.longitude) * u;
+        zoom = from.zoom + (WIDE_ZOOM - from.zoom) * u;
+      } else {
+        const u = smooth((t - 0.45) / 0.55);
+        lat = midLat + (target.latitude - midLat) * u;
+        lng = midLng + (target.longitude - midLng) * u;
+        zoom = WIDE_ZOOM + (target.zoom - WIDE_ZOOM) * u;
+      }
       deck.setProps({
         viewState: {
-          longitude: vs.longitude,
-          latitude: vs.latitude,
-          zoom: vs.zoom,
-          bearing: vs.bearing || 0,
-          pitch: vs.pitch || 0,
+          longitude: lng,
+          latitude: lat,
+          zoom,
+          bearing: from.bearing + (target.bearing - from.bearing) * t,
+          pitch: from.pitch + (target.pitch - from.pitch) * t,
         },
       });
       if (t < 1) {
         flyRaf = requestAnimationFrame(step);
       } else {
         flyRaf = 0;
-        // Land via initialViewState: Deck.setProps overwrites its
-        // internal viewState when initialViewState changes (the only
-        // programmatic path that does — manual viewState flights never
-        // fire controller events, so the internal state would otherwise
-        // stay on the pre-flight city). Releasing viewState then falls
-        // back to that internal state, i.e. the landing spot, and
-        // pan/zoom resumes from there.
-        // Recreate the Deck at the landing spot: every programmatic
-        // viewState path (transitionDuration, manual setProps flights,
-        // initialViewState overwrite, fresh TileLayer id) leaves the
-        // TileLayer's viewport stale — zero tile requests after a flight,
-        // verified repeatedly in headless Chrome — while a fresh Deck
-        // always loads its initial viewport's tiles. The flight above
-        // still animates; the rebuild is a one-frame handoff.
         // Land via initialViewState: Deck.setProps overwrites its
         // internal viewState when initialViewState changes (the only
         // programmatic path that does — manual viewState flights never
