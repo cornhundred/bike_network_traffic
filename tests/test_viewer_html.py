@@ -47,6 +47,22 @@ def test_loadMonth_has_stale_load_guard():
     assert script.count("seq !== loadSeq") >= 2
 
 
+def test_loadMonth_only_commits_state_after_config_success():
+    # Regression: loadMonth used to assign city/month/view BEFORE fetching
+    # config.json. A missing config.json (most Boston/NYC months predate
+    # the standalone export) then poisoned the state — the no-op guard
+    # swallowed retries and city switches, leaving the previous city's
+    # map on screen. The assignment must sit after the !config check,
+    # and the guard must compare against the last *successful* load.
+    script = _module_script()
+    assert "let loadedCity = null" in script
+    assert "nextCity === loadedCity" in script
+    assert script.index("if (!config)") < script.index("city = nextCity;")
+    assert script.index("if (!config)") < script.index(
+        "history.replaceState"
+    ), "URL must not be rewritten for a load that never happened"
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

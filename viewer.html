@@ -184,28 +184,45 @@
   // the stale load would apply its state last and the map would show the
   // wrong city (with no error — the fetch itself succeeded).
   let loadSeq = 0;
+  // The last *successfully* loaded target. The no-op guard compares
+  // against this — NOT against an in-flight or failed load. Mutating
+  // city/month/view before the config fetch (the old behavior) poisoned
+  // the state on a missing config.json: the guard then swallowed every
+  // retry/switch-back for that city+month, and the previous city's map
+  // stayed on screen with no way to recover except a full page reload.
+  let loadedCity = null;
+  let loadedMonth = null;
+  let loadedView = null;
   async function loadMonth(nextCity, nextMonth, nextView) {
-    if (nextCity === city && nextMonth === month && nextView === view && map) return;
+    if (nextCity === loadedCity && nextMonth === loadedMonth
+        && nextView === loadedView && map) return;
     const seq = ++loadSeq;
-    city = nextCity; month = nextMonth; view = nextView;
-    splitEl.classList.toggle('map-only', view === 'map');
-    history.replaceState(null, '', `viewer.html?city=${city}&month=${month}&view=${view}`);
-    status(`Loading ${city} ${month}…`);
+    status(`Loading ${nextCity} ${nextMonth}…`);
     // A throw anywhere below (map init, Clustergram/Zarr load) must not
     // strand the "Loading…" banner: always clear it, or replace it with
     // the actual error.
     let keepMessage = false;
     try {
       const config = await fetchJson([
-        `${sidecarBase(city, month)}/config.json`,
-        `${localBase(city, month)}/config.json`,
+        `${sidecarBase(nextCity, nextMonth)}/config.json`,
+        `${localBase(nextCity, nextMonth)}/config.json`,
       ]);
       if (seq !== loadSeq) return; // superseded by a newer loadMonth
       if (!config) {
-        status(`No config.json for ${city} ${month} (export the month first)`);
+        // Keep city/month/view (and loaded*) on the last successful load:
+        // the old map stays visible, and a retry of this target re-attempts
+        // instead of being swallowed by the guard above.
+        status(`No config.json for ${nextCity} ${nextMonth} (export the month first)`);
         keepMessage = true;
         return;
       }
+      // Only now commit the new target: from here on `city`/`month`/`view`
+      // (used by the resize handler, ensureClustergram, etc.) describe the
+      // load actually on screen.
+      city = nextCity; month = nextMonth; view = nextView;
+      loadedCity = nextCity; loadedMonth = nextMonth; loadedView = nextView;
+      splitEl.classList.toggle('map-only', view === 'map');
+      history.replaceState(null, '', `viewer.html?city=${city}&month=${month}&view=${view}`);
       // The map fills its pane in both views; fullPage (fixed positioning)
       // is only for the legacy standalone demo pages.
       config.fill_parent = true;
@@ -225,8 +242,8 @@
       }
     } catch (err) {
       if (seq === loadSeq) {
-        console.error(`loadMonth ${city} ${month}:`, err);
-        status(`Failed to load ${city} ${month}`);
+        console.error(`loadMonth ${nextCity} ${nextMonth}:`, err);
+        status(`Failed to load ${nextCity} ${nextMonth}`);
       }
       keepMessage = true;
     } finally {
