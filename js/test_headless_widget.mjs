@@ -136,6 +136,7 @@ class Layer {
   constructor(props) { Object.assign(this, props); }
   setProps(p) { Object.assign(this, p); }
 }
+export class FlyToInterpolator {}
 export const BitmapLayer = Layer;
 export const PathLayer = Layer;
 export const PolygonLayer = Layer;

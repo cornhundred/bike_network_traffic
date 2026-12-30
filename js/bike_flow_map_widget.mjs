@@ -1,6 +1,7 @@
 import {
   BitmapLayer,
   Deck,
+  FlyToInterpolator,
   PathLayer,
   PolygonLayer,
   ScatterplotLayer,
@@ -1969,6 +1970,12 @@ function createBikeFlowMap(el, options = {}) {
   let hoverTimer = 0;
 
   let deck = null;
+  // Fitted center of the last applyState-driven camera placement. The
+  // fly-to on city/month switch compares the new fitted center against
+  // this (not the live viewState, which the user may have panned away
+  // from) so same-city month switches never yank the camera.
+  let lastFitCenter = null;
+  let flyRaf = 0; // in-flight fly-to animation frame (0 = idle)
   let raf = 0;
   let renderVersion = 0;
   let lastActionKey = null;
@@ -3438,15 +3445,17 @@ function createBikeFlowMap(el, options = {}) {
     };
 
     if (!deck) {
-      deck = new Deck({
-        ...props,
-        initialViewState: fitViewState(
-          stations,
-          store.fit_zoom_min.get(),
-          store.fit_center_lat.get(),
-          store.fit_center_lng.get(),
-        ),
-      });
+      const initialViewState = fitViewState(
+        stations,
+        store.fit_zoom_min.get(),
+        store.fit_center_lat.get(),
+        store.fit_center_lng.get(),
+      );
+      deck = new Deck({ ...props, initialViewState });
+      lastFitCenter = {
+        latitude: initialViewState.latitude,
+        longitude: initialViewState.longitude,
+      };
       log(store, 'deck init', 'stations', stations.length);
       pendingProps = null;
       return;
@@ -3485,6 +3494,105 @@ function createBikeFlowMap(el, options = {}) {
     },
     { immediate: false }
   );
+
+  // Animate the camera to the new station set when a month/city switch
+  // moves the fitted center far (cross-city: Boston -> NYC is ~3 degrees
+  // away). The deck is otherwise uncontrolled, so without this the routes
+  // stream in for the new city while the camera stays on the old one.
+  // Same-city month switches keep the fitted center within a fraction of
+  // a degree, so the user's pan/zoom is left alone there.
+  const flyToFit = () => {
+    if (!deck || quadMode) return;
+    const stations = store.stations.get() || [];
+    if (!stations.length) return;
+    const target = fitViewState(
+      stations,
+      store.fit_zoom_min.get(),
+      store.fit_center_lat.get(),
+      store.fit_center_lng.get(),
+    );
+    if (!lastFitCenter) {
+      lastFitCenter = target;
+      return;
+    }
+    const shift = Math.max(
+      Math.abs(target.latitude - lastFitCenter.latitude),
+      Math.abs(target.longitude - lastFitCenter.longitude),
+    );
+    if (shift <= 0.5) return; // same city (month switch): keep the camera
+    lastFitCenter = target;
+    // Drive the flight ourselves with requestAnimationFrame (FlyTo
+    // interpolation, zoom dipping out then back in) rather than a
+    // single transitionDuration setProps: the flight is visibly smooth
+    // and each frame's viewState is explicit. Landing is handled
+    // separately below (see the initialViewState note).
+    const start = deck.viewState || {};
+    const from = {
+      longitude: Number(start.longitude),
+      latitude: Number(start.latitude),
+      zoom: Number(start.zoom),
+      bearing: Number(start.bearing || 0),
+      pitch: Number(start.pitch || 0),
+    };
+    if (![from.longitude, from.latitude, from.zoom].every(Number.isFinite)) {
+      deck.setProps({ viewState: { ...target } }); // no sane start: jump
+      return;
+    }
+    if (flyRaf) cancelAnimationFrame(flyRaf);
+    const width = mapHolder.clientWidth || 800;
+    const height = mapHolder.clientHeight || 600;
+    const interpolator = new FlyToInterpolator();
+    const DURATION = 1400;
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / DURATION);
+      const vs = interpolator.interpolateProps(
+        { ...from, width, height },
+        { ...target, width, height },
+        t,
+      );
+      deck.setProps({
+        viewState: {
+          longitude: vs.longitude,
+          latitude: vs.latitude,
+          zoom: vs.zoom,
+          bearing: vs.bearing || 0,
+          pitch: vs.pitch || 0,
+        },
+      });
+      if (t < 1) {
+        flyRaf = requestAnimationFrame(step);
+      } else {
+        flyRaf = 0;
+        // Land via initialViewState: Deck.setProps overwrites its
+        // internal viewState when initialViewState changes (the only
+        // programmatic path that does — manual viewState flights never
+        // fire controller events, so the internal state would otherwise
+        // stay on the pre-flight city). Releasing viewState then falls
+        // back to that internal state, i.e. the landing spot, and
+        // pan/zoom resumes from there.
+        // Recreate the Deck at the landing spot: every programmatic
+        // viewState path (transitionDuration, manual setProps flights,
+        // initialViewState overwrite, fresh TileLayer id) leaves the
+        // TileLayer's viewport stale — zero tile requests after a flight,
+        // verified repeatedly in headless Chrome — while a fresh Deck
+        // always loads its initial viewport's tiles. The flight above
+        // still animates; the rebuild is a one-frame handoff.
+        // Land via initialViewState: Deck.setProps overwrites its
+        // internal viewState when initialViewState changes (the only
+        // programmatic path that does — manual viewState flights never
+        // fire controller events, so the internal state would otherwise
+        // stay on the pre-flight city). Releasing viewState then falls
+        // back to that internal state, i.e. the landing spot, and
+        // pan/zoom resumes from there. A forced redraw gives the
+        // TileLayer a fresh update pass at the landing viewport.
+        deck.setProps({ initialViewState: { ...target }, viewState: undefined });
+        if (typeof deck.redraw === 'function') deck.redraw(true);
+        scheduleRender();
+      }
+    };
+    flyRaf = requestAnimationFrame(step);
+  };
 
   const scheduleRender = () => {
     if (raf) return;
@@ -4135,6 +4243,7 @@ function createBikeFlowMap(el, options = {}) {
       clickType: (store.click_info.get() || {}).type || null,
     });
     scheduleRender();
+    flyToFit();
   };
 
   if (options.initialState) syncFromState(options.initialState);
@@ -4146,6 +4255,7 @@ function createBikeFlowMap(el, options = {}) {
     finalize: () => {
       clearTimeout(hoverTimer);
       if (raf) cancelAnimationFrame(raf);
+      if (flyRaf) cancelAnimationFrame(flyRaf);
       if (ridesRaf) cancelAnimationFrame(ridesRaf);
       if (parquetCancel) parquetCancel();
       if (deck) deck.finalize();
