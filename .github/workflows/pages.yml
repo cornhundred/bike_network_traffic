@@ -47,14 +47,24 @@ jobs:
       # Pages 10 GB limit — deploy-pages would reject it anyway, and a
       # build failure here names the real cause. upload-pages-artifact
       # excludes .git/.github and hidden files; mirror that here.
+      # (A du --exclude='.*' guard was tried first and passed vacuously
+      # on a 12.4 GB checkout — the pattern matched every './...' path.
+      # Sum file sizes explicitly instead.)
       - name: Check extracted artifact size < 10 GB
         run: |
-          bytes=$(( $(du -sk --exclude=.git --exclude=.github --exclude='.*' . | cut -f1) * 1024 ))
-          echo "extracted artifact size: $bytes bytes ($((bytes / 1073741824)) GiB)"
-          if [ "$bytes" -ge 10737418240 ]; then
-            echo "::error::Extracted site is >= 10 GiB — regenerate bloated demo pages before deploying."
-            exit 1
-          fi
+          python3 - <<'EOF'
+          import os, sys
+          total = 0
+          for root, dirs, files in os.walk('.'):
+              dirs[:] = [d for d in dirs if d not in ('.git', '.github') and not d.startswith('.')]
+              for name in files:
+                  if not name.startswith('.'):
+                      total += os.path.getsize(os.path.join(root, name))
+          print(f'extracted artifact size: {total} bytes ({total / 1073741824:.2f} GiB)')
+          if total >= 10737418240:
+              print('::error::Extracted site is >= 10 GiB — regenerate bloated demo pages before deploying.')
+              sys.exit(1)
+          EOF
       # v3, not v4/v5: v4+ uploads a .zip via upload-artifact, which
       # deploy-pages rejects ("Artifact could not be deployed").
       - uses: actions/upload-pages-artifact@v3
