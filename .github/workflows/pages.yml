@@ -1,15 +1,23 @@
 # Deploy the repo root to GitHub Pages (Settings -> Pages -> Source:
-# "GitHub Actions"). This replaces the hand-rolled workflow whose
-# actions/upload-artifact@v4 upload failed: regular artifacts are capped
-# at 1 GB, while the site (1008 demo pages under data/) compresses to
-# ~2.8 GB. upload-pages-artifact uses Pages storage instead, but the
-# 10 GB limit applies to the *extracted* tree: with the pre-embed-fix
-# demo pages the checkout totaled 11.08 GB uncompressed, so upload
-# succeeded and deploy-pages rejected the artifact ("total size is
-# less than 10GB"). The size check below fails fast if regeneration
-# ever lets the tree creep back over. All actions are on Node.js 24
-# majors (checkout v7, configure-pages v6, upload-pages-artifact v5,
-# deploy-pages v5) to silence the Node.js 20 deprecation warnings.
+# "GitHub Actions"). Two traps, both hit Dec 2026:
+#
+# 1. Size: the Pages artifact (the tar) must be under 10 GB. The
+#    pre-embed-fix demo pages made the checkout 11.08 GB uncompressed,
+#    so upload succeeded and deploy-pages rejected the artifact. The
+#    size check below fails fast if regeneration ever lets the tree
+#    creep back over. Regenerating the 27 largest NYC months brought
+#    the tree to 9.80 GB.
+#
+# 2. Format: upload-pages-artifact@v4+ is a composite that tars the
+#    tree and uploads it via actions/upload-artifact, which produces a
+#    .zip — but deploy-pages expects the gzip tar that v3 uploads via
+#    the Pages artifact API. Every v4/v5 upload run failed with
+#    "Artifact could not be deployed... total size is less than 10GB"
+#    despite being well under the limit (actions/deploy-pages#389:
+#    pinning upload-pages-artifact@v3 is the confirmed workaround).
+#    So: v3 upload + v4 deploy (the known-good pair; both still run
+#    on Node.js 20, which runners force to Node.js 24 — cosmetic
+#    warnings only). checkout/configure-pages are on Node 24 majors.
 #
 # Monthly data updates stay local-only (see AGENTS.md); this workflow
 # only publishes whatever is already committed to main.
@@ -47,7 +55,9 @@ jobs:
             echo "::error::Extracted site is >= 10 GiB — regenerate bloated demo pages before deploying."
             exit 1
           fi
-      - uses: actions/upload-pages-artifact@v5
+      # v3, not v4/v5: v4+ uploads a .zip via upload-artifact, which
+      # deploy-pages rejects ("Artifact could not be deployed").
+      - uses: actions/upload-pages-artifact@v3
         with:
           path: .
 
@@ -58,5 +68,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/deploy-pages@v5
+      # v4 pairs with upload-pages-artifact@v3 (see header).
+      - uses: actions/deploy-pages@v4
         id: deployment

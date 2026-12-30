@@ -646,9 +646,16 @@ state in HTML:
   was 11.08 GB uncompressed (no symlinks/hard links in the index, so
   size was the cause). Regenerating the 27 largest NYC months (each
   ~71 MB → ~24 MB) brought the tracked tree to 9.80 GB / 9.12 GiB.
-  `pages.yml` now uses Node.js 24 majors (checkout v7, configure-pages
-  v6, upload-pages-artifact v5, deploy-pages v5) and a pre-upload
-  `du` size check that fails fast if the tree creeps back over 10 GiB.
+  `pages.yml` now has a pre-upload `du` size check that fails fast if
+  the tree creeps back over 10 GiB. Separately, every
+  `upload-pages-artifact@v4/v5` run failed at deploy with the same
+  message despite being under the limit: v4+ uploads a `.zip` via
+  `actions/upload-artifact`, but `deploy-pages` expects the gzip tar
+  that `upload-pages-artifact@v3` uploads via the Pages API
+  (actions/deploy-pages#389 — pin v3). `pages.yml` therefore uses
+  upload-pages-artifact@v3 + deploy-pages@v4 (the known-good pair;
+  Node.js 20 warnings from those two are cosmetic, runners force
+  Node.js 24) with checkout v7 / configure-pages v6 on Node 24.
 - **HF rate-limits resolve bursts.** A plain `HEAD` storm against the
   resolve endpoint hit 429s on ~185/2,830 files in the first parity run;
   `check_hf_parity.py` now uses 2 workers + exponential backoff on 429. If
