@@ -355,8 +355,8 @@ scripts/
   stream_routes_example.html browser demo: reads routes.parquet over HTTP
                 range requests with hyparquet (serve repo, open the page)
 tests/          pytest, synthetic data only — tests must never hit the network
-(no CI: monthly updates are local-only — see "Monthly update" above; the
- old GitHub Actions workflows were removed before ever running)
+(monthly updates are local-only — see "Monthly update" above; the only
+ GitHub Actions workflow is the deploy-only `.github/workflows/pages.yml`)
 build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (gallery pages)
 build_htmls.ipynb          regenerates the older full-analysis pages (*.html) — stale, pre-routes
 index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
@@ -687,9 +687,13 @@ state in HTML:
 ## Deployment
 
 Pushing to `main` publishes the gallery: GitHub Pages serves the repo root at
-https://cornhundred.github.io/bike_network_traffic. Commit messages are short
-lowercase summaries. There is no CI — monthly updates run locally (see
-"Monthly update" above) and verify with pytest + ruff before pushing. The
+https://cornhundred.github.io/bike_network_traffic via
+`.github/workflows/pages.yml` (Settings → Pages → Source: GitHub Actions).
+The workflow uses `upload-pages-artifact` (10 GB limit), not
+`upload-artifact` (1 GB) — the site's 1008 demo pages compress to ~2.8 GB,
+which failed under the old hand-rolled workflow. Commit messages are short
+lowercase summaries. Monthly updates still run locally (see "Monthly
+update" above) and verify with pytest + ruff before pushing. The
 GitHub `bike_network_traffic_data` repo is retired (see "Where state lives")
 — its deletion was still pending GitHub API auth as of Dec 2026; do not
 recreate it or point anything at it.

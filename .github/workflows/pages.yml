@@ -1,0 +1,46 @@
+# Deploy the repo root to GitHub Pages (Settings -> Pages -> Source:
+# "GitHub Actions"). This replaces the hand-rolled workflow whose
+# actions/upload-artifact@v4 upload failed: regular artifacts are capped
+# at 1 GB, while the site (1008 demo pages under data/) compresses to
+# ~2.8 GB. upload-pages-artifact uses Pages storage instead (10 GB
+# limit), so the same tree deploys fine. The Node.js 20 deprecation
+# warning from upload-pages-artifact@v3 is cosmetic — runners force
+# Node.js 24.
+#
+# Monthly data updates stay local-only (see AGENTS.md); this workflow
+# only publishes whatever is already committed to main.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

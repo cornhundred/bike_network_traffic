@@ -188,6 +188,11 @@ for y, m in list_available_months('$city'):
 
     $PY scripts/write_month_registry.py "$city" > /dev/null 2>&1 || true
     publish "$city/months.json"
+    # rides.json (timeline bar lengths + growth charts): --hf-base pulls
+    # counts from the just-published HF manifests, so reclaimed local
+    # sidecars do not leave pre-2024 months out of the registry.
+    $PY scripts/write_rides_registry.py "$city" > /dev/null 2>&1 || true
+    if [ -f "data/$city/rides.json" ]; then publish "$city/rides.json"; fi
     if [ -f "data/$city/years.json" ]; then publish "$city/years.json"; fi
     if [ -f "data/$city/infra_coverage.json" ]; then publish "$city/infra_coverage.json"; fi
 
