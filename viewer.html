@@ -71,6 +71,7 @@
   let map = null;
   let currentConfig = null;
   let cgm = null;
+  let cgmBase = null;
 
   // Map -> Clustergram: slice requests (station click) go to the
   // Clustergram's matrix_slice_request trait, as the jsdlinks did.
@@ -178,8 +179,14 @@
   });
 
 
+  // Monotonic load token: a rapid city/month switch can start a second
+  // loadMonth before the first one's config fetch resolves; without this
+  // the stale load would apply its state last and the map would show the
+  // wrong city (with no error — the fetch itself succeeded).
+  let loadSeq = 0;
   async function loadMonth(nextCity, nextMonth, nextView) {
     if (nextCity === city && nextMonth === month && nextView === view && map) return;
+    const seq = ++loadSeq;
     city = nextCity; month = nextMonth; view = nextView;
     splitEl.classList.toggle('map-only', view === 'map');
     history.replaceState(null, '', `viewer.html?city=${city}&month=${month}&view=${view}`);
@@ -193,6 +200,7 @@
         `${sidecarBase(city, month)}/config.json`,
         `${localBase(city, month)}/config.json`,
       ]);
+      if (seq !== loadSeq) return; // superseded by a newer loadMonth
       if (!config) {
         status(`No config.json for ${city} ${month} (export the month first)`);
         keepMessage = true;
@@ -210,16 +218,19 @@
       }
       if (view === 'linked') {
         await ensureClustergram(sidecarBase(city, month));
+        if (seq !== loadSeq) return; // superseded while the Clustergram loaded
       } else if (cgm) {
         try { cgm.finalize(); } catch { /* already gone */ }
         cgm = null; cgmBase = null;
       }
     } catch (err) {
-      console.error(`loadMonth ${city} ${month}:`, err);
-      status(`Failed to load ${city} ${month}`);
+      if (seq === loadSeq) {
+        console.error(`loadMonth ${city} ${month}:`, err);
+        status(`Failed to load ${city} ${month}`);
+      }
       keepMessage = true;
     } finally {
-      if (!keepMessage) status('');
+      if (!keepMessage && seq === loadSeq) status('');
     }
   }
 
@@ -236,5 +247,3 @@
 </script>
 </body>
 </html>
-
-  let cgmBase = null;

@@ -2,10 +2,14 @@
 # "GitHub Actions"). This replaces the hand-rolled workflow whose
 # actions/upload-artifact@v4 upload failed: regular artifacts are capped
 # at 1 GB, while the site (1008 demo pages under data/) compresses to
-# ~2.8 GB. upload-pages-artifact uses Pages storage instead (10 GB
-# limit), so the same tree deploys fine. The Node.js 20 deprecation
-# warning from upload-pages-artifact@v3 is cosmetic — runners force
-# Node.js 24.
+# ~2.8 GB. upload-pages-artifact uses Pages storage instead, but the
+# 10 GB limit applies to the *extracted* tree: with the pre-embed-fix
+# demo pages the checkout totaled 11.08 GB uncompressed, so upload
+# succeeded and deploy-pages rejected the artifact ("total size is
+# less than 10GB"). The size check below fails fast if regeneration
+# ever lets the tree creep back over. All actions are on Node.js 24
+# majors (checkout v7, configure-pages v6, upload-pages-artifact v5,
+# deploy-pages v5) to silence the Node.js 20 deprecation warnings.
 #
 # Monthly data updates stay local-only (see AGENTS.md); this workflow
 # only publishes whatever is already committed to main.
@@ -29,9 +33,21 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      # Fail fast (before upload) if the extracted tree is at/over the
+      # Pages 10 GB limit — deploy-pages would reject it anyway, and a
+      # build failure here names the real cause. upload-pages-artifact
+      # excludes .git/.github and hidden files; mirror that here.
+      - name: Check extracted artifact size < 10 GB
+        run: |
+          bytes=$(( $(du -sk --exclude=.git --exclude=.github --exclude='.*' . | cut -f1) * 1024 ))
+          echo "extracted artifact size: $bytes bytes ($((bytes / 1073741824)) GiB)"
+          if [ "$bytes" -ge 10737418240 ]; then
+            echo "::error::Extracted site is >= 10 GiB — regenerate bloated demo pages before deploying."
+            exit 1
+          fi
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: .
 
@@ -42,5 +58,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
         id: deployment

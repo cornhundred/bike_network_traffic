@@ -39,11 +39,17 @@ log() { echo "[backlog $(date -u '+%F %T')] $*"; }
 
 free_gb() { df -g . | awk 'NR==2 {print $4}'; }
 
-# Is the month's sidecar set already on HF? (manifest.json is written by the
-# exporter's final manifest step; a 200 means the month is published.)
+# Is the month's sidecar set already on HF? manifest.json alone is NOT
+# enough: months exported before the standalone viewer (config.json +
+# cgm/ Zarr stores) have a manifest but no config.json, so the viewer
+# reports "No config.json" for them. Require both, or a re-run heals
+# those months instead of skipping them as "already on HF".
 on_hf() {
-  code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -L "$HF_BASE/$1/manifest.json" 2>/dev/null)
-  [ "$code" = "200" ]
+  for f in manifest.json config.json; do
+    code=$(curl -s --max-time 20 -o /dev/null -w '%{http_code}' -L "$HF_BASE/$1/$f" 2>/dev/null)
+    [ "$code" = "200" ] || return 1
+  done
+  return 0
 }
 
 publish() {

@@ -561,7 +561,17 @@ state in HTML:
   from HF, then `export_month_parquet.py <city> <y> <m> --out
   data/<city>/<YYYY-MM> --data-base <HF_BASE> --map-only-page`).
   Only Boston 2026-11 had been regenerated this way as of Dec 29,
-  2026 — every other month still needs the pass for the linked view.
+  2026 — every other month still needs the pass for the linked view
+  (NYC 2026-11 was regenerated + uploaded Dec 30, 2026; DC/Chicago
+  months all have config.json, Boston/NYC older months mostly do not).
+  `backlog_to_hf.sh`'s `on_hf` now requires `config.json` as well as
+  `manifest.json`, so a re-run re-exports manifest-only months instead
+  of skipping them. Also Dec 30, 2026: `viewer.html`'s `let cgmBase`
+  declaration sat after `</html>` (outside the module script), breaking
+  every linked load with a ReferenceError — moved inside the script
+  (regression-tested in `tests/test_viewer_html.py`), and `loadMonth`
+  gained a stale-load token so rapid city switches cannot apply an
+  older load last.
 - `viewer.html` links the two components by trait: Clustergram
   `model.on('change:...')` -> `map.applyState({...config, ...linkPatch})`
   (always merge over `currentConfig` — partial state wipes the store);
@@ -630,7 +640,15 @@ state in HTML:
   model). Committed pages still carry the old bloat until regenerated
   from existing sidecars: `scripts/build_backlog.py <city> --all
   --pages-relative` (skip path rewrites pages only, no re-routing).
-  The `actions/upload-artifact@v4` Node-20 warning is cosmetic.
+  **Update (Dec 30, 2026):** the standard `upload-pages-artifact`
+  workflow uploads fine (2.8 GB compressed) but `deploy-pages` rejected
+  the artifact — the 10 GB limit applies to the *extracted* tree, which
+  was 11.08 GB uncompressed (no symlinks/hard links in the index, so
+  size was the cause). Regenerating the 27 largest NYC months (each
+  ~71 MB → ~24 MB) brought the tracked tree to 9.80 GB / 9.12 GiB.
+  `pages.yml` now uses Node.js 24 majors (checkout v7, configure-pages
+  v6, upload-pages-artifact v5, deploy-pages v5) and a pre-upload
+  `du` size check that fails fast if the tree creeps back over 10 GiB.
 - **HF rate-limits resolve bursts.** A plain `HEAD` storm against the
   resolve endpoint hit 429s on ~185/2,830 files in the first parity run;
   `check_hf_parity.py` now uses 2 workers + exponential backoff on 429. If
