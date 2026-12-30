@@ -661,13 +661,20 @@ state in HTML:
   `check_hf_parity.py` now uses 2 workers + exponential backoff on 429. If
   HF uploads fail in CI, check `secrets.HF_TOKEN` first — `DATA_REPO_TOKEN`
   is dead and nothing uses it anymore.
-- **The app repo's `.git` is ~9.7 GB** of demo-page history (794 tracked
-  `data/` pages). Pushing pages is fine (each pack is small), but a fresh
-  clone is heavy. A history rewrite (`git filter-repo --path data --invert-
-  paths`) would shrink it drastically at the cost of rewriting every commit
-  hash and force-pushing — deliberately not done; say so explicitly if you
-  want it. Do not hand-delete `data/` pages locally to "save disk": Pages
-  serves whatever is committed.
+- **`.git` history purged of `data/` (Dec 30, 2026).** A `git-filter-repo
+  --path data --invert-paths` rewrite in a throwaway clone removed `data/`
+  from all ancestors, then the current 1,008 demo pages were re-added as a
+  single commit (`27bd2d9`, "data: restore current demo pages") — the HEAD
+  tree is byte-identical to pre-purge `bc45dfb` (verified by `ls-tree`
+  diff), but the pack went from 5.56 GiB to 1.26 GiB (96 commits), and
+  `data/` now appears only in that one
+  commit. The pre-purge history survives only in the local bundle
+  `/tmp/bike_network_traffic-pre-purge-bc45dfb.bundle` (4.9 GB, verified
+  with `git bundle verify`); GitHub may still retain the old objects
+  server-side until its gc/support purge. Purging history does **not**
+  shrink the Pages artifact — HEAD still carries all 1,008 pages
+  (9.12 GiB extracted). Do not hand-delete `data/` pages locally to
+  "save disk": Pages serves whatever is committed.
 
 - `estimate_routes(city=...)` downloads from the public Overpass API, which
   is frequently overloaded ("all query workers are busy"). Fallback: pass
