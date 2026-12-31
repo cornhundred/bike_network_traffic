@@ -123,6 +123,12 @@ def test_seek_playback_forwarded_to_widget():
     assert "map.seekToHour(Number(msg.hour) || 0)" in script
 
 
+def test_set_speed_forwarded_to_widget():
+    script = _module_script()
+    assert "msg.type === 'set-speed'" in script
+    assert "map.setSpeed(Number(msg.speed) || 1)" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

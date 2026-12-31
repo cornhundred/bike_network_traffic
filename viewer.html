@@ -306,6 +306,9 @@
       // Top-bar timeline scrubber: jump to a simulated hour,
       // preserving the playing state.
       if (typeof map.seekToHour === 'function') map.seekToHour(Number(msg.hour) || 0);
+    } else if (msg.type === 'set-speed' && map) {
+      // Top-bar speed dropdown.
+      if (typeof map.setSpeed === 'function') map.setSpeed(Number(msg.speed) || 1);
     }
   });
   // Post on playing changes AND every simulated-minute change, so the

@@ -28,7 +28,9 @@ def test_no_dropdowns_in_top_bar():
     text = INDEX.read_text(encoding="utf-8")
     assert 'id="city-select"' not in text
     assert 'id="mode-select"' not in text
-    assert "<select" not in text
+    # The only <select> left is the compact playback-speed dropdown.
+    assert text.count("<select") == 1
+    assert 'id="play-speed"' in text
 
 
 def test_capital_city_and_view_text_buttons():
@@ -183,6 +185,23 @@ def test_year_slider_under_month_chart_both_ways():
     assert "scrollEl.scrollLeft = Number(tlScrub.value) || 0;" in script
     assert "scrollEl.addEventListener('scroll', updateTlSlider" in script
     assert "tlScrub.max = String(max);" in script
+
+
+def test_playback_strip_lives_in_top_bar_with_compact_controls():
+    text = INDEX.read_text(encoding="utf-8")
+    # Speed dropdown moved up beside the scrubber.
+    assert 'id="play-speed"' in text
+    assert text.index('id="play-speed"') < text.index('<div class="timeline">')
+    for opt in ('value="0.25"', 'value="0.5"', 'value="1"', 'value="2"', 'value="4"'):
+        assert opt in text
+    # Play/pause is a compact text toggle: ">" paused, "||" playing,
+    # blue while playing (no boxed icon button).
+    assert 'aria-label="Play or pause the ride animation">&gt;</button>' in text
+    assert "#play-btn.playing { color: #1f77b4; }" in text
+    script = _script()
+    assert "playBtn.textContent = msg.playing ? '||' : '>';" in script
+    assert "{ type: 'set-speed', speed: Number(playSpeed.value) || 1 }" in script
+    assert "var playSpeed = document.getElementById('play-speed');" in script
 
 
 def test_script_parses():

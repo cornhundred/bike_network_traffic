@@ -1514,11 +1514,11 @@ function createBikeFlowMap(el, options = {}) {
     'cursor:pointer;box-sizing:border-box;flex:0 0 auto;';
   playerBar.appendChild(playerPlayBtn);
   // Embedded in the homepage (viewer.html under index.html), the parent
-  // page owns the play button AND the timeline scrubber in its top bar
-  // and drives playback over postMessage — hide both in-map copies so
-  // there is only one of each. Standalone viewer.html / notebooks keep
-  // them (playerScrub is hidden below, next to its creation).
-  if (options.externalPlayButton) playerPlayBtn.style.display = 'none';
+  // page owns the whole playback strip (play button, day/clock,
+  // timeline scrubber, speed) in its top bar and drives it over
+  // postMessage — the in-map player bar stays hidden entirely
+  // (playerBarVisible guard in the rides_payload subscription).
+  // Standalone viewer.html / notebooks keep the in-map bar.
 
   const playerTimeEl = document.createElement('span');
   playerTimeEl.style.cssText =
@@ -1537,7 +1537,6 @@ function createBikeFlowMap(el, options = {}) {
   playerScrub.title = 'Scrub through the month, one hour at a time';
   playerScrub.style.cssText = 'flex:1 1 auto;min-width:60px;cursor:pointer;margin:0;';
   playerBar.appendChild(playerScrub);
-  if (options.externalPlayButton) playerScrub.style.display = 'none';
 
   const playerSpeedSel = document.createElement('select');
   playerSpeedSel.title = 'Playback speed (1x = one simulated hour per real second)';
@@ -3865,11 +3864,14 @@ function createBikeFlowMap(el, options = {}) {
   };
   const togglePlayer = () => setPlayerPlaying(!realPlayer.playing);
   playerPlayBtn.addEventListener('click', togglePlayer);
+  // Speed label multiplier (0.25/0.5/1/2/4) -> effective simulated rate.
+  // Shared by the in-map select and the external handle (top-bar speed).
+  const setPlaybackSpeed = (mult) => {
+    realPlayer.speed = Math.max(0.1, REAL_RIDE_PLAYBACK_SCALE * (parseFloat(mult) || 1));
+    playerSpeedSel.value = String(parseFloat(mult) || 1);
+  };
   playerSpeedSel.addEventListener('change', () => {
-    realPlayer.speed = Math.max(
-      0.1,
-      REAL_RIDE_PLAYBACK_SCALE * (parseFloat(playerSpeedSel.value) || 1),
-    );
+    setPlaybackSpeed(playerSpeedSel.value);
   });
   // Seek the playhead (simulated seconds since t0), preserving the
   // playing state. Shared by the in-map scrubber and the external
@@ -3918,9 +3920,11 @@ function createBikeFlowMap(el, options = {}) {
       const hadPrevious = lastValidRidesPayload !== null;
       const wasPlaying = realPlayer.playing;
       const prevSimT = realPlayer.simT;
-      // Quad mode hides the local player bar — the parent page owns playback.
-      playerBar.style.display = valid && !quadMode ? '' : 'none';
-      playerBarVisible = Boolean(valid) && !quadMode;
+      // Quad mode and external-playback (embedded) hosts hide the local
+      // player bar — the parent page owns the whole playback strip.
+      const externalPlayback = Boolean(options.externalPlayButton);
+      playerBar.style.display = valid && !quadMode && !externalPlayback ? '' : 'none';
+      playerBarVisible = Boolean(valid) && !quadMode && !externalPlayback;
       realPlayer.lastFrameTs = 0;
       clearRealRidePool();
       if (valid) {
@@ -4403,6 +4407,9 @@ function createBikeFlowMap(el, options = {}) {
     // Seek to a simulated hour (0-based, clamped to the payload span),
     // preserving the playing state. The top-bar scrubber's entry point.
     seekToHour: (hour) => seekPlayback((Number(hour) | 0) * 3600),
+    // Set playback speed by label multiplier (0.25/0.5/1/2/4). The
+    // top-bar speed dropdown's entry point.
+    setSpeed: setPlaybackSpeed,
     getPlaybackState: () => {
       const p = realRidesCtx.payload || store.rides_payload.get();
       const valid = isValidRidesPayload(p);

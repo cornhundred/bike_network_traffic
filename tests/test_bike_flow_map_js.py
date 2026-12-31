@@ -51,7 +51,9 @@ def test_rides_payload_swap_preserves_playhead_and_playing():
 
 def test_external_playback_handle_and_hidden_in_map_button():
     src = _src()
-    assert "if (options.externalPlayButton) playerPlayBtn.style.display = 'none';" in src
+    # Embedded: the whole in-map player bar stays hidden (guard in the
+    # rides_payload subscription); standalone keeps it.
+    assert "playerBarVisible = Boolean(valid) && !quadMode && !externalPlayback;" in src
     assert "setPlaying: setPlayerPlaying," in src
     assert "togglePlayback: togglePlayer," in src
     assert "getPlaybackState:" in src
@@ -160,8 +162,20 @@ def test_seek_to_hour_handle_and_hidden_in_map_scrubber():
     # Shared seek used by the in-map scrubber and the top-bar handle.
     assert "const seekPlayback = (simT) => {" in src
     assert "seekToHour: (hour) => seekPlayback((Number(hour) | 0) * 3600)," in src
-    # Embedded (externalPlayButton): the in-map scrubber hides too.
-    assert "if (options.externalPlayButton) playerScrub.style.display = 'none';" in src
+    # Embedded (externalPlayButton): the whole in-map player bar
+    # hides, scrubber included (playerBarVisible guard).
+    assert "playerBarVisible = Boolean(valid) && !quadMode && !externalPlayback;" in src
+
+
+def test_player_bar_hidden_when_embedded_and_set_speed_handle():
+    src = _src()
+    # Embedded hosts own the whole playback strip: the in-map bar
+    # never shows (playerBarVisible guard), standalone keeps it.
+    assert "const externalPlayback = Boolean(options.externalPlayButton);" in src
+    assert "playerBarVisible = Boolean(valid) && !quadMode && !externalPlayback;" in src
+    # Speed is settable from the top bar via the shared helper.
+    assert "const setPlaybackSpeed = (mult) => {" in src
+    assert "setSpeed: setPlaybackSpeed," in src
 
 
 def test_committed_standalone_bundle_contains_new_code():

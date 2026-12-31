@@ -129,17 +129,27 @@
   .text-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .btn-group { display: inline-flex; align-items: center; gap: 2px; }
   .btn-group + .btn-group { margin-left: 18px; }
-  /* Top-bar play button: same blue-when-playing treatment as the
-     widget's in-map play button (moved up here so the city switcher
-     and playback live in one row). */
+  /* Top-bar play/pause: compact CAPITAL text button (clerk style) —
+     ">" when paused (gray), "||" when playing (blue). */
   #play-btn {
-    width: 30px; height: 30px; padding: 0; flex: 0 0 auto;
-    border: 1px solid #b6bec8; border-radius: 6px; background: #fff;
-    color: #1f2937; font-size: 15px; line-height: 1; cursor: pointer;
-    box-sizing: border-box;
+    appearance: none; background: none; border: 0; padding: 4px 6px;
+    flex: 0 0 auto; font: inherit; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.02em;
+    color: #9aa1a8; font-size: 1rem; line-height: 1; cursor: pointer;
+    white-space: nowrap;
   }
-  #play-btn.playing { background: #1f77b4; color: #fff; border-color: #1f77b4; }
+  #play-btn.playing { color: #1f77b4; }
+  #play-btn:hover { color: var(--fg); }
+  #play-btn.playing:hover { color: #1f77b4; }
   #play-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  /* Compact speed dropdown beside the scrubber (moved up here from
+     the in-map playback bar). */
+  #play-speed {
+    flex: 0 0 auto; font: 12px system-ui, sans-serif; height: 26px;
+    padding: 2px 4px; border: 1px solid #b6bec8; border-radius: 4px;
+    background: #fff; color: #1f2937; cursor: pointer;
+  }
+  #play-speed:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .embed iframe {
     display: block;
     width: 100%;
@@ -417,12 +427,20 @@
       <span style="display:inline-flex;align-items:center;gap:14px;flex-wrap:wrap">
         <span class="play-group">
           <button id="play-btn" type="button" title="Play / pause the month of real rides"
-                  aria-label="Play or pause the ride animation">&#9654;</button>
+                  aria-label="Play or pause the ride animation">&gt;</button>
           <span id="play-dow" aria-label="Day of the week">---</span>
           <span id="play-clock" aria-label="Simulated time of the month">--</span>
           <input id="play-scrub" type="range" min="0" max="0" step="1" value="0" disabled
                  title="Scrub through the month, one hour at a time"
                  aria-label="Scrub through the month, one hour at a time">
+          <select id="play-speed" title="Playback speed"
+                  aria-label="Playback speed">
+            <option value="0.25">0.25×</option>
+            <option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option>
+            <option value="2">2×</option>
+            <option value="4">4×</option>
+          </select>
         </span>
         <span class="btn-group" role="group" aria-label="Choose a city to display">
           <button type="button" class="text-btn city-btn sel" data-city="boston" aria-pressed="true">Boston</button>
@@ -483,6 +501,8 @@
     var playDow = document.getElementById('play-dow');
     var playClock = document.getElementById('play-clock');
     var playScrub = document.getElementById('play-scrub');
+    var playSpeed = document.getElementById('play-speed');
+    var pendingSpeed = null;
     var scrubbing = false;
     var embedEl = document.getElementById('embed');
     var fullscreenBtn = document.getElementById('fullscreen-btn');
@@ -741,6 +761,10 @@
         pendingRestart = false;
         frame.contentWindow.postMessage({ type: 'restart-playback' }, '*');
       }
+      if (pendingSpeed != null) {
+        pendingSpeed = null;
+        frame.contentWindow.postMessage({ type: 'set-speed', speed: Number(playSpeed.value) || 1 }, '*');
+      }
     });
     function refresh() {
       var city = selCity;
@@ -831,6 +855,15 @@
       }
     });
     playScrub.addEventListener('change', function () { scrubbing = false; });
+    // Speed dropdown (moved up here from the in-map playback bar).
+    playSpeed.addEventListener('change', function () {
+      if (viewerReady && frame.contentWindow) {
+        frame.contentWindow.postMessage(
+          { type: 'set-speed', speed: Number(playSpeed.value) || 1 }, '*');
+      } else {
+        pendingSpeed = Number(playSpeed.value) || 1;
+      }
+    });
     // Full screen on the whole embed container: the city buttons, play
     // clock, and month bar chart stay on screen above the map.
     function updateFullscreenBtn() {
@@ -856,7 +889,9 @@
       if (!frame.contentWindow || e.source !== frame.contentWindow) return;
       var msg = e.data || {};
       if (msg.type === 'playback-state') {
-        playBtn.innerHTML = msg.playing ? '&#10074;&#10074;' : '&#9654;';
+        // Compact text toggle: "||" (blue) while playing, ">" (gray)
+        // while paused.
+        playBtn.textContent = msg.playing ? '||' : '>';
         playBtn.classList.toggle('playing', Boolean(msg.playing));
         playBtn.setAttribute('aria-label',
           msg.playing ? 'Pause the ride animation' : 'Play the ride animation');

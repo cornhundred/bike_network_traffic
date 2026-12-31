@@ -55134,7 +55134,6 @@ function createBikeFlowMap(el, options = {}) {
   playerPlayBtn.title = "Play the month of real rides (1 hour per second)";
   playerPlayBtn.style.cssText = "width:30px;height:30px;padding:0;border:1px solid #b6bec8;border-radius:6px;background:#fff;color:#1f2937;font:15px system-ui,sans-serif;line-height:1;cursor:pointer;box-sizing:border-box;flex:0 0 auto;";
   playerBar.appendChild(playerPlayBtn);
-  if (options.externalPlayButton) playerPlayBtn.style.display = "none";
   const playerTimeEl = document.createElement("span");
   playerTimeEl.style.cssText = "flex:0 0 118px;text-align:center;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;color:#1f2937;";
   playerTimeEl.textContent = "--";
@@ -55149,7 +55148,6 @@ function createBikeFlowMap(el, options = {}) {
   playerScrub.title = "Scrub through the month, one hour at a time";
   playerScrub.style.cssText = "flex:1 1 auto;min-width:60px;cursor:pointer;margin:0;";
   playerBar.appendChild(playerScrub);
-  if (options.externalPlayButton) playerScrub.style.display = "none";
   const playerSpeedSel = document.createElement("select");
   playerSpeedSel.title = "Playback speed (1x = one simulated hour per real second)";
   playerSpeedSel.style.cssText = "flex:0 0 auto;font:12px system-ui,sans-serif;border:1px solid #b6bec8;border-radius:4px;background:#fff;color:#1f2937;cursor:pointer;height:26px;";
@@ -56818,11 +56816,12 @@ function createBikeFlowMap(el, options = {}) {
   };
   const togglePlayer = () => setPlayerPlaying(!realPlayer.playing);
   playerPlayBtn.addEventListener("click", togglePlayer);
+  const setPlaybackSpeed = (mult) => {
+    realPlayer.speed = Math.max(0.1, REAL_RIDE_PLAYBACK_SCALE * (parseFloat(mult) || 1));
+    playerSpeedSel.value = String(parseFloat(mult) || 1);
+  };
   playerSpeedSel.addEventListener("change", () => {
-    realPlayer.speed = Math.max(
-      0.1,
-      REAL_RIDE_PLAYBACK_SCALE * (parseFloat(playerSpeedSel.value) || 1)
-    );
+    setPlaybackSpeed(playerSpeedSel.value);
   });
   const seekPlayback = (simT) => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
@@ -56853,8 +56852,9 @@ function createBikeFlowMap(el, options = {}) {
       const hadPrevious = lastValidRidesPayload !== null;
       const wasPlaying = realPlayer.playing;
       const prevSimT = realPlayer.simT;
-      playerBar.style.display = valid && !quadMode ? "" : "none";
-      playerBarVisible = Boolean(valid) && !quadMode;
+      const externalPlayback = Boolean(options.externalPlayButton);
+      playerBar.style.display = valid && !quadMode && !externalPlayback ? "" : "none";
+      playerBarVisible = Boolean(valid) && !quadMode && !externalPlayback;
       realPlayer.lastFrameTs = 0;
       clearRealRidePool();
       if (valid) {
@@ -57229,6 +57229,9 @@ function createBikeFlowMap(el, options = {}) {
     // Seek to a simulated hour (0-based, clamped to the payload span),
     // preserving the playing state. The top-bar scrubber's entry point.
     seekToHour: (hour) => seekPlayback((Number(hour) | 0) * 3600),
+    // Set playback speed by label multiplier (0.25/0.5/1/2/4). The
+    // top-bar speed dropdown's entry point.
+    setSpeed: setPlaybackSpeed,
     getPlaybackState: () => {
       const p2 = realRidesCtx.payload || store.rides_payload.get();
       const valid = isValidRidesPayload(p2);
