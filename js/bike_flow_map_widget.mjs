@@ -3518,6 +3518,7 @@ function createBikeFlowMap(el, options = {}) {
       Math.abs(target.latitude - lastFitCenter.latitude),
       Math.abs(target.longitude - lastFitCenter.longitude),
     );
+    console.log('[flyToFit] shift', shift.toFixed(3), 'target', target.longitude.toFixed(3), target.latitude.toFixed(3));
     if (shift <= 0.5) return; // same city (month switch): keep the camera
     lastFitCenter = target;
     // Drive the flight ourselves with requestAnimationFrame (FlyTo
@@ -3525,7 +3526,13 @@ function createBikeFlowMap(el, options = {}) {
     // single transitionDuration setProps: the flight is visibly smooth
     // and each frame's viewState is explicit. Landing is handled
     // separately below (see the initialViewState note).
-    const start = deck.viewState || {};
+    // deck.viewState is flat (the initialViewState) until the first
+    // controller event, after which it nests the live state under the
+    // view id ('default-view') while the flat keys stay stale. Prefer
+    // the nested live state so the flight starts from where the user
+    // actually is, not from the initial landing.
+    const rawStart = deck.viewState || {};
+    const start = rawStart['default-view'] || rawStart;
     const from = {
       longitude: Number(start.longitude),
       latitude: Number(start.latitude),
