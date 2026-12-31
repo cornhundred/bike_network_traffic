@@ -1,8 +1,11 @@
 """Per-cluster alpha-shape neighborhoods for the bike flow map widget.
 
-Computes alpha shapes for each station cluster at multiple distance
-resolutions (in **miles**) using ``celldega.nbhd.alpha_shape``, and packages
-the resulting polygons into a compact, JSON-friendly format that the
+Neighborhoods are a single hierarchical cut of the station dendrogram
+at 260 clusters (``DEFAULT_NBHD_COUNT``; see
+``compute_nbhd_resolutions`` for the full calculation: one celldega
+cosine/average clustering pass, ``fcluster`` cut at 260, alpha shapes
+at a constant ``FIXED_NBHD_ALPHA_MILES`` radius). Packages the
+resulting polygons into a compact, JSON-friendly format that the
 ``BikeFlowMapWidget`` can render as a layer beneath the stations.
 
 Rings carry geographic coordinates only — the paired UMAP-space coords

@@ -1719,7 +1719,10 @@ function createBikeFlowMap(el, options = {}) {
       store.show_neighborhoods,
       'show_neighborhoods',
       store.nbhd_opacity_mult,
-      { sliderTitle: 'NBHD opacity' },
+      // Max 2x (default stays 0.4): the base fill alphas (150 idle /
+      // 215 hover) can now reach full opacity instead of topping out
+      // at ~59% / ~84%.
+      { sliderTitle: 'NBHD opacity', max: 2 },
     ),
   );
 
@@ -2907,16 +2910,18 @@ function createBikeFlowMap(el, options = {}) {
     const derivedKey = [...derivedClusters].sort((a, b) => a - b).join(',');
     const isDerived = (cid) => derivedClusters.has(cid);
     // The user-controlled Neighborhood opacity slider (nbhd_opacity_mult,
-    // 0..1) is the layer's fade: 0 = fully transparent, 1 = full opacity,
-    // default 0.4 = subtle. (Neighborhoods are filled-only now — the
+    // 0..2) is the layer's fade multiplier: 0 = fully transparent,
+    // default 0.4 = subtle, 2 = base alphas driven to full opacity
+    // (clamped at 255 below). (Neighborhoods are filled-only now — the
     // outline/stroke is disabled — so the slider has a single thing to scale.)
-    const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
+    const nbhdOpacityMult = Math.max(0, Math.min(2, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = nbhdOpacityMult;
     // Neighborhoods render as FILLED polygons (no outline — the stroke is
     // disabled below), so the fill carries the whole visual. The user's
     // opacity slider (nbhdOpacityMult, folded into nbhdFade above) scales the
-    // FILL alpha: 0 = fully transparent, 1 = full opacity, default 0.4 =
-    // subtle. Highlight pushes the hovered/selected fill brighter (and dims
+    // FILL alpha: 0 = fully transparent, default 0.4 = subtle, max 2 =
+    // base alphas clamped to full opacity. Highlight pushes the
+    // hovered/selected fill brighter (and dims
     // the rest when a cluster is derived) so selected regions read as filled
     // areas while the stations inside stay legible.
     //
@@ -2951,7 +2956,7 @@ function createBikeFlowMap(el, options = {}) {
         const a = !hasDerived
           ? NBHD_FILL_IDLE_ALPHA
           : isDerived(d.cluster_id) ? NBHD_FILL_HOVER_ALPHA : NBHD_FILL_DIM_ALPHA;
-        return [r, g, b, Math.round(a * nbhdFade)];
+        return [r, g, b, Math.min(255, Math.round(a * nbhdFade))];
       },
       getLineColor: (d) => {
         // Stroke is disabled (stroked: false), but keep a sane color so any
@@ -3057,6 +3062,13 @@ function createBikeFlowMap(el, options = {}) {
       rgba[0], rgba[1], rgba[2],
       Math.round((rgba[3] == null ? 255 : rgba[3]) * stationOpacityMult),
     ];
+    // Station dot colors follow the active (finest, 260-cluster)
+    // neighborhood cut, so a dot's hue matches the polygon under it
+    // and the ride dots spawned from it. Stations in clusters too
+    // small to draw a polygon (<3 stations) have no 260-cut member
+    // entry and fall back to their primary `cluster_id`.
+    const nbhdClusterMap = stationClusterMapForNbhd(activeNbhdPayload(store));
+    const nbhdId = (d) => nbhdClusterMap.get(d.name) ?? d.cluster_id;
     const stationFill = (d) => {
       const n = d.name;
       // Focus / traffic: hub + neighbors use red↔blue blend from out vs in weight (lines still encode direction/width).
@@ -3074,15 +3086,15 @@ function createBikeFlowMap(el, options = {}) {
         return TRAFFIC_UNCONNECTED_RGBA;
       }
       if (highlights.size > 0) {
-        const c = clusterFillColor(d.cluster_id, palRgb);
+        const c = clusterFillColor(nbhdId(d), palRgb);
         if (highlights.has(n)) return [c[0], c[1], c[2], 242];
         return [c[0], c[1], c[2], 36];
       }
       if (stationFocusCluster != null) {
-        if (d.cluster_id === stationFocusCluster) return clusterFillWithAlpha(d.cluster_id, 248, palRgb);
-        return clusterFillWithAlpha(d.cluster_id, 50, palRgb);
+        if (d.cluster_id === stationFocusCluster) return clusterFillWithAlpha(nbhdId(d), 248, palRgb);
+        return clusterFillWithAlpha(nbhdId(d), 50, palRgb);
       }
-      return clusterFillColor(d.cluster_id, palRgb);
+      return clusterFillColor(nbhdId(d), palRgb);
     };
     const points = new ScatterplotLayer({
       id: 'bike-stations',

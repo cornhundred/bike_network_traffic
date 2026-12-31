@@ -109,6 +109,21 @@ def test_nbhd_slider_dropped_finest_260_cut_always_drawn():
     assert "nbhd_resolution_index" not in dist.read_text(encoding="utf-8")
 
 
+def test_station_dots_colored_by_260_cut_and_nbhd_opacity_max_2():
+    src = _src()
+    # Station fills use the 260-cut member join, falling back to the
+    # primary cluster_id only for stations with no polygon.
+    assert "const nbhdClusterMap = stationClusterMapForNbhd(activeNbhdPayload(store));" in src
+    assert "const nbhdId = (d) => nbhdClusterMap.get(d.name) ?? d.cluster_id;" in src
+    assert "clusterFillColor(nbhdId(d), palRgb)" in src
+    # NBHD opacity slider: default 0.4 stays, max raised to 2x with
+    # fill alpha clamped at 255.
+    assert "{ sliderTitle: 'NBHD opacity', max: 2 }" in src
+    assert "Math.min(2, Number(store.nbhd_opacity_mult.get()) || 0)" in src
+    assert "Math.min(255, Math.round(a * nbhdFade))" in src
+    assert "nbhd_opacity_mult: Observable(0.4)" in src
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")

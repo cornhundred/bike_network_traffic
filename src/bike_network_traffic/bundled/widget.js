@@ -55246,7 +55246,10 @@ function createBikeFlowMap(el, options = {}) {
       store.show_neighborhoods,
       "show_neighborhoods",
       store.nbhd_opacity_mult,
-      { sliderTitle: "NBHD opacity" }
+      // Max 2x (default stays 0.4): the base fill alphas (150 idle /
+      // 215 hover) can now reach full opacity instead of topping out
+      // at ~59% / ~84%.
+      { sliderTitle: "NBHD opacity", max: 2 }
     )
   );
   colToggles.appendChild(
@@ -56116,7 +56119,7 @@ function createBikeFlowMap(el, options = {}) {
     }
     const derivedKey = [...derivedClusters].sort((a2, b2) => a2 - b2).join(",");
     const isDerived = (cid) => derivedClusters.has(cid);
-    const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
+    const nbhdOpacityMult = Math.max(0, Math.min(2, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = nbhdOpacityMult;
     const NBHD_FILL_IDLE_ALPHA = 150;
     const NBHD_FILL_HOVER_ALPHA = 215;
@@ -56139,7 +56142,7 @@ function createBikeFlowMap(el, options = {}) {
       getFillColor: (d2) => {
         const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
         const a2 = !hasDerived ? NBHD_FILL_IDLE_ALPHA : isDerived(d2.cluster_id) ? NBHD_FILL_HOVER_ALPHA : NBHD_FILL_DIM_ALPHA;
-        return [r2, g2, b2, Math.round(a2 * nbhdFade)];
+        return [r2, g2, b2, Math.min(255, Math.round(a2 * nbhdFade))];
       },
       getLineColor: (d2) => {
         const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
@@ -56221,6 +56224,8 @@ function createBikeFlowMap(el, options = {}) {
       rgba[2],
       Math.round((rgba[3] == null ? 255 : rgba[3]) * stationOpacityMult)
     ];
+    const nbhdClusterMap = stationClusterMapForNbhd(activeNbhdPayload(store));
+    const nbhdId = (d2) => nbhdClusterMap.get(d2.name) ?? d2.cluster_id;
     const stationFill = (d2) => {
       const n2 = d2.name;
       if (focus) {
@@ -56237,15 +56242,15 @@ function createBikeFlowMap(el, options = {}) {
         return TRAFFIC_UNCONNECTED_RGBA;
       }
       if (highlights.size > 0) {
-        const c2 = clusterFillColor(d2.cluster_id, palRgb);
+        const c2 = clusterFillColor(nbhdId(d2), palRgb);
         if (highlights.has(n2)) return [c2[0], c2[1], c2[2], 242];
         return [c2[0], c2[1], c2[2], 36];
       }
       if (stationFocusCluster != null) {
-        if (d2.cluster_id === stationFocusCluster) return clusterFillWithAlpha(d2.cluster_id, 248, palRgb);
-        return clusterFillWithAlpha(d2.cluster_id, 50, palRgb);
+        if (d2.cluster_id === stationFocusCluster) return clusterFillWithAlpha(nbhdId(d2), 248, palRgb);
+        return clusterFillWithAlpha(nbhdId(d2), 50, palRgb);
       }
-      return clusterFillColor(d2.cluster_id, palRgb);
+      return clusterFillColor(nbhdId(d2), palRgb);
     };
     const points = new scatterplot_layer_default({
       id: "bike-stations",

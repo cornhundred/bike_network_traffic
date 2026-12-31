@@ -476,7 +476,15 @@ the sole state home (the 17-stop ladder was replaced by a single
   so pre-change configs with the old 17-stop ladder still render at
   260 without re-export. `make_flow_widget` computes it by default
   (pass `nbhd_resolutions=[]` for the legacy single layer). Pages
-  without it fall back to the primary clustering.
+  without it fall back to the primary clustering. Station dots and
+  ride dots are colored by the 260 cut (`stationClusterMapForNbhd`
+  over the payload's `members`; stations in <3-station clusters
+  fall back to the primary `cluster_id`), and `make_flow_widget`
+  computes `palette_rgb` from that same 260-cut map via
+  `_finest_nbhd_cluster_map` + `compute_cluster_color_list`, so
+  polygon, dot, and ride colors agree. The NBHD opacity slider
+  ranges 0–2 (default 0.4, fill alpha clamped at 255).
+  Full calculation documented in `engineering.html` §11.
 - **Month dropdown removed** from the widget topbar (it sat under the Routes
   row): the widget always draws the registry's latest infra snapshot
   (`infra_month` falls back to the newest registry entry); month selection

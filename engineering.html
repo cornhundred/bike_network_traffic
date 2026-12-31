@@ -534,22 +534,52 @@
 </section>
 
 <section id="nbhd">
-  <h2>11. Alpha-shape neighborhoods</h2>
+  <h2>11. Alpha-shape neighborhoods (260 clusters)</h2>
   <p>
-    The polygons come from <code>celldega.nbhd.alpha_shape</code>, a thin wrapper over
-    <code>libpysal</code>&apos;s alpha-shape implementation: input is a point cloud,
-    output is a <code>MultiPolygon</code> approximating the tight concave hull of those
-    points, parameterized by an inverse-radius &alpha;. Because libpysal works in
-    euclidean degrees, <code>nbhd.compute_cluster_alpha_shapes</code> projects each
-    city&apos;s stations through a local equirectangular projection (meters), runs the
-    alpha shape, and maps vertices back to their (lng, lat) coordinates.
+    Neighborhoods are <strong>one</strong> hierarchical cut of the station dendrogram —
+    260 clusters — not a slider of resolutions. &ldquo;260&rdquo; is a cluster
+    <em>count</em>, not a size in miles: the shape radius is fixed (below), and only
+    the grouping is granular. The calculation, in
+    <code>nbhd.compute_nbhd_resolutions</code>:
   </p>
+  <ol>
+    <li><strong>Cluster once.</strong> The month&apos;s destination-probability
+      matrix (<code>transition_prob</code>, rows = destinations, cols = origins)
+      is clustered with <code>celldega.clust.Matrix</code> — cosine distance,
+      average linkage, the same parameters as the Clustergram.</li>
+    <li><strong>Cut at 260.</strong> The column (origin-station) dendrogram is cut
+      with <code>scipy.cluster.hierarchy.fcluster(..., t=260, criterion=&quot;maxclust&quot;)</code>.
+      Each station gets a 260-cut cluster id; ids are independent of the
+      primary Clustergram clustering used for the station dots&apos; <code>cluster_id</code>.</li>
+    <li><strong>Shape each cluster.</strong> Each cluster&apos;s station points go
+      through a local equirectangular projection (meters, centered on the city),
+      then <code>celldega.nbhd.alpha_shape</code> — a thin wrapper over
+      <code>libpysal</code>&apos;s alpha-shape implementation, outputting a
+      <code>MultiPolygon</code> approximating the tight concave hull of the
+      points. Vertices map back to (lng, lat). The radius is a single constant,
+      <code>FIXED_NBHD_ALPHA_MILES</code> &asymp; 1.1 mi; clusters with fewer than
+      3 stations get no polygon, and empty shapes at/above 0.5 mi fall back to
+      the convex hull.</li>
+    <li><strong>Name and index.</strong> Each cluster gets a human-readable name
+      (official reference-neighborhood points first — NYC NTAs, DC Neighborhood
+      Clusters, curated Boston/Chicago lists — then station-name n-grams) and a
+      <code>members</code> list of its station names, which is the join the
+      front end uses to color station dots and ride dots by their 260-cut
+      neighborhood (stations in too-small clusters fall back to the primary
+      <code>cluster_id</code>).</li>
+    <li><strong>Color.</strong> <code>viz.make_flow_widget</code> rebuilds the
+      station-name &rarr; 260-cut map from the <code>members</code> lists and
+      runs <code>compute_cluster_color_list</code> on <em>that</em> cut, so
+      neighboring 260 neighborhoods get perceptually distinct (CIE L*a*b*)
+      colors and station dots, polygons, and ride dots all agree.</li>
+  </ol>
   <p>
-    Ten log-spaced radii (0.05 mi &rarr; 5 mi) are precomputed per cluster at
-    build time; the NBHD slider is a pure front-end control that swaps
-    <code>store.alpha_index</code>. A resolution change is a full layer swap (the layer
-    id includes the alpha index) to avoid deck.gl interpolating across vertex buffers of
-    wildly different sizes, which caused flicker.
+    The front end draws the finest shipped entry (the 260 cut) and has no
+    resolution slider; the NBHD row is a toggle plus an opacity slider
+    (0&ndash;2&times;, default 0.4) scaling the fill alpha, clamped at full
+    opacity. The layer id includes the active cut&apos;s cluster count so a
+    payload change is a full layer swap rather than an interpolation across
+    mismatched vertex buffers.
   </p>
 </section>
 

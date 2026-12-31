@@ -334,6 +334,28 @@ def make_stacked_clustergram(
     )
 
 
+def _finest_nbhd_cluster_map(nbhd_resolutions: list[dict] | None) -> dict[str, int]:
+    """Station name -> cluster id for the finest neighborhood cut.
+
+    Rebuilt from the finest payload's per-polygon ``members`` lists —
+    the same join the JS uses to color station dots by their 260-cut
+    neighborhood. Stations in too-small (<3) clusters have no polygon
+    and therefore no entry here; callers fall back to the primary
+    ``cluster_map`` for them.
+    """
+    if not nbhd_resolutions:
+        return {}
+    finest = max(nbhd_resolutions, key=lambda e: int(e.get("n_clusters") or 0))
+    cmap: dict[str, int] = {}
+    for poly in finest.get("polygons", []):
+        cid = int(poly.get("cluster_id") or 0)
+        if cid <= 0:
+            continue
+        for name in poly.get("members") or []:
+            cmap[str(name)] = cid
+    return cmap
+
+
 def make_flow_widget(
     stations: pd.DataFrame,
     transition_prob: pd.DataFrame,
@@ -412,13 +434,20 @@ def make_flow_widget(
         flow.basemap_attribution = str(basemap_attribution)
     if basemap_attribution_url:
         flow.basemap_attribution_url = str(basemap_attribution_url)
-    # Adjacency-aware per-cluster colors (compute_cluster_color_list):
-    # palette_rgb becomes a list indexed by cluster_id-1, so the widget's
-    # palette[(id-1) % len] lookup resolves each neighborhood to its own
-    # contrasty color instead of the old geography-blind palette[id % 42]
-    # cycling (which gave e.g. Kendall Square and South End twin pinks).
+    # Neighborhood cut first: the station-dot palette is computed from
+    # the finest (260-cluster) cut, not the primary clustering, so the
+    # JS's palette[(id-1) % len] lookup resolves each drawn neighborhood
+    # to its own adjacency-aware color (see _finest_nbhd_cluster_map).
+    # Falls back to the primary cluster_map when no cut ships (legacy).
+    if nbhd_resolutions is None:
+        nbhd_resolutions = compute_nbhd_resolutions(
+            transition_prob,
+            stations,
+            neighborhood_refs=neighborhood_refs,
+        )
+    color_map = _finest_nbhd_cluster_map(nbhd_resolutions) or (cluster_map or {})
     pal_rgb = hex_palette_to_rgb(palette or list(DEFAULT_STATION_PALETTE_HEX))
-    flow.palette_rgb = compute_cluster_color_list(stations, cluster_map or {}, pal_rgb)
+    flow.palette_rgb = compute_cluster_color_list(stations, color_map, pal_rgb)
     flow.stations = [
         {
             "name": str(r.station_name),
@@ -489,16 +518,9 @@ def make_flow_widget(
     polygons["names"] = compute_cluster_names(stations, cluster_map, neighborhood_refs)
     flow.cluster_polygons = polygons
     flow.alpha_index = max(0, min(int(nbhd_default_index), len(levels) - 1))
-    # Neighborhood layer. None = compute the single granular 260-cluster
-    # cut from ``transition_prob`` (one celldega clustering pass, constant
-    # alpha-shape radius, refs-based names); pass a prebuilt list to
-    # override, or ``[]`` to keep the legacy single-resolution layer.
-    if nbhd_resolutions is None:
-        nbhd_resolutions = compute_nbhd_resolutions(
-            transition_prob,
-            stations,
-            neighborhood_refs=neighborhood_refs,
-        )
+    # Neighborhood layer: computed above (for the palette) when not
+    # passed in; pass a prebuilt list to override, or ``[]`` to keep
+    # the legacy single-resolution layer.
     flow.nbhd_resolutions = list(nbhd_resolutions or [])
     return flow
 
