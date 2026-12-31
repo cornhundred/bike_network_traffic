@@ -112,10 +112,9 @@
     flex: 1 1 180px; min-width: 120px; max-width: 320px;
     cursor: pointer; margin: 0;
   }
-  /* Season legend lives in the embed bar (right side, where the
-     dropped standalone link was) instead of its own row under the
-     timeline — one less row between the controls and the map. */
-  .embed-bar .tl-legend { padding: 0; border-bottom: 0; flex-wrap: nowrap; }
+  /* Full-screen button: icon-only, in the control row with the other
+     buttons (blue when active, gray otherwise, like the text buttons). */
+  #fullscreen-btn { font-size: 1.1rem; padding: 4px 8px; }
   /* CAPITAL text buttons (Celldega clerk-button style, as in the widget's
      PROTECTED/PAINTED/GAPS toggles): borderless, bold, uppercase; the
      selected city / view is blue, the rest gray. */
@@ -241,18 +240,6 @@
     color: var(--fg-muted);
     user-select: none;
   }
-  .tl-legend {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    flex-wrap: wrap;
-    padding: 9px 14px 11px;
-    font-size: 0.75rem;
-    color: var(--fg-muted);
-    border-bottom: 1px solid var(--border);
-  }
-  .tl-key { display: inline-flex; align-items: center; gap: 5px; }
-  .tl-key i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
   .tl-tip {
     position: fixed;
     display: none;
@@ -443,16 +430,10 @@
           <button type="button" class="text-btn view-btn sel" data-view="map" aria-pressed="true">Map</button>
           <button type="button" class="text-btn view-btn" data-view="linked" aria-pressed="false">Clustergram</button>
         </span>
+        <button id="fullscreen-btn" type="button" class="text-btn" aria-pressed="false"
+                title="Full screen: controls, city and month selectors, and map"
+                aria-label="Enter full screen">&#9635;</button>
       </span>
-      <div class="tl-legend" aria-label="Season color key for the month bars below">
-        <span class="tl-key"><i style="background:#56B4E9"></i>Winter</span>
-        <span class="tl-key"><i style="background:#009E73"></i>Spring</span>
-        <span class="tl-key"><i style="background:#E69F00"></i>Summer</span>
-        <span class="tl-key"><i style="background:#D55E00"></i>Fall</span>
-        <span class="tl-key"><i style="background:#c8ccd2"></i>no count</span>
-      </div>
-      <button id="fullscreen-btn" type="button" class="text-btn" aria-pressed="false"
-              title="Full screen: controls, city and month selectors, and map">&#9635; Full screen</button>
     </div>
     <div class="timeline">
       <div class="tl-scroll" id="tl-scroll">
@@ -835,9 +816,13 @@
       var on = document.fullscreenElement === embedEl;
       fullscreenBtn.classList.toggle('sel', on);
       fullscreenBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      fullscreenBtn.innerHTML = on
-        ? '&#10005; Exit full screen'
-        : '&#9635; Full screen';
+      // Icon-only: expand (⛶) to enter, ✕ to exit; the words live in
+      // the accessible label / tooltip.
+      fullscreenBtn.innerHTML = on ? '&#10005;' : '&#9635;';
+      fullscreenBtn.setAttribute('aria-label', on ? 'Exit full screen' : 'Enter full screen');
+      fullscreenBtn.title = on
+        ? 'Exit full screen'
+        : 'Full screen: controls, city and month selectors, and map';
     }
     fullscreenBtn.addEventListener('click', function () {
       if (document.fullscreenElement) {

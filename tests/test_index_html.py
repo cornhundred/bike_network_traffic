@@ -57,17 +57,11 @@ def test_play_button_lives_in_top_bar():
     assert "pendingPlaybackToggle" in script
 
 
-def test_open_standalone_link_dropped_and_legend_in_top_bar():
+def test_open_standalone_link_dropped():
     text = INDEX.read_text(encoding="utf-8")
     assert 'id="open-widget"' not in text
     assert "open standalone" not in text
     assert "openWidget" not in _script()
-    # Season legend sits in the embed bar (where the link was), above
-    # the month chart — not in its own row below it.
-    assert text.index('class="tl-legend"') < text.index('<div class="timeline">')
-    assert text.index('class="tl-legend"') < text.index('id="tl-track"')
-    for season in ("Winter", "Spring", "Summer", "Fall", "no count"):
-        assert f">{season}</span>" in text
 
 
 def test_play_clock_minute_progression():
@@ -100,6 +94,22 @@ def test_fullscreen_button_keeps_selectors_visible():
     assert "embedEl.requestFullscreen()" in script
     assert "document.fullscreenElement === embedEl" in script
     assert "document.addEventListener('fullscreenchange'" in script
+
+
+def test_no_season_color_key_and_icon_fullscreen_in_control_row():
+    text = INDEX.read_text(encoding="utf-8")
+    # Season color key removed entirely.
+    assert 'class="tl-legend"' not in text
+    assert 'class="tl-key"' not in text
+    assert ".tl-legend" not in text
+    # Full-screen button sits in the left control row, next to the
+    # view buttons (before the timeline), icon-only.
+    assert text.index('id="fullscreen-btn"') < text.index('<div class="timeline">')
+    assert text.index('id="fullscreen-btn"') > text.index('data-view="linked"')
+    assert 'aria-label="Enter full screen">&#9635;</button>' in text
+    assert "Full screen</button>" not in text
+    script = _script()
+    assert "fullscreenBtn.innerHTML = on ? '&#10005;' : '&#9635;';" in script
 
 
 def test_screensaver_advances_to_next_month_and_loops():
