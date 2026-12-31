@@ -75,9 +75,26 @@
 
   // Map -> Clustergram: slice requests (station click) go to the
   // Clustergram's matrix_slice_request trait, as the jsdlinks did.
+  // Map-initiated clears (clicking a station/street again, a NBHD
+  // polygon again, or empty map space) emit empty click_info /
+  // selected_rows / selected_cols / matrix_axis_slice — propagate
+  // those back so the Clustergram's own highlight reverts too, not
+  // just the map's.
   function onMapState(key, value) {
-    if (key === 'matrix_slice_request_out' && cgm && value && Object.keys(value).length) {
+    if (!cgm) return;
+    if (key === 'matrix_slice_request_out' && value && Object.keys(value).length) {
       cgm.model.set('matrix_slice_request', value);
+    } else if (key === 'click_info' && (!value || !Object.keys(value).length)) {
+      cgm.model.set('click_info', {});
+      cgm.model.set('selected_rows', []);
+      cgm.model.set('selected_cols', []);
+      cgm.model.set('matrix_slice_result', {});
+    } else if (key === 'selected_rows' && Array.isArray(value) && !value.length) {
+      cgm.model.set('selected_rows', []);
+    } else if (key === 'selected_cols' && Array.isArray(value) && !value.length) {
+      cgm.model.set('selected_cols', []);
+    } else if (key === 'matrix_axis_slice' && (!value || !Object.keys(value).length)) {
+      cgm.model.set('matrix_slice_result', {});
     }
   }
 

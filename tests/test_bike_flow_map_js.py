@@ -68,6 +68,24 @@ def test_playback_clock_is_minute_granular():
     assert "t0: valid ? Number(p.t0) || 0 : 0," in src
 
 
+def test_selection_clear_empties_link_inputs():
+    # Regression: clearing only the derived focus/highlights let the
+    # next computeStateFromInputs pass re-derive the old selection
+    # from stale click_info/selected_rows — the map looked stuck.
+    src = _src()
+    assert "const clearLinkInputs = () => {" in src
+    assert "store.click_info.set({});" in src
+    assert "store.selected_rows.set([]);" in src
+    assert "store.selected_cols.set([]);" in src
+    assert "store.matrix_axis_slice.set({});" in src
+    assert "emit('selected_rows', []);" in src
+    assert "const clearMapSelection = () => {" in src
+    # Every toggle-off path in computeStateFromInputs uses it.
+    assert src.count("clearLinkInputs();") >= 7  # 6 toggle/clear branches + map handlers
+    assert "map empty click -> clear selection" in src
+    assert "clearMapSelection();" in src
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")

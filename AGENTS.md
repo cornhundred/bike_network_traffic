@@ -602,6 +602,17 @@ state in HTML:
   changes. The old `quad_view.html` (four synced demo-page iframes) was
   dropped with the demo pages; the JS quad-sync code in
   `bike_flow_map_widget.mjs` is dormant.
+- Selections revert both ways: clicking the same label / matrix cell /
+  category in the Clustergram again toggles off, and clicking a station,
+  a street, an NBHD polygon again, or empty map space clears a
+  Clustergram-originated selection too. Clearing empties the link
+  inputs themselves (`clearLinkInputs`: click_info / selected_rows /
+  selected_cols / matrix_axis_slice, emitted back to the Clustergram —
+  `viewer.html` `onMapState` propagates the clears), not just the
+  derived focus/highlights: otherwise the next `computeStateFromInputs`
+  pass re-derived the old selection from stale inputs and the map
+  looked stuck. The empty-map clear is the Deck `onClick` handler
+  (object-less clicks only).
 - City switches keep the selected month (`pickDefault` keeps `selYM` when
   the new city publishes it) and the ride playhead: the widget's
   `rides_payload` subscription restores `simT` (clamped) + `playing` on a

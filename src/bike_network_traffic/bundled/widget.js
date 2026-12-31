@@ -55434,6 +55434,22 @@ function createBikeFlowMap(el, options = {}) {
   let lastActionSeq = -1;
   let linkInteractionSeq = 0;
   let linkSnap = { ci: "", rows: "", cols: "", sl: "" };
+  const clearLinkInputs = () => {
+    store.click_info.set({});
+    store.selected_rows.set([]);
+    store.selected_cols.set([]);
+    store.matrix_axis_slice.set({});
+    lastActionKey = null;
+    emit("click_info", {});
+    emit("selected_rows", []);
+    emit("selected_cols", []);
+    emit("matrix_axis_slice", {});
+  };
+  const clearMapSelection = () => {
+    if (store.pinned_cluster.get() != null) store.pinned_cluster.set(null);
+    setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
+    clearLinkInputs();
+  };
   const getLinkedWeights = () => {
     const focus = store.focus.get();
     const out = /* @__PURE__ */ new Map();
@@ -55504,8 +55520,8 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `street:${name2}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log3(store, "street label toggle off", name2);
         return;
       }
@@ -55526,8 +55542,8 @@ function createBikeFlowMap(el, options = {}) {
         releasePinnedNbhd();
         if (v2.is_unselecting || !uniq.length) {
           setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-          lastActionKey = null;
           lastActionSeq = seq;
+          clearLinkInputs();
           log3(store, "street dendro clear");
           return;
         }
@@ -55544,8 +55560,8 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `${t2}:${name2}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setState("", [], []);
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log3(store, "label toggle off", t2, name2);
         return;
       }
@@ -55633,8 +55649,8 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `mat:${col}->${row}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log3(store, "mat toggle off", col, row);
         return;
       }
@@ -55677,8 +55693,8 @@ function createBikeFlowMap(el, options = {}) {
       const cols = (store.selected_cols.get() || []).map(stationFrom).filter(hasStation);
       if (v2.is_unselecting || Array.isArray(v2.selected_names) && v2.selected_names.length === 0 && rows.length === 0 && cols.length === 0) {
         setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log3(store, "dendro clear", t2);
         return;
       }
@@ -55700,8 +55716,8 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `cat:${axis}:${attrIndex}:${String(catVal)}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log3(store, "cat toggle off", axis, catVal);
         return;
       }
@@ -56228,11 +56244,7 @@ function createBikeFlowMap(el, options = {}) {
         const current = store.pinned_cluster.get();
         const next = current === cid ? null : cid;
         if (next == null) {
-          store.pinned_cluster.set(null);
-          if (store.selection_kind.get() === "nbhd_cluster") {
-            setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-            lastActionKey = null;
-          }
+          clearMapSelection();
           scheduleRender();
           log3(store, "nbhd click -> unpin");
           return;
@@ -56246,21 +56258,13 @@ function createBikeFlowMap(el, options = {}) {
           return;
         }
         store.pinned_cluster.set(cid);
-        const hadSel = Boolean(store.focus.get()) || (store.highlights.get() || []).length > 0 || (store.edges.get() || []).length > 0;
-        if (hadSel) {
-          setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-          lastActionKey = null;
-          emit("click_info", {});
-          emit("matrix_axis_slice", {});
-        }
+        clearLinkInputs();
         setDerivedState(store, {
           focus: "",
           highlights: hl,
           edges: [],
           kind: "nbhd_cluster"
         });
-        lastActionKey = null;
-        emit("matrix_axis_slice", {});
         scheduleRender();
         log3(store, "nbhd click -> pin + dendro-style rides", cid, "stations", hl.length);
       }
@@ -56365,10 +56369,7 @@ function createBikeFlowMap(el, options = {}) {
         const n2 = String(info.object.name || "").trim();
         if (store.pinned_cluster.get() != null) store.pinned_cluster.set(null);
         if (store.focus.get() === n2) {
-          setDerivedState(store, { focus: "", highlights: [], edges: [] });
-          lastActionKey = null;
-          emit("click_info", {});
-          emit("matrix_axis_slice", {});
+          clearMapSelection();
           scheduleRender();
           log3(store, "map toggle off", n2);
           return;
@@ -56389,8 +56390,8 @@ function createBikeFlowMap(el, options = {}) {
           const name2 = String(rowNames[rowIx] || "").trim();
           const actionKey = `street:${name2}`;
           if (actionKey === lastActionKey && linkInteractionSeq !== lastActionSeq) {
-            setDerivedState(store, { focus: "", highlights: [], edges: [], kind: null });
-            lastActionKey = null;
+            clearMapSelection();
+            scheduleRender();
             log3(store, "street toggle off (map)", name2);
             return;
           }
@@ -56405,11 +56406,9 @@ function createBikeFlowMap(el, options = {}) {
           log3(store, "map click: missing matrix axis index", n2, "row", rowIx, "col", colIx);
           return;
         }
-        emit("click_info", {});
-        emit("matrix_axis_slice", {});
+        clearLinkInputs();
         pushRowColMatrixSliceRequest(emit, rowIx, colIx);
         setDerivedState(store, { focus: n2, highlights: [n2], edges: [] });
-        lastActionKey = null;
         scheduleRender();
         log3(store, "map click -> row_col request", n2, rowIx, colIx);
       }
@@ -56507,6 +56506,18 @@ function createBikeFlowMap(el, options = {}) {
         }
       } : {},
       layers: buildLayers(),
+      // Clicking empty map space reverts any selection (station, street,
+      // dendrogram, category, NBHD pin — including ones made in the
+      // Clustergram). Layer onClick handlers fire with an object for
+      // station/polygon picks, so only object-less clicks land here.
+      onClick: (info) => {
+        if (info && info.object) return;
+        const hasSelection = Boolean(store.focus.get()) || (store.highlights.get() || []).length > 0 || (store.edges.get() || []).length > 0 || store.pinned_cluster.get() != null;
+        if (!hasSelection) return;
+        clearMapSelection();
+        scheduleRender();
+        log3(store, "map empty click -> clear selection");
+      },
       getTooltip: ({ object, layer }) => {
         if (!object || layer.id !== "bike-stations") return null;
         const nm = object.name != null ? String(object.name) : "";

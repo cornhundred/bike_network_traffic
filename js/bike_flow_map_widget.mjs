@@ -1993,6 +1993,35 @@ function createBikeFlowMap(el, options = {}) {
   let linkInteractionSeq = 0;
   let linkSnap = { ci: '', rows: '', cols: '', sl: '' };
 
+  // Clear the Clustergram-side link inputs themselves (not just the
+  // derived focus/highlights). A map click that reverts a
+  // Clustergram-originated selection must empty click_info /
+  // selected_rows / selected_cols / matrix_axis_slice, or the next
+  // computeStateFromInputs pass re-derives the old selection from the
+  // stale inputs and the map looks stuck. Emitting the same clears
+  // propagates them back to the Clustergram (jsdlink in Jupyter,
+  // viewer.html onMapState in standalone), so its highlight reverts
+  // too. Safe to call repeatedly; a fresh Clustergram click re-populates
+  // the inputs and bumps linkInteractionSeq.
+  const clearLinkInputs = () => {
+    store.click_info.set({});
+    store.selected_rows.set([]);
+    store.selected_cols.set([]);
+    store.matrix_axis_slice.set({});
+    lastActionKey = null;
+    emit('click_info', {});
+    emit('selected_rows', []);
+    emit('selected_cols', []);
+    emit('matrix_axis_slice', {});
+  };
+
+  // Clear a selection from the map side: derived state + link inputs.
+  const clearMapSelection = () => {
+    if (store.pinned_cluster.get() != null) store.pinned_cluster.set(null);
+    setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
+    clearLinkInputs();
+  };
+
   const getLinkedWeights = () => {
     const focus = store.focus.get();
     const out = new Map();
@@ -2091,8 +2120,10 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `street:${name}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        // Empty the link inputs too, or the next render pass re-applies
+        // this street from the still-set click_info/selected_rows.
+        clearLinkInputs();
         log(store, 'street label toggle off', name);
         return;
       }
@@ -2118,8 +2149,8 @@ function createBikeFlowMap(el, options = {}) {
         releasePinnedNbhd();
         if (v.is_unselecting || !uniq.length) {
           setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-          lastActionKey = null;
           lastActionSeq = seq;
+          clearLinkInputs();
           log(store, 'street dendro clear');
           return;
         }
@@ -2137,8 +2168,10 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `${t}:${name}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setState('', [], []);
-        lastActionKey = null;
         lastActionSeq = seq;
+        // Durable toggle-off: without emptying the link inputs, the
+        // next render pass (any slider/hover) re-applies this label.
+        clearLinkInputs();
         log(store, 'label toggle off', t, name);
         return;
       }
@@ -2227,8 +2260,8 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `mat:${col}->${row}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log(store, 'mat toggle off', col, row);
         return;
       }
@@ -2278,8 +2311,8 @@ function createBikeFlowMap(el, options = {}) {
 
       if (v.is_unselecting || (Array.isArray(v.selected_names) && v.selected_names.length === 0 && rows.length === 0 && cols.length === 0)) {
         setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log(store, 'dendro clear', t);
         return;
       }
@@ -2310,8 +2343,8 @@ function createBikeFlowMap(el, options = {}) {
       const actionKey = `cat:${axis}:${attrIndex}:${String(catVal)}`;
       if (actionKey === lastActionKey && seq !== lastActionSeq) {
         setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-        lastActionKey = null;
         lastActionSeq = seq;
+        clearLinkInputs();
         log(store, 'cat toggle off', axis, catVal);
         return;
       }
@@ -3040,11 +3073,9 @@ function createBikeFlowMap(el, options = {}) {
         const current = store.pinned_cluster.get();
         const next = current === cid ? null : cid;
         if (next == null) {
-          store.pinned_cluster.set(null);
-          if (store.selection_kind.get() === 'nbhd_cluster') {
-            setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-            lastActionKey = null;
-          }
+          // Unpin + clear any Clustergram-originated selection too, so
+          // the next compute pass can't resurrect it from stale inputs.
+          clearMapSelection();
           scheduleRender();
           log(store, 'nbhd click -> unpin');
           return;
@@ -3061,26 +3092,17 @@ function createBikeFlowMap(el, options = {}) {
           return;
         }
         store.pinned_cluster.set(cid);
-        const hadSel = Boolean(store.focus.get())
-          || (store.highlights.get() || []).length > 0
-          || (store.edges.get() || []).length > 0;
-        if (hadSel) {
-          setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-          lastActionKey = null;
-          emit('click_info', {});
-          emit('matrix_axis_slice', {});
-        }
+        // Drop any lingering Clustergram link inputs (click_info,
+        // selected_rows/cols, axis slice) so the next
+        // computeStateFromInputs pass can't re-apply a stale selection
+        // and wipe this NBHD pin.
+        clearLinkInputs();
         setDerivedState(store, {
           focus: '',
           highlights: hl,
           edges: [],
           kind: 'nbhd_cluster',
         });
-        lastActionKey = null;
-        // Drop any lingering row/col axis slice so the next
-        // computeStateFromInputs pass doesn't re-apply a stale `row_col`
-        // focus and wipe this NBHD selection.
-        emit('matrix_axis_slice', {});
         scheduleRender();
         log(store, 'nbhd click -> pin + dendro-style rides', cid, 'stations', hl.length);
       },
@@ -3202,10 +3224,10 @@ function createBikeFlowMap(el, options = {}) {
         // gesture. Hover state clears naturally via the render pipeline.
         if (store.pinned_cluster.get() != null) store.pinned_cluster.set(null);
         if (store.focus.get() === n) {
-          setDerivedState(store, { focus: '', highlights: [], edges: [] });
-          lastActionKey = null;
-          emit('click_info', {});
-          emit('matrix_axis_slice', {});
+          // Clicking the focused station again reverts — including any
+          // Clustergram-originated selection behind it (clearLinkInputs
+          // empties the link inputs so compute can't resurrect it).
+          clearMapSelection();
           scheduleRender();
           log(store, 'map toggle off', n);
           return;
@@ -3235,8 +3257,8 @@ function createBikeFlowMap(el, options = {}) {
           const name = String(rowNames[rowIx] || '').trim();
           const actionKey = `street:${name}`;
           if (actionKey === lastActionKey && linkInteractionSeq !== lastActionSeq) {
-            setDerivedState(store, { focus: '', highlights: [], edges: [], kind: null });
-            lastActionKey = null;
+            clearMapSelection();
+            scheduleRender();
             log(store, 'street toggle off (map)', name);
             return;
           }
@@ -3251,11 +3273,13 @@ function createBikeFlowMap(el, options = {}) {
           log(store, 'map click: missing matrix axis index', n, 'row', rowIx, 'col', colIx);
           return;
         }
-        emit('click_info', {});
-        emit('matrix_axis_slice', {});
+        // Map takes over: empty the Clustergram link inputs first so
+        // a stale dendro/street/label selection can't re-apply over
+        // this focus on the next compute pass (the slice result that
+        // follows re-populates matrix_axis_slice).
+        clearLinkInputs();
         pushRowColMatrixSliceRequest(emit, rowIx, colIx);
         setDerivedState(store, { focus: n, highlights: [n], edges: [] });
-        lastActionKey = null;
         scheduleRender();
         log(store, 'map click -> row_col request', n, rowIx, colIx);
       },
@@ -3427,6 +3451,21 @@ function createBikeFlowMap(el, options = {}) {
           }
         : {}),
       layers: buildLayers(),
+      // Clicking empty map space reverts any selection (station, street,
+      // dendrogram, category, NBHD pin — including ones made in the
+      // Clustergram). Layer onClick handlers fire with an object for
+      // station/polygon picks, so only object-less clicks land here.
+      onClick: (info) => {
+        if (info && info.object) return;
+        const hasSelection = Boolean(store.focus.get())
+          || (store.highlights.get() || []).length > 0
+          || (store.edges.get() || []).length > 0
+          || store.pinned_cluster.get() != null;
+        if (!hasSelection) return;
+        clearMapSelection();
+        scheduleRender();
+        log(store, 'map empty click -> clear selection');
+      },
       getTooltip: ({ object, layer }) => {
         if (!object || layer.id !== 'bike-stations') return null;
         const nm = object.name != null ? String(object.name) : '';

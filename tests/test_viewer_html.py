@@ -91,6 +91,16 @@ def test_playback_postmessage_and_external_play_button():
     assert "t0: state.t0" in script
 
 
+def test_map_clears_propagate_back_to_clustergram():
+    # Map-initiated reverts (click again / empty map) must clear the
+    # Clustergram's own highlight, not just the map's derived state.
+    script = _module_script()
+    assert "key === 'click_info'" in script
+    assert "cgm.model.set('selected_rows', [])" in script
+    assert "cgm.model.set('selected_cols', [])" in script
+    assert "cgm.model.set('matrix_slice_result', {})" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available
