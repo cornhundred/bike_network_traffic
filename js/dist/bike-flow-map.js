@@ -56475,9 +56475,11 @@ function createBikeFlowMap(el, options = {}) {
       Math.abs(target.latitude - lastFitCenter.latitude),
       Math.abs(target.longitude - lastFitCenter.longitude)
     );
-    if (shift <= 0.5) return;
+    if (shift <= 0.02) return;
+    const wide = shift > 0.5;
     lastFitCenter = target;
-    const start = deck.viewState || {};
+    const rawStart = deck.viewState || {};
+    const start = rawStart["default-view"] || rawStart;
     const from = {
       longitude: Number(start.longitude),
       latitude: Number(start.latitude),
@@ -56491,7 +56493,7 @@ function createBikeFlowMap(el, options = {}) {
     }
     if (flyRaf) cancelAnimationFrame(flyRaf);
     const WIDE_ZOOM = 4.5;
-    const DURATION = 2e3;
+    const DURATION = wide ? 2e3 : 900;
     const midLat = (from.latitude + target.latitude) / 2;
     const midLng = (from.longitude + target.longitude) / 2;
     const smooth = (x2) => x2 * x2 * (3 - 2 * x2);
@@ -56501,16 +56503,21 @@ function createBikeFlowMap(el, options = {}) {
       let lat;
       let lng;
       let zoom;
-      if (t2 < 0.45) {
+      if (wide && t2 < 0.45) {
         const u2 = smooth(t2 / 0.45);
         lat = from.latitude + (midLat - from.latitude) * u2;
         lng = from.longitude + (midLng - from.longitude) * u2;
         zoom = from.zoom + (WIDE_ZOOM - from.zoom) * u2;
-      } else {
+      } else if (wide) {
         const u2 = smooth((t2 - 0.45) / 0.55);
         lat = midLat + (target.latitude - midLat) * u2;
         lng = midLng + (target.longitude - midLng) * u2;
         zoom = WIDE_ZOOM + (target.zoom - WIDE_ZOOM) * u2;
+      } else {
+        const u2 = smooth(t2);
+        lat = from.latitude + (target.latitude - from.latitude) * u2;
+        lng = from.longitude + (target.longitude - from.longitude) * u2;
+        zoom = from.zoom + (target.zoom - from.zoom) * u2;
       }
       deck.setProps({
         viewState: {

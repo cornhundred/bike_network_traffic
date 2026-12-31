@@ -3494,12 +3494,12 @@ function createBikeFlowMap(el, options = {}) {
     { immediate: false }
   );
 
-  // Animate the camera to the new station set when a month/city switch
-  // moves the fitted center far (cross-city: Boston -> NYC is ~3 degrees
-  // away). The deck is otherwise uncontrolled, so without this the routes
+  // Animate the camera to the new station set on a month/city switch.
+  // The deck is otherwise uncontrolled, so without this the routes
   // stream in for the new city while the camera stays on the old one.
-  // Same-city month switches keep the fitted center within a fraction of
-  // a degree, so the user's pan/zoom is left alone there.
+  // Cross-city hops (Boston -> NYC is ~3 degrees away) get the wide
+  // two-phase flight; same-city month switches get a gentle re-fit;
+  // negligible shifts (clustergram link pushes) stay put.
   const flyToFit = () => {
     if (!deck || quadMode) return;
     const stations = store.stations.get() || [];
@@ -3518,14 +3518,18 @@ function createBikeFlowMap(el, options = {}) {
       Math.abs(target.latitude - lastFitCenter.latitude),
       Math.abs(target.longitude - lastFitCenter.longitude),
     );
-    console.log('[flyToFit] shift', shift.toFixed(3), 'target', target.longitude.toFixed(3), target.latitude.toFixed(3));
-    if (shift <= 0.5) return; // same city (month switch): keep the camera
+    // Cross-city hops get the wide two-phase flight; same-city month
+    // switches (bar clicks) get a gentle re-fit to the new month's
+    // fitted view so the update visibly plays too, without yanking
+    // the camera out to continental zoom. Negligible shifts (e.g.
+    // clustergram link pushes with identical stations) stay put.
+    if (shift <= 0.02) return;
+    const wide = shift > 0.5;
     lastFitCenter = target;
-    // Drive the flight ourselves with requestAnimationFrame (FlyTo
-    // interpolation, zoom dipping out then back in) rather than a
-    // single transitionDuration setProps: the flight is visibly smooth
-    // and each frame's viewState is explicit. Landing is handled
-    // separately below (see the initialViewState note).
+    // Drive the flight ourselves with requestAnimationFrame rather
+    // than a single transitionDuration setProps: the flight is visibly
+    // smooth and each frame's viewState is explicit. Landing is
+    // handled separately below (see the initialViewState note).
     // deck.viewState is flat (the initialViewState) until the first
     // controller event, after which it nests the live state under the
     // view id ('default-view') while the flat keys stay stale. Prefer
@@ -3545,12 +3549,11 @@ function createBikeFlowMap(el, options = {}) {
       return;
     }
     if (flyRaf) cancelAnimationFrame(flyRaf);
-    // Two-phase flight: zoom out to a wide continental view while
-    // drifting to the midpoint, then zoom in on the destination city.
-    // (A single FlyToInterpolator dip is too subtle for a 3-degree hop;
-    // the explicit wide leg reads as "leaving" the old city.)
+    // Wide flight: zoom out to a wide continental view while drifting
+    // to the midpoint, then zoom in on the destination city. Gentle
+    // (same-city) flight: straight smoothstep glide to the new fit.
     const WIDE_ZOOM = 4.5;
-    const DURATION = 2000;
+    const DURATION = wide ? 2000 : 900;
     const midLat = (from.latitude + target.latitude) / 2;
     const midLng = (from.longitude + target.longitude) / 2;
     const smooth = (x) => x * x * (3 - 2 * x); // smoothstep easing
@@ -3560,16 +3563,21 @@ function createBikeFlowMap(el, options = {}) {
       let lat;
       let lng;
       let zoom;
-      if (t < 0.45) {
+      if (wide && t < 0.45) {
         const u = smooth(t / 0.45);
         lat = from.latitude + (midLat - from.latitude) * u;
         lng = from.longitude + (midLng - from.longitude) * u;
         zoom = from.zoom + (WIDE_ZOOM - from.zoom) * u;
-      } else {
+      } else if (wide) {
         const u = smooth((t - 0.45) / 0.55);
         lat = midLat + (target.latitude - midLat) * u;
         lng = midLng + (target.longitude - midLng) * u;
         zoom = WIDE_ZOOM + (target.zoom - WIDE_ZOOM) * u;
+      } else {
+        const u = smooth(t);
+        lat = from.latitude + (target.latitude - from.latitude) * u;
+        lng = from.longitude + (target.longitude - from.longitude) * u;
+        zoom = from.zoom + (target.zoom - from.zoom) * u;
       }
       deck.setProps({
         viewState: {
