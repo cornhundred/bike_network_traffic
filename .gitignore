@@ -59,10 +59,12 @@ data/cache/
 # --- Processed dataset (lives on Hugging Face: cornhundred/bike_network_traffic_data) ---
 # The parquet sidecars, manifests, infra snapshots and registries are staged
 # and uploaded by scripts/sync_data_repo.py --hf and streamed to the pages
-# through HF's resolve endpoint. This repo keeps the code + the generated demo
-# pages (data/<city>/<YYYY-MM>/demo_*.html); local copies of the dataset files
-# stay for dev (ignored, not deleted).
+# through HF's resolve endpoint. The committed gallery is just index.html +
+# viewer.html (the standalone viewer streams everything from HF); the
+# per-month demo_*.html pages are retired — local copies of the dataset
+# files stay for dev (ignored, not deleted).
 data/**/*.parquet
+data/**/demo_*.html
 data/**/*.h5ad
 data/**/config.json
 data/**/cgm/

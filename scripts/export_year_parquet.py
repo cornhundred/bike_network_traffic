@@ -31,8 +31,10 @@ import time
 from pathlib import Path
 
 
-def _pages_for(out: Path, city: str, year: int, data_base: str, map_only: bool) -> None:
-    """Write the year's demo pages from its sidecar dir + aggregated matrix."""
+def _pages_for(
+    out: Path, city: str, year: int, data_base: str, map_only: bool, no_demo_pages: bool = False
+) -> None:
+    """Write the year's standalone artifacts (and demo pages unless suppressed)."""
     import sys
 
     import pandas as pd
@@ -59,6 +61,17 @@ def _pages_for(out: Path, city: str, year: int, data_base: str, map_only: bool) 
     tp = year_transition_prob(od_counts, stations)
 
     sidecar_base = f"{data_base.rstrip('/')}/{city}/years/{year}" if data_base else "."
+    if no_demo_pages:
+        _write_demo_page(
+            out,
+            sidecar_base,
+            stations=stations,
+            tp=tp,
+            data_base=data_base,
+            write_html=False,
+        )
+        print(f"year standalone artifacts: {out}/config.json + cgm/ (no demo pages)")
+        return
     demo = _write_demo_page(out, sidecar_base, stations=stations, tp=tp, data_base=data_base)
     print(f"year page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
     if map_only:
@@ -105,6 +118,11 @@ def main(argv: list[str] | None = None) -> int:
         "--map-only-page",
         action="store_true",
         help="also write demo_map_only.html (full-page map, no clustergram)",
+    )
+    ap.add_argument(
+        "--no-demo-pages",
+        action="store_true",
+        help="write only the standalone artifacts (config.json, *.h5ad, cgm/)",
     )
     ap.add_argument(
         "--force-rerun",
@@ -183,6 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         int(args.year),
         args.data_base,
         args.map_only_page,
+        args.no_demo_pages,
     )
     registry = write_year_registry(args.data_root, args.city)
     print(f"years registry: {registry}")

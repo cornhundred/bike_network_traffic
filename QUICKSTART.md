@@ -12,7 +12,7 @@
 npm start
 ```
 
-Your browser will open automatically to http://localhost:8765/data/boston/2026-03/demo_widget.html
+Your browser will open automatically to http://localhost:8765/viewer.html?city=boston&month=2026-03&view=map
 
 ## What You Should See
 
@@ -77,7 +77,7 @@ python3 test_setup.py
 ```
 bike_network_traffic/
 ├── data/boston/2026-03/
-│   ├── demo_widget.html      ← Open this in browser
+│   └── (open viewer.html?city=boston&month=2026-03&view=map in the browser)
 │   ├── manifest.json         ← Sidecar metadata
 │   ├── routes.parquet        ← Street routes (5.7 MB)
 │   ├── rides.parquet         ← Real ride data (2.1 MB)
@@ -131,7 +131,7 @@ Export data for that city first:
     --parquet-url http://localhost:8765/data/<city>/<year>-<month>
 ```
 
-Then navigate to: `http://localhost:8765/data/<city>/<year>-<month>/demo_widget.html`
+Then navigate to: `http://localhost:8765/viewer.html?city=<city>&month=<year>-<month>&view=map`
 
 ### "I made changes to the JavaScript but they're not showing"
 
@@ -210,5 +210,5 @@ Quick checklist when rides are missing:
 ---
 
 **Server URL**: http://localhost:8765  
-**Boston Demo**: http://localhost:8765/data/boston/2026-03/demo_widget.html  
+**Boston Demo**: http://localhost:8765/viewer.html?city=boston&month=2026-03&view=map  
 **Status Check**: http://localhost:8765/data/boston/2026-03/manifest.json

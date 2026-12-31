@@ -3,19 +3,20 @@
 exported before the standalone viewer existed.
 
 Months published by ``backlog_to_hf.sh`` before ``_write_demo_page`` wrote
-``config.json``/``cgm/*.zarr``/``*.h5ad`` have only parquet sidecars + demo
-pages on HF, so ``viewer.html`` reports "No config.json for <city> <ym>".
-This script repairs a city month-by-month via the exporter's skip path
-(download ``manifest.json`` + ``routes.parquet`` + ``streets.parquet`` from
-HF, re-run clustering, upload the new artifacts) — no re-routing, and
-local sidecars are reclaimed afterwards (demo pages stay, as before).
+``config.json``/``cgm/*.zarr``/``*.h5ad`` have only parquet sidecars, so
+``viewer.html`` reports "No config.json for <city> <ym>". This script
+repairs a city month-by-month via the exporter's skip path (download
+``manifest.json`` + ``routes.parquet`` + ``streets.parquet`` from HF,
+re-run clustering, upload the new artifacts) — no re-routing, and local
+sidecars are reclaimed afterwards (demo pages are no longer kept: the
+standalone viewer replaced them).
 
     .venv/bin/python scripts/regenerate_standalone.py dc chicago
     .venv/bin/python scripts/regenerate_standalone.py dc --jobs 2 --dry-run
 
 Months whose ``config.json`` already answers 200 on HF are skipped, so
-re-runs only repair what's missing. Commit the regenerated demo pages
-afterwards (``git add data/<city>``).
+re-runs only repair what's missing. Nothing to commit afterwards: the
+artifacts live on HF and the demo pages are deleted locally.
 """
 
 from __future__ import annotations
@@ -101,18 +102,21 @@ def regenerate_month(city: str, ym: str) -> str:
             str(out),
             "--data-base",
             HF_BASE,
-            "--map-only-page",
+            "--no-demo-pages",
         ],
         check=True,
         capture_output=True,
         text=True,
     )
     upload_month(city, ym, out)
-    # Reclaim: sidecars live on HF; demo pages stay for Pages.
+    # Reclaim: sidecars live on HF; demo pages are retired (viewer.html
+    # is the only shipped view), so drop them too.
     for name in ("routes.parquet", "streets.parquet", "manifest.json", "config.json"):
         (out / name).unlink(missing_ok=True)
     shutil.rmtree(out / "cgm", ignore_errors=True)
     for f in out.glob("*.h5ad"):
+        f.unlink(missing_ok=True)
+    for f in out.glob("demo_*.html"):
         f.unlink(missing_ok=True)
     cache = Path.home() / ".cache" / "bike_network_traffic" / city
     for entry in cache.glob(f"{year}{month:02d}-*"):

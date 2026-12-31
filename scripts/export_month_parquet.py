@@ -159,19 +159,23 @@ def _write_demo_page(
     stations: pd.DataFrame | None = None,
     tp: pd.DataFrame | None = None,
     data_base: str = "",
+    write_html: bool = True,
 ) -> Path:
-    """Write a demo page into ``out`` streaming the sidecar dir.
+    """Write standalone artifacts (and optionally a demo page) into ``out``.
 
-    Linked mode (``map_only=False``) writes ``demo_widget.html``: a small
-    page (map + station clustergram + station x outbound-street clustergram,
-    a few hundred KB) whose ``parquet_url`` traitlet points the JS side at
-    ``<sidecar_base>/manifest.json`` + parquet row groups over HTTP range
-    requests instead of embedding the routes/rides payloads as JSON.
-    Map-only mode (``map_only=True``) writes ``demo_map_only.html``: the
-    same streamed map taking the full frame, with no clustergram pane —
-    for the homepage's "just the map" view. For real (non-synthetic) cities
-    the station table + transition matrix come from cached trip data
-    (``get_bike_data``); only routes/rides/edges/hotspots are streamed.
+    Always writes the standalone-viewer artifacts — ``config.json``,
+    ``*.h5ad`` and ``cgm/*.zarr`` — which ``viewer.html`` streams from.
+    With ``write_html`` (the default, for local dev) it also embeds an
+    anywidget demo page streaming the sidecar dir: linked mode
+    (``map_only=False``) writes ``demo_widget.html`` (map + station
+    clustergram + station x outbound-street clustergram) and map-only mode
+    (``map_only=True``) writes ``demo_map_only.html`` (full-page map, no
+    clustergram). The committed gallery no longer ships demo pages (the
+    standalone viewer replaced them), so the backlog exports pass
+    ``write_html=False`` via ``--no-demo-pages``. For real
+    (non-synthetic) cities the station table + transition matrix come
+    from cached trip data (``get_bike_data``); only routes/rides/edges/
+    hotspots are streamed.
 
     ``stations``/``tp`` override the trip-data fetch with precomputed tables
     (the year-aggregation path: the year's matrix comes from the aggregated
@@ -277,62 +281,66 @@ def _write_demo_page(
         flow.layout = Layout(width="100%", height="820px")
         flow.full_page = True
         demo = out / "demo_map_only.html"
-        # drop_defaults=False is load-bearing: anywidget stores the widget JS in
-        # the synced `_esm` trait with the JS text as the trait's *default* value,
-        # so ipywidgets' default drop_defaults=True serializes the state without
-        # it — the page then loads the AMD loader but no widget JS (blank map).
-        save_minimal_html(flow, path=demo, drop_defaults=False)
+        if write_html:
+            # drop_defaults=False is load-bearing: anywidget stores the widget JS in
+            # the synced `_esm` trait with the JS text as the trait's *default* value,
+            # so ipywidgets' default drop_defaults=True serializes the state without
+            # it — the page then loads the AMD loader but no widget JS (blank map).
+            save_minimal_html(flow, path=demo, drop_defaults=False)
     else:
         # One Clustergram holding both matrices, switched with a client-side
         # dropdown: station-to-station (default) and station-by-street (when
         # the sidecar dir has a streets.parquet). Entity specs on each matrix
         # let the map tell a street click from a station click.
         streets_mat = _streets_matrix(out)
-        # Size the Clustergram canvas to fill its 55% pane, mirroring
-        # celldega-app's render_clustergram measurement (width = pane width
-        # minus the ~116px control-panel gutter; height sized so the
-        # renderer's height+100 container fills the 100vh pane). A static
-        # export can't measure the pane at render time, so this targets a
-        # 1440x900 viewport (55% = 792px pane -> 670px canvas; 790 + 100
-        # gutter = 890px container); smaller windows scroll the pane
-        # (overflow: auto) instead of squashing the canvas. Without this the
-        # Celldega default 500x500 canvas sat in the top-left of the pane.
-        cgm = make_stacked_clustergram(od_mat, streets_mat, width=670, height=790)
-        link_flow_to_clustergram(flow, cgm)
+        if write_html:
+            # Size the Clustergram canvas to fill its 55% pane, mirroring
+            # celldega-app's render_clustergram measurement (width = pane width
+            # minus the ~116px control-panel gutter; height sized so the
+            # renderer's height+100 container fills the 100vh pane). A static
+            # export can't measure the pane at render time, so this targets a
+            # 1440x900 viewport (55% = 792px pane -> 670px canvas; 790 + 100
+            # gutter = 890px container); smaller windows scroll the pane
+            # (overflow: auto) instead of squashing the canvas. Without this the
+            # Celldega default 500x500 canvas sat in the top-left of the pane.
+            cgm = make_stacked_clustergram(od_mat, streets_mat, width=670, height=790)
+            link_flow_to_clustergram(flow, cgm)
 
-        # Split view, celldega-app style: the page is a full-viewport CSS grid
-        # (``.split-view``) with the map pane at ~45% and the clustergram pane
-        # at ~55% (min widths keep both readable; see the injected page CSS).
-        # The map widget fills its pane (``fill_parent`` — the JS sizes the
-        # deck canvas to the pane instead of fixed px); the clustergram pane
-        # scrolls when its canvas is wider than the pane. _dom_classes land on
-        # the widget views' root divs, which the grid CSS targets. Also keeps
-        # the clustergram's background white (celldega draws its plot
-        # background as a semi-transparent white deck.gl layer, so it
-        # composites over whatever sits behind the canvas — an opaque white
-        # container makes it read pure white).
-        if cgm is not None:
-            cgm._dom_classes = ("clustergram-pane", "cgm-pane")
-        flow._dom_classes = ("map-pane",)
-        flow.fill_parent = True
-        flow.layout = Layout(width="100%", height="100%")
-        cgm.layout = Layout(width="100%", height="100%")
-        # Embed as one HBox view (map left, clustergram right); the injected
-        # CSS turns it into the viewport-filling grid. Passing both widgets as
-        # separate top-level views makes ipywidgets stack them in block-level
-        # divs (map above clustergram); the linked hover/click interactions
-        # only line up when the two panes sit side by side.
-        box = HBox(
-            [flow, cgm],
-            layout=Layout(width="100vw", height="100vh", flex_flow="row nowrap"),
-        )
-        box._dom_classes = ("split-view",)
-        demo = out / "demo_widget.html"
-        # drop_defaults=False is load-bearing: anywidget stores the widget JS in
-        # the synced `_esm` trait with the JS text as the trait's *default* value,
-        # so ipywidgets' default drop_defaults=True serializes the state without
-        # it — the page then loads the AMD loader but no widget JS (blank map).
-        save_minimal_html(box, path=demo, drop_defaults=False)
+            # Split view, celldega-app style: the page is a full-viewport CSS grid
+            # (``.split-view``) with the map pane at ~45% and the clustergram pane
+            # at ~55% (min widths keep both readable; see the injected page CSS).
+            # The map widget fills its pane (``fill_parent`` — the JS sizes the
+            # deck canvas to the pane instead of fixed px); the clustergram pane
+            # scrolls when its canvas is wider than the pane. _dom_classes land on
+            # the widget views' root divs, which the grid CSS targets. Also keeps
+            # the clustergram's background white (celldega draws its plot
+            # background as a semi-transparent white deck.gl layer, so it
+            # composites over whatever sits behind the canvas — an opaque white
+            # container makes it read pure white).
+            if cgm is not None:
+                cgm._dom_classes = ("clustergram-pane", "cgm-pane")
+            flow._dom_classes = ("map-pane",)
+            flow.fill_parent = True
+            flow.layout = Layout(width="100%", height="100%")
+            cgm.layout = Layout(width="100%", height="100%")
+            # Embed as one HBox view (map left, clustergram right); the injected
+            # CSS turns it into the viewport-filling grid. Passing both widgets as
+            # separate top-level views makes ipywidgets stack them in block-level
+            # divs (map above clustergram); the linked hover/click interactions
+            # only line up when the two panes sit side by side.
+            box = HBox(
+                [flow, cgm],
+                layout=Layout(width="100vw", height="100vh", flex_flow="row nowrap"),
+            )
+            box._dom_classes = ("split-view",)
+            demo = out / "demo_widget.html"
+            # drop_defaults=False is load-bearing: anywidget stores the widget JS in
+            # the synced `_esm` trait with the JS text as the trait's *default* value,
+            # so ipywidgets' default drop_defaults=True serializes the state without
+            # it — the page then loads the AMD loader but no widget JS (blank map).
+            save_minimal_html(box, path=demo, drop_defaults=False)
+        # Without write_html, od_mat/streets_mat above still feed the
+        # h5ad/Zarr writes below; only the embedded page is skipped.
 
     # Archive the clustered matrices as h5ad sidecars (the demo page
     # embeds parquet bytes in widget state; the h5ad is the durable,
@@ -371,6 +379,11 @@ def _write_demo_page(
         record_zarr_in_manifest(out / "manifest.json", zarr_written, shapes=shapes)
     except Exception as err:  # pragma: no cover - defensive
         print(f"warning: Zarr export failed: {err}")
+
+    if not write_html:
+        # Standalone artifacts only (config.json + h5ad + cgm/*.zarr);
+        # no embedded demo page was written.
+        return out / "config.json"
 
     # Prepend a comment explaining how to serve the page (file:// breaks
     # the fetch + tile origins, so the page must be served over http).
@@ -496,7 +509,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "with --parquet-url, also write demo_map_only.html (full-page "
-            "map, no clustergram) for the homepage's map-only view"
+            "map, no clustergram) for local dev browsing"
+        ),
+    )
+    ap.add_argument(
+        "--no-demo-pages",
+        action="store_true",
+        help=(
+            "write only the standalone artifacts (config.json, *.h5ad, "
+            "cgm/*.zarr) and skip the embedded demo HTML pages — the "
+            "committed gallery uses viewer.html instead"
         ),
     )
     ap.add_argument(
@@ -519,6 +541,34 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.time()
 
+    def write_artifacts():
+        if not args.parquet_url:
+            return
+        if args.no_demo_pages:
+            _write_demo_page(
+                args.out,
+                args.parquet_url,
+                synthetic=args.synthetic,
+                data_base=args.data_base,
+                write_html=False,
+            )
+            print(f"standalone artifacts: {args.out}/config.json + cgm/ (no demo pages)")
+            return
+        demo = _write_demo_page(
+            args.out, args.parquet_url, synthetic=args.synthetic, data_base=args.data_base
+        )
+        print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
+        print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
+        if args.map_only_page:
+            demo_mo = _write_demo_page(
+                args.out,
+                args.parquet_url,
+                synthetic=args.synthetic,
+                map_only=True,
+                data_base=args.data_base,
+            )
+            print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
+
     have_sidecars = (args.out / "manifest.json").exists() and (args.out / "routes.parquet").exists()
     if have_sidecars and not args.force_rerun:
         print(f"[skip] sidecars already exist in {args.out} (--force-rerun to redo)")
@@ -527,21 +577,7 @@ def main(argv: list[str] | None = None) -> int:
             f"      {manifest['city']} {manifest['year']}-{manifest['month']:02d}: "
             f"{manifest['n_routes']:,} routes, {manifest['n_rides']:,} rides"
         )
-        if args.parquet_url:
-            demo = _write_demo_page(
-                args.out, args.parquet_url, synthetic=args.synthetic, data_base=args.data_base
-            )
-            print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
-            print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
-            if args.map_only_page:
-                demo_mo = _write_demo_page(
-                    args.out,
-                    args.parquet_url,
-                    synthetic=args.synthetic,
-                    map_only=True,
-                    data_base=args.data_base,
-                )
-                print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
+        write_artifacts()
         return 0
 
     if args.synthetic:
@@ -594,21 +630,7 @@ def main(argv: list[str] | None = None) -> int:
     total = sum(f["bytes"] for f in manifest["files"].values()) / 1e6
     print(f"done: {total:.1f} MB in {args.out} ({time.time() - t0:.0f}s)")
 
-    if args.parquet_url:
-        demo = _write_demo_page(
-            args.out, args.parquet_url, synthetic=args.synthetic, data_base=args.data_base
-        )
-        print(f"demo page: {demo} ({demo.stat().st_size / 1e3:.0f} KB)")
-        print(f"  open {args.parquet_url.rstrip('/')}/demo_widget.html")
-        if args.map_only_page:
-            demo_mo = _write_demo_page(
-                args.out,
-                args.parquet_url,
-                synthetic=args.synthetic,
-                map_only=True,
-                data_base=args.data_base,
-            )
-            print(f"map-only page: {demo_mo} ({demo_mo.stat().st_size / 1e3:.0f} KB)")
+    write_artifacts()
     return 0
 
 

@@ -2,14 +2,15 @@
 # Process the full trip-data backlog for the given cities, oldest month
 # first, with HF as the storage home and a flat local disk footprint:
 #
-#   per month:  export sidecars + demo pages (streaming from HF) ->
-#               GAPS candidates -> upload the sidecars to the HF dataset ->
-#               delete the month's raw trip cache.
+#   per month:  export sidecars + standalone artifacts (config.json, cgm/)
+#               streaming from HF -> GAPS candidates -> upload the sidecars
+#               to the HF dataset -> delete the month's raw trip cache.
 #   per year:   once the year's months are all on HF, aggregate the year
 #               (yearly.py, from the local month sidecars), upload the year
-#               sidecars, refresh + publish the registries, commit the
-#               year's demo pages to the app repo and push, then delete the
-#               year's local month sidecars (pages stay; sidecars live on HF).
+#               sidecars, refresh + publish the registries, then delete the
+#               year's local month sidecars (sidecars live on HF; the
+#               committed gallery is just index.html + viewer.html — no
+#               per-month demo pages anymore).
 #
 # Resumable and idempotent: a month whose sidecars are already on HF is
 # skipped entirely (one curl), so re-running picks up where it stopped.
@@ -126,7 +127,7 @@ for y, m in list_available_months('$city'):
 
       log "$ym: exporting (${free}GB free)"
       if ! $PY scripts/export_month_parquet.py "$city" "$year" "$m" \
-          --out "$dir" --data-base "$HF_BASE" --map-only-page; then
+          --out "$dir" --data-base "$HF_BASE" --no-demo-pages; then
         log "$ym: EXPORT FAILED — continuing"
         rm_raw_month "$city" "${year}${m}"
         continue
@@ -163,7 +164,7 @@ for y, m in list_available_months('$city'):
       if [ "$free" -ge "$MIN_FREE_GB" ]; then
         log "$year: year sidecars partial — re-aggregating year from trips"
         $PY scripts/export_year_parquet.py "$city" "$year" --from-trips \
-          --force-rerun --data-base "$HF_BASE" --map-only-page \
+          --force-rerun --data-base "$HF_BASE" --no-demo-pages \
           || log "$year: YEAR RE-AGGREGATION FAILED"
       else
         log "$year: re-aggregation SKIPPED — low disk"
@@ -172,14 +173,14 @@ for y, m in list_available_months('$city'):
       if [ "$free" -ge "$MIN_FREE_GB" ]; then
         log "$year: aggregating year sidecars"
         $PY scripts/export_year_parquet.py "$city" "$year" \
-          --data-base "$HF_BASE" --map-only-page || log "$year: YEAR AGGREGATION FAILED"
+          --data-base "$HF_BASE" --no-demo-pages || log "$year: YEAR AGGREGATION FAILED"
       else
         log "$year: aggregation SKIPPED — low disk"
       fi
     else
-      log "$year: year sidecars exist — refreshing pages"
+      log "$year: year sidecars exist — refreshing artifacts"
       $PY scripts/export_year_parquet.py "$city" "$year" \
-        --data-base "$HF_BASE" --map-only-page || true
+        --data-base "$HF_BASE" --no-demo-pages || true
     fi
     if [ -f "$ydir/manifest.json" ]; then
       publish "$city/years/$year"
@@ -202,9 +203,8 @@ for y, m in list_available_months('$city'):
     if [ -f "data/$city/years.json" ]; then publish "$city/years.json"; fi
     if [ -f "data/$city/infra_coverage.json" ]; then publish "$city/infra_coverage.json"; fi
 
-    # Reclaim: delete this year's local month sidecars (pages stay; the
-    # sidecars live on HF). Only for months
-    # actually published.
+    # Reclaim: delete this year's local month sidecars (they live on HF).
+    # Only for months actually published.
     for ym in $(echo "$months" | grep "^$year-"); do
       dir="data/$city/$ym"
       if on_hf "$city/$ym"; then
@@ -212,18 +212,6 @@ for y, m in list_available_months('$city'):
         rm -rf "$dir/cgm" 2>/dev/null || true
       fi
     done
-
-    git add "data/$city" 2>/dev/null || true
-    if ! git diff --cached --quiet; then
-      git commit -q -m "data($city): backlog $year pages + year sidecars" || true
-      if git push -q origin main 2>/dev/null; then
-        log "$city $year: pages committed + pushed"
-      else
-        log "$city $year: COMMITTED but PUSH FAILED (retry: git push)"
-      fi
-    else
-      log "$city $year: nothing to commit"
-    fi
   done
   log "=== $city done ==="
 done

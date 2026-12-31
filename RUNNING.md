@@ -35,7 +35,7 @@ npm --prefix js run serve
 python3 -m http.server 8765
 ```
 
-Then open: http://localhost:8765/data/boston/2026-03/demo_widget.html
+Then open: http://localhost:8765/viewer.html?city=boston&month=2026-03&view=map
 
 ## What You Should See
 
@@ -59,7 +59,7 @@ If you're not seeing the animated ride dots:
 
 ## Available Demos
 
-- **Boston**: http://localhost:8765/data/boston/2026-03/demo_widget.html
+- **Boston**: http://localhost:8765/viewer.html?city=boston&month=2026-03&view=map
 - **Other cities**: Export them first using the export script (see below)
 
 ## Exporting Data for Other Cities

@@ -15,11 +15,14 @@ anywidget deck.gl map linked to the clustergram.
 ## Where state lives (read this first)
 
 - **GitHub (`bike_network_traffic`, this repo) = app logic + deployment
-  output only.** Code, `js/`, tests, static shell pages
-  (`index.html`, `growth.html`, `engineering.html`, `quad_view.html`), and the
-  generated `data/<city>/<YYYY-MM>/demo_*.html` pages that GitHub Pages
-  serves. Demo pages are build output, not state: they stream their data
-  from HF at runtime.
+  output only.** Code, `js/`, tests, and the static shell pages
+  (`index.html`, `viewer.html`, `growth.html`, `engineering.html`) that
+  GitHub Pages serves. The per-month `demo_*.html` pages were dropped
+  (Dec 2026): the standalone `viewer.html` streams everything from HF
+  (`config.json` + parquet sidecars + `cgm/` Zarr), so the 1,008 embedded
+  demo pages (~9.1 GiB of the Pages artifact) are no longer needed or
+  committed. The exporter still writes them for local dev
+  (`--parquet-url`, gitignored); backlog runs use `--no-demo-pages`.
 - **Hugging Face (`cornhundred/bike_network_traffic_data`) = all dataset
   state.** Parquet sidecars, manifests, registries (`months.json`,
   `years.json`, `rides.json`, `infra_coverage.json`), infra snapshots, and
@@ -56,15 +59,14 @@ payloads in widget HTMLs:
 .venv/bin/python scripts/export_month_parquet.py boston 2026 3 --out data/boston/2026-03
 # -> routes.parquet (busiest OD first, 5k-row groups) + rides.parquet
 #    (one row group per day) + manifest.json; ~8 MB for Boston vs ~57 MB JSON
-# --parquet-url <base> also writes demo_widget.html (map+clustergram) and,
-# with --map-only-page, demo_map_only.html (full-page map, no clustergram) —
-# the two view modes the index.html homepage switcher iframes per city.
-# Committed Pages stream the dataset from HF: --data-base
-# https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main
-# (build_backlog.py defaults to this). `--parquet-url .` is only for local
-# dev against a localhost server — an absolute localhost URL would break the
-# live gallery. scripts/run_sidecar_exports.sh exports dc/chicago/nyc 2026-03
-# in one chain.
+# --parquet-url <base> also writes the standalone artifacts (config.json +
+# cgm/*.zarr + *.h5ad) and, unless --no-demo-pages, embedded demo_widget.html
+# / demo_map_only.html for local browsing. Backlog runs pass
+# --data-base https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main
+# --no-demo-pages (build_backlog.py defaults to this) — the committed
+# gallery is index.html + viewer.html only. `--parquet-url .` is only for
+# local dev against a localhost server. scripts/run_sidecar_exports.sh
+# exports dc/chicago/nyc 2026-03 in one chain.
 .venv/bin/python -m http.server 8000   # then open /scripts/stream_routes_example.html
 ```
 
@@ -157,7 +159,7 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 # Year-aggregated sidecars + pages (aggregates the year's month sidecar OD
 # volumes, re-routes over the same cached graph, writes
 # data/<city>/years/<YYYY>/ + demo pages + years.json; partial years OK):
-.venv/bin/python scripts/export_year_parquet.py boston 2025 [--map-only-page]
+.venv/bin/python scripts/export_year_parquet.py boston 2025 [--no-demo-pages]
 # Pre-sidecar years (Bluebikes back to 2011) aggregate from raw trip
 # archives instead — heavy, one pass over every month of the year:
 .venv/bin/python scripts/export_year_parquet.py boston 2018 --from-trips
@@ -238,8 +240,9 @@ http.server 8765 --directory ..` (repo root on :8765):
 npm --prefix js run serve
 .venv/bin/python scripts/export_month_parquet.py boston 2026 3 \
     --out data/boston/2026-03 --parquet-url http://localhost:8765/data/boston/2026-03
-# sidecars already present -> skips re-export, just writes demo_widget.html
-# -> open http://localhost:8765/data/boston/2026-03/demo_widget.html
+# sidecars already present -> skips re-export, just writes the standalone
+# artifacts (+ demo pages unless --no-demo-pages)
+# -> open http://localhost:8765/viewer.html?city=boston&month=2026-03&view=map
 ```
 
 Headless widget harness (no browser needed): `node js/test_headless_widget.mjs`
@@ -360,8 +363,9 @@ tests/          pytest, synthetic data only — tests must never hit the network
 build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (gallery pages)
 build_htmls.ipynb          regenerates the older full-analysis pages (*.html) — stale, pre-routes
 index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
-              / Map only) iframing the per-city sidecar demo pages under
-              data/<city>/<YYYY-MM>/; served as-is by GitHub Pages
+              / Map only) iframing viewer.html once and posting load-month
+              messages; city cards link to viewer.html directly; served
+              as-is by GitHub Pages (no per-month demo pages anymore)
 growth.html   network-growth line charts (stations + rides/month per city;
               log/linear toggle, legend toggles, 5-min refetch) reading the
               same rides.json registries from the HF mirror
@@ -559,7 +563,7 @@ state in HTML:
   `*.h5ad`); regenerate one pages-only with the exporter's skip path
   (download `manifest.json` + `routes.parquet` + `streets.parquet`
   from HF, then `export_month_parquet.py <city> <y> <m> --out
-  data/<city>/<YYYY-MM> --data-base <HF_BASE> --map-only-page`).
+  data/<city>/<YYYY-MM> --data-base <HF_BASE> --no-demo-pages`).
   Only Boston 2026-11 had been regenerated this way as of Dec 29,
   2026 — every other month still needs the pass for the linked view
   (NYC 2026-11 was regenerated + uploaded Dec 30, 2026; DC/Chicago
@@ -589,7 +593,9 @@ state in HTML:
   below it.
 - `index.html` loads `viewer.html` once and posts
   `{type: 'load-month', city, month, view}` on timeline/city/mode
-  changes. `quad_view.html` still uses the widget demo pages.
+  changes. The old `quad_view.html` (four synced demo-page iframes) was
+  dropped with the demo pages; the JS quad-sync code in
+  `bike_flow_map_widget.mjs` is dormant.
 
 ## Invariants — do not break
 
@@ -727,11 +733,11 @@ state in HTML:
 Pushing to `main` publishes the gallery: GitHub Pages serves the repo root at
 https://cornhundred.github.io/bike_network_traffic via
 `.github/workflows/pages.yml` (Settings → Pages → Source: GitHub Actions).
-The workflow uses `upload-pages-artifact` (10 GB limit), not
-`upload-artifact` (1 GB) — the site's 1008 demo pages compress to ~2.8 GB,
-which failed under the old hand-rolled workflow. Commit messages are short
-lowercase summaries. Monthly updates still run locally (see "Monthly
-update" above) and verify with pytest + ruff before pushing. The
-GitHub `bike_network_traffic_data` repo is retired (see "Where state lives")
-— its deletion was still pending GitHub API auth as of Dec 2026; do not
-recreate it or point anything at it.
+The workflow uses `upload-pages-artifact@v3` + `deploy-pages@v4` (see the
+gotcha above for why v4+ breaks deploy). With the 1,008 per-month demo
+pages dropped (Dec 2026), the artifact is just the shell pages + JS
+bundles — MBs, not GBs. Commit messages are short lowercase summaries.
+Monthly updates still run locally (see "Monthly update" above) and verify
+with pytest + ruff before pushing. The GitHub `bike_network_traffic_data`
+repo is retired (see "Where state lives") — its deletion was still pending
+GitHub API auth as of Dec 2026; do not recreate it or point anything at it.
