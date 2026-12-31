@@ -1,0 +1,75 @@
+"""Regression tests for index.html's top control bar.
+
+The city dropdown / view dropdown were replaced by CAPITAL text buttons
+(selected = blue, clerk-button style) and the widget's in-map play button
+moved up into this bar: the parent posts toggle-playback to the viewer
+iframe and mirrors the viewer's playback-state reports.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+INDEX = Path(__file__).resolve().parents[1] / "index.html"
+
+
+def _script() -> str:
+    text = INDEX.read_text(encoding="utf-8")
+    m = re.search(r"<script>(.*?)</script>", text, re.DOTALL)
+    assert m, "index.html must contain a plain <script>"
+    return m.group(1)
+
+
+def test_no_dropdowns_in_top_bar():
+    text = INDEX.read_text(encoding="utf-8")
+    assert 'id="city-select"' not in text
+    assert 'id="mode-select"' not in text
+    assert "<select" not in text
+
+
+def test_capital_city_and_view_text_buttons():
+    text = INDEX.read_text(encoding="utf-8")
+    for city in ("boston", "nyc", "dc", "chicago"):
+        assert f'class="text-btn city-btn' in text and f'data-city="{city}"' in text
+    for view in ("map", "linked"):
+        assert f'data-view="{view}"' in text
+    # Uppercase rendering + blue-when-selected, gray otherwise.
+    assert "text-transform: uppercase" in text
+    assert ".text-btn.sel { color: #1f77b4; }" in text
+    assert ".text-btn {" in text and "color: #9aa1a8" in text
+    # Exactly one pre-selected city and one pre-selected view.
+    assert text.count('class="text-btn city-btn sel"') == 1
+    assert text.count('class="text-btn view-btn sel"') == 1
+
+
+def test_play_button_lives_in_top_bar():
+    text = INDEX.read_text(encoding="utf-8")
+    assert 'id="play-btn"' in text
+    script = _script()
+    assert "{ type: 'toggle-playback' }" in script
+    assert "msg.type === 'playback-state'" in script
+    assert "pendingPlaybackToggle" in script
+
+
+def test_city_switch_keeps_month_when_published():
+    # The flight keeps the same month: pickDefault only resets when the
+    # new city does not publish the selected month.
+    script = _script()
+    assert "if (selYM && monthSet[selYM]) return;" in script
+    assert "loadRegistries(selCity)" in script
+
+
+def test_script_parses():
+    if not shutil.which("node"):
+        return  # syntax check only where node is available
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "index.js"
+        path.write_text(_script(), encoding="utf-8")
+        result = subprocess.run(
+            ["node", "--check", str(path)], capture_output=True, text=True, timeout=30
+        )
+    assert result.returncode == 0, result.stderr

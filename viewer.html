@@ -237,7 +237,15 @@
       config.full_page = false;
       currentConfig = config;
       if (!map) {
-        map = createBikeFlowMap(mapEl, { initialState: config, onStateChange: onMapState });
+        // Embedded in index.html, the parent page owns the play button
+        // in its top control bar — hide the in-map copy (playback is
+        // driven over postMessage, see below). Opened standalone, the
+        // map keeps its own play button.
+        map = createBikeFlowMap(mapEl, {
+          initialState: config,
+          onStateChange: onMapState,
+          externalPlayButton: window.parent !== window,
+        });
       } else {
         map.applyState(config);
       }
@@ -259,14 +267,34 @@
     }
   }
 
-  // Parent-page control (index.html timeline): month switches post a
-  // message instead of resetting the iframe, so the deck survives.
+  // Parent-page control (index.html): month switches post a message
+  // instead of resetting the iframe, so the deck survives. The top-bar
+  // play button also posts here; playback state is polled back up so
+  // the parent's icon matches the widget (auto-start, city-switch
+  // resume, end-of-month restart all change it behind the parent's
+  // back).
   window.addEventListener('message', (e) => {
     const msg = e.data || {};
     if (msg.type === 'load-month') {
       loadMonth(msg.city, msg.month, msg.view === 'linked' ? 'linked' : 'map');
+    } else if (msg.type === 'toggle-playback' && map) {
+      map.togglePlayback();
+    } else if (msg.type === 'set-playback' && map) {
+      map.setPlaying(Boolean(msg.playing));
     }
   });
+  let lastPostedPlaying = null;
+  setInterval(() => {
+    if (!map || window.parent === window || typeof map.getPlaybackState !== 'function') return;
+    const state = map.getPlaybackState();
+    if (state.valid && state.playing !== lastPostedPlaying) {
+      lastPostedPlaying = state.playing;
+      window.parent.postMessage(
+        { type: 'playback-state', playing: state.playing, simT: state.simT, hours: state.hours },
+        '*',
+      );
+    }
+  }, 500);
 
   loadMonth(city, month, view);
 </script>

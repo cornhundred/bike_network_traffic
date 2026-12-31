@@ -136,6 +136,19 @@ class Layer {
   constructor(props) { Object.assign(this, props); }
   setProps(p) { Object.assign(this, p); }
 }
+// Linear stand-in for deck.gl's FlyToInterpolator (the headless harness
+// never flies — initial load only — but the import must resolve).
+export class FlyToInterpolator {
+  interpolateProps(from, to, t) {
+    return {
+      longitude: from.longitude + (to.longitude - from.longitude) * t,
+      latitude: from.latitude + (to.latitude - from.latitude) * t,
+      zoom: from.zoom + (to.zoom - from.zoom) * t,
+      bearing: from.bearing || 0,
+      pitch: from.pitch || 0,
+    };
+  }
+}
 export const BitmapLayer = Layer;
 export const PathLayer = Layer;
 export const PolygonLayer = Layer;

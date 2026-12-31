@@ -74,6 +74,20 @@ def test_clustergramSize_subtracts_control_panel_height():
     assert "cgmEl.clientHeight - MARGIN - UI_PANEL" in script
 
 
+def test_playback_postmessage_and_external_play_button():
+    # The homepage's top-bar play button drives playback through the
+    # viewer; embedded maps hide their own in-map play button.
+    script = _module_script()
+    assert "externalPlayButton: window.parent !== window" in script
+    assert "msg.type === 'toggle-playback'" in script
+    assert "map.togglePlayback()" in script
+    assert "msg.type === 'set-playback'" in script
+    assert "map.setPlaying(Boolean(msg.playing))" in script
+    # Playback state is polled back up so the parent's icon stays true.
+    assert "map.getPlaybackState()" in script
+    assert "{ type: 'playback-state'" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

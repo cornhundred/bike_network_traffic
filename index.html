@@ -116,6 +116,30 @@
   }
   .embed-bar select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   .embed-bar .openlink { white-space: nowrap; }
+  /* CAPITAL text buttons (Celldega clerk-button style, as in the widget's
+     PROTECTED/PAINTED/GAPS toggles): borderless, bold, uppercase; the
+     selected city / view is blue, the rest gray. */
+  .text-btn {
+    appearance: none; background: none; border: 0; padding: 4px 6px;
+    font: inherit; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;
+    color: #9aa1a8; cursor: pointer; white-space: nowrap;
+  }
+  .text-btn:hover { color: var(--fg); }
+  .text-btn.sel { color: #1f77b4; }
+  .text-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .btn-group { display: inline-flex; align-items: center; gap: 2px; }
+  .btn-group + .btn-group { margin-left: 18px; }
+  /* Top-bar play button: same blue-when-playing treatment as the
+     widget's in-map play button (moved up here so the city switcher
+     and playback live in one row). */
+  #play-btn {
+    width: 30px; height: 30px; padding: 0; flex: 0 0 auto;
+    border: 1px solid #b6bec8; border-radius: 6px; background: #fff;
+    color: #1f2937; font-size: 15px; line-height: 1; cursor: pointer;
+    box-sizing: border-box;
+  }
+  #play-btn.playing { background: #1f77b4; color: #fff; border-color: #1f77b4; }
+  #play-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .embed iframe {
     display: block;
     width: 100%;
@@ -360,26 +384,26 @@
 <section>
   <h2>Live, in your browser</h2>
   <p>
-    Pick a city and a view: the <strong>linked</strong> mode shows the deck.gl map beside its
-    Celldega Clustergram; <strong>map only</strong> gives the map the full frame. Both stream
+    Pick a city and a view: the map is always visible, and <strong>CLUSTERGRAM</strong> adds its
+    Celldega Clustergram beside it (<strong>MAP</strong> gives the map the full frame). Both stream
     the full month of data from Parquet sidecars — no kernel attached, all interactions
     (hover, click, slice, ride playback) run in the browser.
   </p>
   <div class="embed">
     <div class="embed-bar">
-      <span>
-        <label for="city-select">City:</label>
-        <select id="city-select" aria-label="Choose a city to display">
-          <option value="boston">Boston — Bluebikes</option>
-          <option value="nyc">New York — Citi Bike</option>
-          <option value="dc">Washington, DC — Capital Bikeshare</option>
-          <option value="chicago">Chicago — Divvy</option>
-        </select>
-        <label for="mode-select" style="margin-left:14px">View:</label>
-        <select id="mode-select" aria-label="Choose view mode">
-          <option value="map" selected>Map only</option>
-          <option value="linked">Map + Clustergram</option>
-        </select>
+      <span style="display:inline-flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <button id="play-btn" type="button" title="Play / pause the month of real rides"
+                aria-label="Play or pause the ride animation">&#9654;</button>
+        <span class="btn-group" role="group" aria-label="Choose a city to display">
+          <button type="button" class="text-btn city-btn sel" data-city="boston" aria-pressed="true">Boston</button>
+          <button type="button" class="text-btn city-btn" data-city="nyc" aria-pressed="false">New York</button>
+          <button type="button" class="text-btn city-btn" data-city="dc" aria-pressed="false">Washington, DC</button>
+          <button type="button" class="text-btn city-btn" data-city="chicago" aria-pressed="false">Chicago</button>
+        </span>
+        <span class="btn-group" role="group" aria-label="Choose view mode">
+          <button type="button" class="text-btn view-btn sel" data-view="map" aria-pressed="true">Map</button>
+          <button type="button" class="text-btn view-btn" data-view="linked" aria-pressed="false">Clustergram</button>
+        </span>
       </span>
       <span class="openlink">
         <a id="open-widget" href="viewer.html?city=boston&month=2026-03&view=map" target="_blank" rel="noopener">open standalone ↗</a>
@@ -418,8 +442,12 @@
 
 <script>
   (function () {
-    var sel = document.getElementById('city-select');
-    var mode = document.getElementById('mode-select');
+    // CAPITAL text buttons (selected = blue) replace the old dropdowns.
+    var cityBtns = Array.prototype.slice.call(document.querySelectorAll('.city-btn'));
+    var viewBtns = Array.prototype.slice.call(document.querySelectorAll('.view-btn'));
+    var playBtn = document.getElementById('play-btn');
+    var selCity = 'boston';
+    var selView = 'map';
     var frame = document.getElementById('city-frame');
     var openWidget = document.getElementById('open-widget');
     var track = document.getElementById('tl-track');
@@ -611,10 +639,18 @@
     // full page reset per month). Falls back to setting src on the
     // first load, before the viewer has booted.
     var viewerReady = false;
-    frame.addEventListener('load', function () { viewerReady = true; });
+    var pendingPlaybackToggle = false;
+    frame.addEventListener('load', function () {
+      viewerReady = true;
+      // A play click before the viewer booted: replay it once ready.
+      if (pendingPlaybackToggle) {
+        pendingPlaybackToggle = false;
+        frame.contentWindow.postMessage({ type: 'toggle-playback' }, '*');
+      }
+    });
     function refresh() {
-      var city = sel.value;
-      var view = mode.value === 'map' ? 'map' : 'linked';
+      var city = selCity;
+      var view = selView === 'linked' ? 'linked' : 'map';
       var ym = selYM || '2026-03'; // pre-registry fallback
       var url = 'viewer.html?city=' + city + '&month=' + ym + '&view=' + view;
       frame.classList.add('map-full');
@@ -627,23 +663,67 @@
       }
     }
 
-    // Keep the selected month across a city switch when the new city has it;
-    // otherwise fall back to the latest published month.
+    // Keep the selected month across a city switch when the new city has it
+    // (so the flight keeps the same month — and, via the widget's
+    // playhead preservation, the same time in the animation); otherwise
+    // fall back to the latest published month.
     function pickDefault() {
       if (selYM && monthSet[selYM]) return;
       selYM = monthsAsc.length ? monthsAsc[monthsAsc.length - 1] : null;
     }
 
     function reloadCity() {
-      loadRegistries(sel.value).then(function () {
+      loadRegistries(selCity).then(function () {
         pickDefault();
         renderChart();
         refresh();
       });
     }
 
-    sel.addEventListener('change', reloadCity);
-    mode.addEventListener('change', refresh);
+    function markSelected(btns, attr, value) {
+      btns.forEach(function (b) {
+        var on = b.getAttribute(attr) === value;
+        b.classList.toggle('sel', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+    cityBtns.forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (b.getAttribute('data-city') === selCity) return;
+        selCity = b.getAttribute('data-city');
+        markSelected(cityBtns, 'data-city', selCity);
+        reloadCity();
+      });
+    });
+    viewBtns.forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (b.getAttribute('data-view') === selView) return;
+        selView = b.getAttribute('data-view');
+        markSelected(viewBtns, 'data-view', selView);
+        refresh();
+      });
+    });
+
+    // Play button (moved up here from the in-map playback bar): drives
+    // the viewer over postMessage; the viewer's polled playback-state
+    // messages keep this icon in sync (auto-start, city-switch resume…).
+    playBtn.addEventListener('click', function () {
+      if (viewerReady && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'toggle-playback' }, '*');
+      } else {
+        pendingPlaybackToggle = true;
+      }
+    });
+    window.addEventListener('message', function (e) {
+      if (!frame.contentWindow || e.source !== frame.contentWindow) return;
+      var msg = e.data || {};
+      if (msg.type === 'playback-state') {
+        playBtn.innerHTML = msg.playing ? '&#10074;&#10074;' : '&#9654;';
+        playBtn.classList.toggle('playing', Boolean(msg.playing));
+        playBtn.setAttribute('aria-label',
+          msg.playing ? 'Pause the ride animation' : 'Play the ride animation');
+      }
+    });
     // ---- network growth: stations + rides-per-month (+ derived per-station,
     // ---- per-capita), one line per city, under the city cards ----
     var CITIES = [
@@ -947,7 +1027,9 @@ uv sync --extra routes   # routes extra pulls in osmnx + networkx
 source .venv/bin/activate
 
 jupyter lab</pre>
-  <p>Open <code>NYC.ipynb</code> (or any of the four city notebooks) and run all cells.</p>
+  <p>Open <code>http://localhost:8000/viewer.html?city=boston&amp;month=2026-03&amp;view=map</code>
+  for the standalone viewer (the per-city demo notebooks were removed; the
+  <code>build_widget_htmls.ipynb</code> builder still produces local widget HTMLs).</p>
 </section>
 
 <footer>

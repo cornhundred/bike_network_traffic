@@ -1,6 +1,7 @@
 import {
   BitmapLayer,
   Deck,
+  FlyToInterpolator,
   PathLayer,
   PolygonLayer,
   ScatterplotLayer,
@@ -1473,6 +1474,11 @@ function createBikeFlowMap(el, options = {}) {
     'background:#fff;color:#1f2937;font:15px system-ui,sans-serif;line-height:1;' +
     'cursor:pointer;box-sizing:border-box;flex:0 0 auto;';
   playerBar.appendChild(playerPlayBtn);
+  // Embedded in the homepage (viewer.html under index.html), the parent
+  // page owns the play button in its top control bar and drives playback
+  // over postMessage — hide this in-map copy so there is only one.
+  // Standalone viewer.html / notebooks keep it.
+  if (options.externalPlayButton) playerPlayBtn.style.display = 'none';
 
   const playerTimeEl = document.createElement('span');
   playerTimeEl.style.cssText =
@@ -3549,13 +3555,16 @@ function createBikeFlowMap(el, options = {}) {
       return;
     }
     if (flyRaf) cancelAnimationFrame(flyRaf);
-    // Wide flight: zoom out to a wide continental view while drifting
-    // to the midpoint, then zoom in on the destination city. Gentle
-    // (same-city) flight: straight smoothstep glide to the new fit.
-    const WIDE_ZOOM = 4.5;
+    // Wide (cross-city) flight: back to the deck.gl FlyToInterpolator
+    // flight-path — it dips the zoom out and follows a curved path
+    // between the cities instead of a straight lat/lng line (the
+    // two-phase midpoint glide it replaced read flat). Gentle
+    // (same-city) flights keep the straight smoothstep re-fit: a
+    // sub-degree hop has no flight path worth dipping for.
     const DURATION = wide ? 2000 : 900;
-    const midLat = (from.latitude + target.latitude) / 2;
-    const midLng = (from.longitude + target.longitude) / 2;
+    const width = mapHolder.clientWidth || 800;
+    const height = mapHolder.clientHeight || 600;
+    const interpolator = wide ? new FlyToInterpolator() : null;
     const smooth = (x) => x * x * (3 - 2 * x); // smoothstep easing
     const t0 = performance.now();
     const step = (now) => {
@@ -3563,16 +3572,19 @@ function createBikeFlowMap(el, options = {}) {
       let lat;
       let lng;
       let zoom;
-      if (wide && t < 0.45) {
-        const u = smooth(t / 0.45);
-        lat = from.latitude + (midLat - from.latitude) * u;
-        lng = from.longitude + (midLng - from.longitude) * u;
-        zoom = from.zoom + (WIDE_ZOOM - from.zoom) * u;
-      } else if (wide) {
-        const u = smooth((t - 0.45) / 0.55);
-        lat = midLat + (target.latitude - midLat) * u;
-        lng = midLng + (target.longitude - midLng) * u;
-        zoom = WIDE_ZOOM + (target.zoom - WIDE_ZOOM) * u;
+      let bearing = from.bearing + (target.bearing - from.bearing) * t;
+      let pitch = from.pitch + (target.pitch - from.pitch) * t;
+      if (wide) {
+        const vs = interpolator.interpolateProps(
+          { ...from, width, height },
+          { ...target, width, height },
+          t,
+        );
+        lng = vs.longitude;
+        lat = vs.latitude;
+        zoom = vs.zoom;
+        bearing = vs.bearing || 0;
+        pitch = vs.pitch || 0;
       } else {
         const u = smooth(t);
         lat = from.latitude + (target.latitude - from.latitude) * u;
@@ -3584,8 +3596,8 @@ function createBikeFlowMap(el, options = {}) {
           longitude: lng,
           latitude: lat,
           zoom,
-          bearing: from.bearing + (target.bearing - from.bearing) * t,
-          pitch: from.pitch + (target.pitch - from.pitch) * t,
+          bearing,
+          pitch,
         },
       });
       if (t < 1) {
@@ -3603,6 +3615,12 @@ function createBikeFlowMap(el, options = {}) {
         deck.setProps({ initialViewState: { ...target }, viewState: undefined });
         if (typeof deck.redraw === 'function') deck.redraw(true);
         scheduleRender();
+        // Arrived: if the ride animation was playing when the flight
+        // started, make sure its loop is running at the destination
+        // (the rides_payload swap mid-flight can reset it; the
+        // subscribe handler restores the playhead, this restarts the
+        // loop if it died during the hop).
+        ensureRidesAnimating();
       }
     };
     flyRaf = requestAnimationFrame(step);
@@ -3768,16 +3786,20 @@ function createBikeFlowMap(el, options = {}) {
   // ---- Real-ride player controls ----------------------------------------
   // The playhead advances in simulated seconds while dots age in real ms,
   // so the month plays back at "1 hour per second" by default (~12 min).
-  playerPlayBtn.addEventListener('click', () => {
+  // Shared play/pause entry point: the in-map button and the standalone
+  // handle (setPlaying / togglePlayback, driven from the homepage's
+  // top-bar play button via viewer.html postMessage) both go through
+  // here, so the two never disagree about the playhead.
+  const setPlayerPlaying = (next) => {
     // Validate from the store payload (not the render-cached ctx): the
     // player bar appears as soon as the payload lands, which can be before
     // (or between) buildLayers passes.
     const p = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p)) return;
-    // Manual toggle: the user owns playback from here on, so clearing a
+    if (!isValidRidesPayload(p)) return false;
+    // Manual control: the user owns playback from here on, so clearing a
     // selection must not auto-stop their playback afterwards.
     realAutoPlayed = false;
-    realPlayer.playing = !realPlayer.playing;
+    realPlayer.playing = Boolean(next);
     if (realPlayer.playing) {
       // Past the end of the month, restart from the beginning.
       const endT = (Number(p.hours) | 0) * 3600 - 1;
@@ -3793,8 +3815,13 @@ function createBikeFlowMap(el, options = {}) {
       emit('show_real_rides', true);
       ensureRidesAnimating();
     }
+    // Pausing leaves show_real_rides on: the tick keeps aging the pool
+    // so the scene drains instead of freezing mid-road.
     stylePlayerPlayBtn();
-  });
+    return realPlayer.playing;
+  };
+  const togglePlayer = () => setPlayerPlaying(!realPlayer.playing);
+  playerPlayBtn.addEventListener('click', togglePlayer);
   playerSpeedSel.addEventListener('change', () => {
     realPlayer.speed = Math.max(
       0.1,
@@ -3820,27 +3847,52 @@ function createBikeFlowMap(el, options = {}) {
     updatePlayerUi();
   });
   // Show the playback bar whenever a usable rides_payload ships (Python:
-  // make_flow_widget(rides=...) or the parquet sidecar stream); reset the
-  // playhead whenever it changes. Subscribed last because its immediate
-  // callback invokes ensureRidesAnimating / stylePlayerPlayBtn, declared
-  // above.
+  // make_flow_widget(rides=...) or the parquet sidecar stream). On a
+  // city/month switch the new payload replaces the old one mid-flight:
+  // keep the playhead (simT, seconds since the month's t0 — the same
+  // time of the month in the new city) and keep playing if it was
+  // playing, instead of rewinding to the first busy hour and stopping.
+  // Only the very first payload opens at initialPlayheadT. Subscribed
+  // last because its immediate callback invokes ensureRidesAnimating /
+  // stylePlayerPlayBtn, declared above.
+  let lastValidRidesPayload = null;
   store.rides_payload.subscribe(
     (p) => {
       const valid = isValidRidesPayload(p);
+      const hadPrevious = lastValidRidesPayload !== null;
+      const wasPlaying = realPlayer.playing;
+      const prevSimT = realPlayer.simT;
       // Quad mode hides the local player bar — the parent page owns playback.
       playerBar.style.display = valid && !quadMode ? '' : 'none';
       playerBarVisible = Boolean(valid) && !quadMode;
-      realPlayer.playing = false;
       realPlayer.lastFrameTs = 0;
       clearRealRidePool();
       if (valid) {
-        // Open the playhead on the first hour carrying real traffic instead of
-        // t=0. Months that begin with a partial, near-empty first day (Boston
-        // 2026-03: a single ride in the first ~10 hours) would otherwise render
-        // an empty map for the first ~10-20 seconds of playback and read as
-        // broken. initialPlayheadT returns 0 for months dense from the start,
-        // so nothing is skipped in that case.
-        const startT = initialPlayheadT(p);
+        let startT;
+        if (hadPrevious) {
+          // Same month, new city (or a month switch): resume at the
+          // same time of the month, clamped to the new payload's span.
+          const maxT = Math.max(0, (Number(p.hours) | 0) - 1) * 3600;
+          startT = Math.max(0, Math.min(prevSimT, maxT));
+          // Keep the animation going: restore the playing state the
+          // new payload's buildLayers pass would otherwise lose, and
+          // re-enable the rides layer so the tick resumes at once.
+          realPlayer.playing = wasPlaying;
+          if (wasPlaying) {
+            store.show_real_rides.set(true);
+            emit('show_real_rides', true);
+          }
+        } else {
+          // First payload only: open the playhead on the first hour
+          // carrying real traffic instead of t=0. Months that begin
+          // with a partial, near-empty first day (Boston 2026-03: a
+          // single ride in the first ~10 hours) would otherwise render
+          // an empty map for the first ~10-20 seconds of playback and
+          // read as broken. initialPlayheadT returns 0 for months
+          // dense from the start, so nothing is skipped in that case.
+          realPlayer.playing = false;
+          startT = initialPlayheadT(p);
+        }
         realPlayer.simT = startT;
         realPlayer.spawnCursor = upperBoundSorted(p.t, startT);
         // Seed the rides in flight at the new playhead. The render context may
@@ -3852,11 +3904,13 @@ function createBikeFlowMap(el, options = {}) {
         playerScrub.disabled = false;
         playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + startT);
       } else {
+        realPlayer.playing = false;
         realPlayer.simT = 0;
         realPlayer.spawnCursor = 0;
         playerScrub.disabled = true;
         playerTimeEl.textContent = '--';
       }
+      lastValidRidesPayload = valid ? p : null;
       stylePlayerPlayBtn();
       ensureRidesAnimating();
     },
@@ -4266,6 +4320,21 @@ function createBikeFlowMap(el, options = {}) {
   return {
     store,
     applyState: syncFromState,
+    // Playback control for hosts that own the play button (index.html's
+    // top bar, via viewer.html postMessage). Same code path as the
+    // in-map play button; getPlaybackState feeds the parent's icon.
+    setPlaying: setPlayerPlaying,
+    togglePlayback: togglePlayer,
+    getPlaybackState: () => {
+      const p = realRidesCtx.payload || store.rides_payload.get();
+      const valid = isValidRidesPayload(p);
+      return {
+        playing: Boolean(realPlayer.playing),
+        simT: realPlayer.simT,
+        hours: valid ? Number(p.hours) || 0 : 0,
+        valid,
+      };
+    },
     finalize: () => {
       clearTimeout(hoverTimer);
       if (raf) cancelAnimationFrame(raf);

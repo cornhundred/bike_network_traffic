@@ -360,12 +360,18 @@ scripts/
 tests/          pytest, synthetic data only — tests must never hit the network
 (monthly updates are local-only — see "Monthly update" above; the only
  GitHub Actions workflow is the deploy-only `.github/workflows/pages.yml`)
-build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (gallery pages)
-build_htmls.ipynb          regenerates the older full-analysis pages (*.html) — stale, pre-routes
-index.html    gallery landing page: city + view-mode switcher (Map+Clustergram
-              / Map only) iframing viewer.html once and posting load-month
-              messages; city cards link to viewer.html directly; served
-              as-is by GitHub Pages (no per-month demo pages anymore)
+build_widget_htmls.ipynb   regenerates {NYC,Boston,DC,Chicago}_widget.html (local-only
+                           widget HTMLs, gitignored; used by scripts/rebuild_city.py)
+                           — the per-city demo notebooks (NYC/Boston/DC/Chicago.ipynb)
+                           and build_htmls.ipynb were removed Dec 30, 2026: nothing
+                           used them (build_widget_htmls generates its own
+                           single-cell notebooks; build_htmls was stale pre-routes)
+index.html    gallery landing page: CAPITAL text-button city switcher (selected
+              = blue) + MAP/CLUSTERGRAM text buttons (map always visible) +
+              a top-bar play button, iframing viewer.html once and posting
+              load-month / toggle-playback messages (playback state polled
+              back as playback-state); city cards link to viewer.html directly;
+              served as-is by GitHub Pages (no per-month demo pages anymore)
 growth.html   network-growth line charts (stations + rides/month per city;
               log/linear toggle, legend toggles, 5-min refetch) reading the
               same rides.json registries from the HF mirror
@@ -596,6 +602,18 @@ state in HTML:
   changes. The old `quad_view.html` (four synced demo-page iframes) was
   dropped with the demo pages; the JS quad-sync code in
   `bike_flow_map_widget.mjs` is dormant.
+- City switches keep the selected month (`pickDefault` keeps `selYM` when
+  the new city publishes it) and the ride playhead: the widget's
+  `rides_payload` subscription restores `simT` (clamped) + `playing` on a
+  payload swap instead of rewinding to `initialPlayheadT`, and the flight
+  landing calls `ensureRidesAnimating()` — so the animation keeps going
+  through the hop, or restarts at the destination. Cross-city flights use
+  deck.gl's `FlyToInterpolator` flight-path again (zoom dip + curved
+  path); same-city month switches keep the gentle smoothstep re-fit.
+  Playback is driven from `index.html`'s top-bar play button
+  (`toggle-playback` / `set-playback` postMessages; the viewer polls
+  `map.getPlaybackState()` and reports `playback-state` back, and passes
+  `externalPlayButton` so the in-map play button is hidden when embedded).
 
 ## Invariants — do not break
 

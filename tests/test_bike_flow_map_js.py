@@ -1,0 +1,66 @@
+"""Regression tests pinning the widget JS behaviors behind the
+homepage changes: cross-city FlyTo flight-path, playhead preservation
+across rides_payload swaps, and the external playback handle.
+
+Source-level assertions, matching tests/test_viewer_html.py — the
+headless harness (js/test_headless_widget.mjs) covers runtime behavior
+against a real sidecar; these pin that the features survive edits.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+WIDGET = Path(__file__).resolve().parents[1] / "js" / "bike_flow_map_widget.mjs"
+DIST = Path(__file__).resolve().parents[1] / "js" / "dist" / "bike-flow-map.js"
+
+
+def _src() -> str:
+    return WIDGET.read_text(encoding="utf-8")
+
+
+def test_cross_city_flight_uses_flyto_interpolator():
+    src = _src()
+    assert "FlyToInterpolator" in src
+    assert "interpolator.interpolateProps(" in src
+    # Wide flights take the interpolator; same-city flights keep the
+    # gentle smoothstep glide.
+    assert "const interpolator = wide ? new FlyToInterpolator() : null;" in src
+    assert "const u = smooth(t);" in src
+
+
+def test_flight_landing_restarts_ride_loop():
+    src = _src()
+    landing = src[src.index("initialViewState: { ...target }") :]
+    assert "ensureRidesAnimating();" in landing[:600]
+
+
+def test_rides_payload_swap_preserves_playhead_and_playing():
+    src = _src()
+    sub = src[src.index("store.rides_payload.subscribe(") :]
+    assert "let lastValidRidesPayload = null;" in src
+    assert "const hadPrevious = lastValidRidesPayload !== null;" in sub
+    # Resume at the previous simT (clamped), not initialPlayheadT.
+    assert "Math.min(prevSimT, maxT)" in sub
+    assert "realPlayer.playing = wasPlaying;" in sub
+    # initialPlayheadT is now first-payload-only.
+    first_only = sub[sub.index("} else {") :]
+    assert "startT = initialPlayheadT(p);" in first_only
+
+
+def test_external_playback_handle_and_hidden_in_map_button():
+    src = _src()
+    assert "if (options.externalPlayButton) playerPlayBtn.style.display = 'none';" in src
+    assert "setPlaying: setPlayerPlaying," in src
+    assert "togglePlayback: togglePlayer," in src
+    assert "getPlaybackState:" in src
+    # The in-map button and the handle share one code path.
+    assert "playerPlayBtn.addEventListener('click', togglePlayer);" in src
+
+
+def test_committed_standalone_bundle_contains_new_code():
+    # AGENTS.md invariant: the bundle must be committed with its source.
+    dist = DIST.read_text(encoding="utf-8")
+    assert "FlyToInterpolator" in dist
+    assert "getPlaybackState" in dist

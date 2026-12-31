@@ -87,8 +87,9 @@ data/neighborhood_refs/
 /DC_widget.html
 
 # --- Legacy notebook exports + caches (generated, local only) ---
-# build_htmls.ipynb's full-analysis HTMLs embed trip-derived widget state;
-# the notebooks themselves are the logic. cache/ is the OSMnx Overpass cache.
+# The full-analysis HTMLs were built from the per-city demo notebooks
+# (removed Dec 2026 — nothing used them; build_widget_htmls.ipynb builds
+# its own single-cell notebooks). cache/ is the OSMnx Overpass cache.
 /BlueBikes.html
 /Boston.html
 /Chicago.html

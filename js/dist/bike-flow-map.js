@@ -20321,6 +20321,9 @@ function mod(value, divisor) {
   const modulus = value % divisor;
   return modulus < 0 ? divisor + modulus : modulus;
 }
+function lerp6(start, end, step) {
+  return step * end + (1 - step) * start;
+}
 function clamp2(x2, min4, max4) {
   return x2 < min4 ? min4 : x2 > max4 ? max4 : x2;
 }
@@ -20345,6 +20348,9 @@ var TILE_SIZE = 512;
 var EARTH_CIRCUMFERENCE = 4003e4;
 var MAX_LATITUDE = 85.051129;
 var DEFAULT_ALTITUDE = 1.5;
+function zoomToScale(zoom) {
+  return Math.pow(2, zoom);
+}
 function scaleToZoom(scale7) {
   return log22(scale7);
 }
@@ -20599,6 +20605,77 @@ function normalizeViewportProps(props) {
     }
   }
   return { width, height, longitude, latitude, zoom, pitch, bearing };
+}
+
+// node_modules/@math.gl/web-mercator/dist/fly-to-viewport.js
+var EPSILON21 = 0.01;
+var VIEWPORT_TRANSITION_PROPS = ["longitude", "latitude", "zoom"];
+var DEFAULT_OPTS = {
+  curve: 1.414,
+  speed: 1.2
+  // screenSpeed and maxDuration are used only if specified
+};
+function flyToViewport(startProps, endProps, t2, options) {
+  const { startZoom, startCenterXY, uDelta, w0, u1, S: S2, rho, rho2, r0 } = getFlyToTransitionParams(startProps, endProps, options);
+  if (u1 < EPSILON21) {
+    const viewport = {};
+    for (const key of VIEWPORT_TRANSITION_PROPS) {
+      const startValue = startProps[key];
+      const endValue = endProps[key];
+      viewport[key] = lerp6(startValue, endValue, t2);
+    }
+    return viewport;
+  }
+  const s2 = t2 * S2;
+  const w2 = Math.cosh(r0) / Math.cosh(r0 + rho * s2);
+  const u2 = w0 * ((Math.cosh(r0) * Math.tanh(r0 + rho * s2) - Math.sinh(r0)) / rho2) / u1;
+  const scaleIncrement = 1 / w2;
+  const newZoom = startZoom + scaleToZoom(scaleIncrement);
+  const newCenterWorld = vec2_exports.scale([], uDelta, u2);
+  vec2_exports.add(newCenterWorld, newCenterWorld, startCenterXY);
+  const newCenter = worldToLngLat(newCenterWorld);
+  return {
+    longitude: newCenter[0],
+    latitude: newCenter[1],
+    zoom: newZoom
+  };
+}
+function getFlyToDuration(startProps, endProps, options) {
+  const opts = { ...DEFAULT_OPTS, ...options };
+  const { screenSpeed, speed, maxDuration } = opts;
+  const { S: S2, rho } = getFlyToTransitionParams(startProps, endProps, opts);
+  const length5 = 1e3 * S2;
+  let duration;
+  if (Number.isFinite(screenSpeed)) {
+    duration = length5 / (screenSpeed / rho);
+  } else {
+    duration = length5 / speed;
+  }
+  return Number.isFinite(maxDuration) && duration > maxDuration ? 0 : duration;
+}
+function getFlyToTransitionParams(startProps, endProps, opts) {
+  opts = Object.assign({}, DEFAULT_OPTS, opts);
+  const rho = opts.curve;
+  const startZoom = startProps.zoom;
+  const startCenter = [startProps.longitude, startProps.latitude];
+  const startScale = zoomToScale(startZoom);
+  const endZoom = endProps.zoom;
+  const endCenter = [endProps.longitude, endProps.latitude];
+  const scale7 = zoomToScale(endZoom - startZoom);
+  const startCenterXY = lngLatToWorld(startCenter);
+  const endCenterXY = lngLatToWorld(endCenter);
+  const uDelta = vec2_exports.sub([], endCenterXY, startCenterXY);
+  const w0 = Math.max(startProps.width, startProps.height);
+  const w1 = w0 / scale7;
+  const u1 = vec2_exports.length(uDelta) * startScale;
+  const _u1 = Math.max(u1, EPSILON21);
+  const rho2 = rho * rho;
+  const b0 = (w1 * w1 - w0 * w0 + rho2 * rho2 * _u1 * _u1) / (2 * w0 * rho2 * _u1);
+  const b1 = (w1 * w1 - w0 * w0 - rho2 * rho2 * _u1 * _u1) / (2 * w1 * rho2 * _u1);
+  const r0 = Math.log(Math.sqrt(b0 * b0 + 1) - b0);
+  const r1 = Math.log(Math.sqrt(b1 * b1 + 1) - b1);
+  const S2 = (r1 - r0) / rho;
+  return { startZoom, startCenterXY, uDelta, w0, u1, S: S2, rho, rho2, r0, r1 };
 }
 
 // node_modules/@deck.gl/core/dist/shaderlib/shadow/shadow.js
@@ -35995,7 +36072,7 @@ var CPUInterpolationTransition = class extends Transition {
 };
 
 // node_modules/@deck.gl/core/dist/transitions/cpu-spring-transition.js
-var EPSILON21 = 1e-5;
+var EPSILON22 = 1e-5;
 function updateSpringElement(prev, cur, dest, damping, stiffness) {
   const velocity = cur - prev;
   const delta = dest - cur;
@@ -36034,7 +36111,7 @@ var CPUSpringTransition = class extends Transition {
     let nextValue2 = updateSpring(_prevValue, _currValue, toValue, damping, stiffness);
     const delta = distance4(nextValue2, toValue);
     const velocity = distance4(nextValue2, _currValue);
-    if (delta < EPSILON21 && velocity < EPSILON21) {
+    if (delta < EPSILON22 && velocity < EPSILON22) {
       nextValue2 = toValue;
       this.end();
     }
@@ -38178,6 +38255,42 @@ function transformVector2(matrix, vector) {
   vec4_exports.scale(result, result, 1 / result[3]);
   return result;
 }
+
+// node_modules/@deck.gl/core/dist/transitions/fly-to-interpolator.js
+var LINEARLY_INTERPOLATED_PROPS = {
+  bearing: 0,
+  pitch: 0,
+  position: [0, 0, 0]
+};
+var DEFAULT_OPTS2 = {
+  speed: 1.2,
+  curve: 1.414
+};
+var FlyToInterpolator = class extends TransitionInterpolator {
+  constructor(opts = {}) {
+    super({
+      compare: ["longitude", "latitude", "zoom", "bearing", "pitch", "position"],
+      extract: ["width", "height", "longitude", "latitude", "zoom", "bearing", "pitch", "position"],
+      required: ["width", "height", "latitude", "longitude", "zoom"]
+    });
+    this.opts = { ...DEFAULT_OPTS2, ...opts };
+  }
+  interpolateProps(startProps, endProps, t2) {
+    const viewport = flyToViewport(startProps, endProps, t2, this.opts);
+    for (const key in LINEARLY_INTERPOLATED_PROPS) {
+      viewport[key] = lerp(startProps[key] || LINEARLY_INTERPOLATED_PROPS[key], endProps[key] || LINEARLY_INTERPOLATED_PROPS[key], t2);
+    }
+    return viewport;
+  }
+  // computes the transition duration
+  getDuration(startProps, endProps) {
+    let { transitionDuration } = endProps;
+    if (transitionDuration === "auto") {
+      transitionDuration = getFlyToDuration(startProps, endProps, this.opts);
+    }
+    return transitionDuration;
+  }
+};
 
 // node_modules/@deck.gl/core/dist/utils/tesselator.js
 var Tesselator = class {
@@ -54973,6 +55086,7 @@ function createBikeFlowMap(el, options = {}) {
   playerPlayBtn.title = "Play the month of real rides (1 hour per second)";
   playerPlayBtn.style.cssText = "width:30px;height:30px;padding:0;border:1px solid #b6bec8;border-radius:6px;background:#fff;color:#1f2937;font:15px system-ui,sans-serif;line-height:1;cursor:pointer;box-sizing:border-box;flex:0 0 auto;";
   playerBar.appendChild(playerPlayBtn);
+  if (options.externalPlayButton) playerPlayBtn.style.display = "none";
   const playerTimeEl = document.createElement("span");
   playerTimeEl.style.cssText = "flex:0 0 118px;text-align:center;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;color:#1f2937;";
   playerTimeEl.textContent = "--";
@@ -56492,10 +56606,10 @@ function createBikeFlowMap(el, options = {}) {
       return;
     }
     if (flyRaf) cancelAnimationFrame(flyRaf);
-    const WIDE_ZOOM = 4.5;
     const DURATION = wide ? 2e3 : 900;
-    const midLat = (from.latitude + target.latitude) / 2;
-    const midLng = (from.longitude + target.longitude) / 2;
+    const width = mapHolder.clientWidth || 800;
+    const height = mapHolder.clientHeight || 600;
+    const interpolator = wide ? new FlyToInterpolator() : null;
     const smooth = (x2) => x2 * x2 * (3 - 2 * x2);
     const t0 = performance.now();
     const step = (now) => {
@@ -56503,16 +56617,19 @@ function createBikeFlowMap(el, options = {}) {
       let lat;
       let lng;
       let zoom;
-      if (wide && t2 < 0.45) {
-        const u2 = smooth(t2 / 0.45);
-        lat = from.latitude + (midLat - from.latitude) * u2;
-        lng = from.longitude + (midLng - from.longitude) * u2;
-        zoom = from.zoom + (WIDE_ZOOM - from.zoom) * u2;
-      } else if (wide) {
-        const u2 = smooth((t2 - 0.45) / 0.55);
-        lat = midLat + (target.latitude - midLat) * u2;
-        lng = midLng + (target.longitude - midLng) * u2;
-        zoom = WIDE_ZOOM + (target.zoom - WIDE_ZOOM) * u2;
+      let bearing = from.bearing + (target.bearing - from.bearing) * t2;
+      let pitch = from.pitch + (target.pitch - from.pitch) * t2;
+      if (wide) {
+        const vs7 = interpolator.interpolateProps(
+          { ...from, width, height },
+          { ...target, width, height },
+          t2
+        );
+        lng = vs7.longitude;
+        lat = vs7.latitude;
+        zoom = vs7.zoom;
+        bearing = vs7.bearing || 0;
+        pitch = vs7.pitch || 0;
       } else {
         const u2 = smooth(t2);
         lat = from.latitude + (target.latitude - from.latitude) * u2;
@@ -56524,8 +56641,8 @@ function createBikeFlowMap(el, options = {}) {
           longitude: lng,
           latitude: lat,
           zoom,
-          bearing: from.bearing + (target.bearing - from.bearing) * t2,
-          pitch: from.pitch + (target.pitch - from.pitch) * t2
+          bearing,
+          pitch
         }
       });
       if (t2 < 1) {
@@ -56535,6 +56652,7 @@ function createBikeFlowMap(el, options = {}) {
         deck.setProps({ initialViewState: { ...target }, viewState: void 0 });
         if (typeof deck.redraw === "function") deck.redraw(true);
         scheduleRender();
+        ensureRidesAnimating();
       }
     };
     flyRaf = requestAnimationFrame(step);
@@ -56661,11 +56779,11 @@ function createBikeFlowMap(el, options = {}) {
     ridesRaf = requestAnimationFrame(ridesTick);
   };
   store.show_real_rides.subscribe(() => ensureRidesAnimating(), { immediate: false });
-  playerPlayBtn.addEventListener("click", () => {
+  const setPlayerPlaying = (next) => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p2)) return;
+    if (!isValidRidesPayload(p2)) return false;
     realAutoPlayed = false;
-    realPlayer.playing = !realPlayer.playing;
+    realPlayer.playing = Boolean(next);
     if (realPlayer.playing) {
       const endT = (Number(p2.hours) | 0) * 3600 - 1;
       if (realPlayer.simT >= endT) {
@@ -56679,7 +56797,10 @@ function createBikeFlowMap(el, options = {}) {
       ensureRidesAnimating();
     }
     stylePlayerPlayBtn();
-  });
+    return realPlayer.playing;
+  };
+  const togglePlayer = () => setPlayerPlaying(!realPlayer.playing);
+  playerPlayBtn.addEventListener("click", togglePlayer);
   playerSpeedSel.addEventListener("change", () => {
     realPlayer.speed = Math.max(
       0.1,
@@ -56700,16 +56821,31 @@ function createBikeFlowMap(el, options = {}) {
     }
     updatePlayerUi();
   });
+  let lastValidRidesPayload = null;
   store.rides_payload.subscribe(
     (p2) => {
       const valid = isValidRidesPayload(p2);
+      const hadPrevious = lastValidRidesPayload !== null;
+      const wasPlaying = realPlayer.playing;
+      const prevSimT = realPlayer.simT;
       playerBar.style.display = valid && !quadMode ? "" : "none";
       playerBarVisible = Boolean(valid) && !quadMode;
-      realPlayer.playing = false;
       realPlayer.lastFrameTs = 0;
       clearRealRidePool();
       if (valid) {
-        const startT = initialPlayheadT(p2);
+        let startT;
+        if (hadPrevious) {
+          const maxT = Math.max(0, (Number(p2.hours) | 0) - 1) * 3600;
+          startT = Math.max(0, Math.min(prevSimT, maxT));
+          realPlayer.playing = wasPlaying;
+          if (wasPlaying) {
+            store.show_real_rides.set(true);
+            emit("show_real_rides", true);
+          }
+        } else {
+          realPlayer.playing = false;
+          startT = initialPlayheadT(p2);
+        }
         realPlayer.simT = startT;
         realPlayer.spawnCursor = upperBoundSorted(p2.t, startT);
         realPlayer.pendingSeed = true;
@@ -56718,11 +56854,13 @@ function createBikeFlowMap(el, options = {}) {
         playerScrub.disabled = false;
         playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + startT);
       } else {
+        realPlayer.playing = false;
         realPlayer.simT = 0;
         realPlayer.spawnCursor = 0;
         playerScrub.disabled = true;
         playerTimeEl.textContent = "--";
       }
+      lastValidRidesPayload = valid ? p2 : null;
       stylePlayerPlayBtn();
       ensureRidesAnimating();
     },
@@ -57042,6 +57180,21 @@ function createBikeFlowMap(el, options = {}) {
   return {
     store,
     applyState: syncFromState,
+    // Playback control for hosts that own the play button (index.html's
+    // top bar, via viewer.html postMessage). Same code path as the
+    // in-map play button; getPlaybackState feeds the parent's icon.
+    setPlaying: setPlayerPlaying,
+    togglePlayback: togglePlayer,
+    getPlaybackState: () => {
+      const p2 = realRidesCtx.payload || store.rides_payload.get();
+      const valid = isValidRidesPayload(p2);
+      return {
+        playing: Boolean(realPlayer.playing),
+        simT: realPlayer.simT,
+        hours: valid ? Number(p2.hours) || 0 : 0,
+        valid
+      };
+    },
     finalize: () => {
       clearTimeout(hoverTimer);
       if (raf) cancelAnimationFrame(raf);
