@@ -113,6 +113,11 @@
     font-size: 0.95rem; font-weight: 700; font-variant-numeric: tabular-nums;
     white-space: nowrap; color: #1f2937; min-width: 86px;
   }
+  /* Day of the week for the simulated time, beside the clock. */
+  #play-dow {
+    font-size: 0.95rem; font-weight: 700; white-space: nowrap;
+    color: var(--fg-muted); min-width: 76px;
+  }
   /* Season legend lives in the embed bar (right side, where the
      dropped standalone link was) instead of its own row under the
      timeline — one less row between the controls and the map. */
@@ -407,6 +412,7 @@
         <span class="play-group">
           <button id="play-btn" type="button" title="Play / pause the month of real rides"
                   aria-label="Play or pause the ride animation">&#9654;</button>
+          <span id="play-dow" aria-label="Day of the week">---</span>
           <span id="play-clock" aria-label="Simulated time of the month">--</span>
         </span>
         <span class="btn-group" role="group" aria-label="Choose a city to display">
@@ -459,6 +465,7 @@
     var cityBtns = Array.prototype.slice.call(document.querySelectorAll('.city-btn'));
     var viewBtns = Array.prototype.slice.call(document.querySelectorAll('.view-btn'));
     var playBtn = document.getElementById('play-btn');
+    var playDow = document.getElementById('play-dow');
     var playClock = document.getElementById('play-clock');
     var embedEl = document.getElementById('embed');
     var fullscreenBtn = document.getElementById('fullscreen-btn');
@@ -752,12 +759,17 @@
       });
     });
 
-    // Play button + minute clock in the top bar above the month chart:
-    // drives the viewer over postMessage; the viewer's polled
-    // playback-state messages keep the icon and the clock in sync
-    // (auto-start, city-switch resume…). The clock reads the simulated
-    // time of the month minute by minute (MM-DD HH:MM, UTC wall clock,
-    // same as the widget's in-map label), from t0 + simT.
+    // Play button + minute clock + day of the week in the top bar above
+    // the month chart: drives the viewer over postMessage; the viewer's
+    // polled playback-state messages keep the icon, clock, and day in
+    // sync (auto-start, city-switch resume…). The clock reads the
+    // simulated time of the month minute by minute (MM-DD HH:MM, UTC
+    // wall clock, same as the widget's in-map label), and the day is
+    // the weekday of that same instant, from t0 + simT.
+    var PLAY_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    function fmtPlayDow(epochSec) {
+      return PLAY_DOW[new Date(epochSec * 1000).getUTCDay()];
+    }
     function fmtPlayClock(epochSec) {
       var d = new Date(epochSec * 1000);
       var p2 = function (x) { return String(x).padStart(2, '0'); };
@@ -801,6 +813,7 @@
         playBtn.setAttribute('aria-label',
           msg.playing ? 'Pause the ride animation' : 'Play the ride animation');
         if (typeof msg.t0 === 'number' && typeof msg.simT === 'number') {
+          playDow.textContent = fmtPlayDow(msg.t0 + msg.simT);
           playClock.textContent = fmtPlayClock(msg.t0 + msg.simT);
         }
         // Screensaver loop (see advanceToNextMonth): the widget stops

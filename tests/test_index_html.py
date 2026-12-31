@@ -122,6 +122,18 @@ def test_month_click_starts_animation():
     assert "function requestRestartPlayback()" in script
 
 
+def test_day_of_week_indicator_beside_play_clock():
+    text = INDEX.read_text(encoding="utf-8")
+    # Day-of-week element sits in the play group, above the month chart.
+    assert 'id="play-dow"' in text
+    assert text.index('id="play-dow"') < text.index('id="play-clock"')
+    assert text.index('id="play-dow"') < text.index('<div class="timeline">')
+    script = _script()
+    assert "var PLAY_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];" in script
+    assert "function fmtPlayDow(epochSec)" in script
+    assert "playDow.textContent = fmtPlayDow(msg.t0 + msg.simT);" in script
+
+
 def test_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available
