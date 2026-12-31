@@ -55133,8 +55133,6 @@ function createBikeFlowMap(el, options = {}) {
   const colToggles = makeColumn("0 0 auto");
   topbar.appendChild(divider());
   const colStation = makeColumn("1 1 0");
-  topbar.appendChild(divider());
-  const colNbhd = makeColumn("1 1 0");
   const mapHolder = document.createElement("div");
   mapHolder.style.cssText = "flex:1 1 auto;position:relative;background:#e2e4e8;transition:background-color 200ms;";
   root.appendChild(mapHolder);
@@ -55259,14 +55257,14 @@ function createBikeFlowMap(el, options = {}) {
   );
   const SLIDER_LABEL_W = 48;
   const SLIDER_INPUT_W = 96;
-  const makeSliderRow = (label, onObs = null) => {
+  const makeSliderRow = (label, onObs = null, opts = {}) => {
     const row = document.createElement("div");
     row.style.cssText = "display:flex;align-items:center;gap:6px;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
     let labEl;
     if (onObs) {
       labEl = document.createElement("button");
       labEl.type = "button";
-      labEl.style.cssText = "color:#444;font-weight:bold;white-space:nowrap;flex:0 0 " + SLIDER_LABEL_W + "px;padding:2px 0;background:none;border:none;font-family:inherit;font-size:12px;text-align:left;cursor:pointer;user-select:none;overflow:hidden;white-space:nowrap;transition:color 0.18s;";
+      labEl.style.cssText = "color:#444;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;white-space:nowrap;flex:0 0 " + SLIDER_LABEL_W + "px;padding:2px 0;background:none;border:none;font-family:inherit;font-size:12px;text-align:left;cursor:pointer;user-select:none;overflow:hidden;white-space:nowrap;transition:color 0.18s;";
     } else {
       labEl = document.createElement("span");
       labEl.style.cssText = "color:#444;font-weight:500;white-space:nowrap;flex:0 0 " + SLIDER_LABEL_W + "px;";
@@ -55285,7 +55283,8 @@ function createBikeFlowMap(el, options = {}) {
       syncToggle(Boolean(onObs.get()));
       labEl.addEventListener("click", () => {
         const next = !onObs.get();
-        onObs.set(next);
+        if (opts.onToggle) opts.onToggle(next);
+        else onObs.set(next);
         syncToggle(next);
         scheduleRender();
       });
@@ -55295,7 +55294,38 @@ function createBikeFlowMap(el, options = {}) {
     row.appendChild(inp);
     return { row, input: inp, valEl: null };
   };
-  const lanes = makeSliderRow("Lanes", store.lanes_on);
+  const mapRow = makeSliderRow("Map", store.basemap_on);
+  mapRow.input.min = "0";
+  mapRow.input.max = "1";
+  mapRow.input.step = "0.05";
+  mapRow.input.value = String(store.basemap_opacity_mult.get());
+  mapRow.input.addEventListener("input", () => {
+    store.basemap_opacity_mult.set(parseFloat(mapRow.input.value));
+    scheduleRender();
+  });
+  colToggles.appendChild(mapRow.row);
+  let lastLanesKinds = null;
+  const lanes = makeSliderRow("Lanes", store.lanes_on, {
+    onToggle: (next) => {
+      if (!next) {
+        lastLanesKinds = {
+          protected: store.infra_show_protected.get(),
+          painted: store.infra_show_painted.get(),
+          gaps: store.infra_show_gaps.get()
+        };
+        store.lanes_on.set(false);
+        store.infra_show_protected.set(false);
+        store.infra_show_painted.set(false);
+        store.infra_show_gaps.set(false);
+      } else {
+        store.lanes_on.set(true);
+        const saved = lastLanesKinds || { protected: true, painted: true, gaps: false };
+        store.infra_show_protected.set(saved.protected);
+        store.infra_show_painted.set(saved.painted);
+        store.infra_show_gaps.set(saved.gaps);
+      }
+    }
+  });
   lanes.input.min = "0";
   lanes.input.max = "1.5";
   lanes.input.step = "0.05";
@@ -55321,6 +55351,7 @@ function createBikeFlowMap(el, options = {}) {
     btn.addEventListener("click", () => {
       const next = !observable.get();
       observable.set(next);
+      if (next && !store.lanes_on.get()) store.lanes_on.set(true);
       styleBtn(next);
       scheduleRender();
     });
@@ -55338,16 +55369,6 @@ function createBikeFlowMap(el, options = {}) {
       sliderTitle: "Ride dot size"
     })
   );
-  const mapRow = makeSliderRow("Map", store.basemap_on);
-  mapRow.input.min = "0";
-  mapRow.input.max = "1";
-  mapRow.input.step = "0.05";
-  mapRow.input.value = String(store.basemap_opacity_mult.get());
-  mapRow.input.addEventListener("input", () => {
-    store.basemap_opacity_mult.set(parseFloat(mapRow.input.value));
-    scheduleRender();
-  });
-  colNbhd.appendChild(mapRow.row);
   mapHolder.style.background = "rgb(226,228,232)";
   mapHolder.addEventListener("mouseleave", () => {
     clearTimeout(hoverTimer);

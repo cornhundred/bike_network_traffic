@@ -101,7 +101,7 @@ def test_nbhd_slider_dropped_finest_260_cut_always_drawn():
     # No resolution slider / index observable any more.
     assert "nbhd_resolution_index" not in src
     assert "nbhdSizeInp" not in src
-    assert "NBHD SIZE" not in src
+    assert "nbhdSizeRow" not in src
     # The finest (largest n_clusters) entry always wins.
     assert "let finest = res[0];" in src
     assert "Number(entry && entry.n_clusters) > Number(finest && finest.n_clusters)" in src
@@ -124,6 +124,21 @@ def test_station_dots_colored_by_260_cut_and_nbhd_opacity_max_2():
     assert "const NBHD_HOVER_FACTOR = 215 / 150;" in src
     assert "const NBHD_DIM_FACTOR = 55 / 150;" in src
     assert "max: 2" not in src
+
+
+def test_map_row_in_left_column_and_lanes_synced_to_kinds():
+    src = _src()
+    # Map row sits in the left column, directly under NBHD (the old
+    # right column is gone); no colNbhd remains.
+    assert "colNbhd" not in src
+    assert "colToggles.appendChild(mapRow.row);" in src
+    # Lanes is all-caps via the shared row label style.
+    assert "text-transform:uppercase;letter-spacing:0.02em;" in src
+    # Master <-> subtype sync: Lanes off deactivates all kinds and
+    # remembers them; kind on activates Lanes.
+    assert "lastLanesKinds" in src
+    assert "onToggle: (next) => {" in src
+    assert "if (next && !store.lanes_on.get()) store.lanes_on.set(true);" in src
 
 
 def test_committed_standalone_bundle_contains_new_code():

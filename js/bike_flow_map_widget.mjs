@@ -1404,16 +1404,16 @@ function createBikeFlowMap(el, options = {}) {
     'background:#e2e4e8;border-radius:4px;overflow:hidden;display:flex;flex-direction:column;';
   el.appendChild(root);
 
-  // Topbar = three horizontal sections, each a vertical stack of controls.
-  //   [ NBHD / Stations / Routes ]  |  [ Lanes / kind buttons / Rides ]  |  [ Map ]
+  // Topbar = two horizontal sections, each a vertical stack of controls.
+  //   [ NBHD / Map / Stations / Routes ]  |  [ Lanes / kind buttons / Rides ]
   // Each layer row combines its visibility toggle and its slider: the row
   // title IS the toggle (Celldega text-button style, accent-colored when on)
   // and the range input beside it scales that layer's alpha (Rides: dot
   // size). Sliders dim+disable while the layer is off. The NBHD row is
   // just the toggle + opacity slider — the neighborhood definition is
-  // fixed at the granular 260-cluster cut (no resolution slider).
-  // The middle column carries the bike-infrastructure controls and the
-  // right column the basemap opacity.
+  // fixed at the granular 260-cluster cut (no resolution slider), and
+  // the Map row (basemap toggle + opacity) sits under it in the place
+  // the dropped NBHD SIZE slider used to occupy.
   const TOPBAR_ROW_HEIGHT = 20;
   // Slider rows are 20px (a slider needs vertical room for its thumb). The
   // left column's rows (NBHD / Stations / Routes) and the middle
@@ -1543,8 +1543,6 @@ function createBikeFlowMap(el, options = {}) {
   const colToggles = makeColumn('0 0 auto');
   topbar.appendChild(divider());
   const colStation = makeColumn('1 1 0');
-  topbar.appendChild(divider());
-  const colNbhd = makeColumn('1 1 0');
 
   const mapHolder = document.createElement('div');
   mapHolder.style.cssText =
@@ -1751,7 +1749,7 @@ function createBikeFlowMap(el, options = {}) {
   // becomes a clickable toggle button (clerk-button style, accent blue
   // when on, gray when off) that flips the layer's visibility exactly
   // like the other rows' titles, and the slider dims+disables while off.
-  const makeSliderRow = (label, onObs = null) => {
+  const makeSliderRow = (label, onObs = null, opts = {}) => {
     const row = document.createElement('div');
     row.style.cssText =
       'display:flex;align-items:center;gap:6px;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
@@ -1760,7 +1758,8 @@ function createBikeFlowMap(el, options = {}) {
       labEl = document.createElement('button');
       labEl.type = 'button';
       labEl.style.cssText =
-        'color:#444;font-weight:bold;white-space:nowrap;flex:0 0 ' + SLIDER_LABEL_W + 'px;'
+        'color:#444;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;'
+        + 'white-space:nowrap;flex:0 0 ' + SLIDER_LABEL_W + 'px;'
         + 'padding:2px 0;background:none;border:none;font-family:inherit;font-size:12px;'
         + 'text-align:left;cursor:pointer;user-select:none;overflow:hidden;'
         + 'white-space:nowrap;transition:color 0.18s;';
@@ -1784,7 +1783,10 @@ function createBikeFlowMap(el, options = {}) {
       syncToggle(Boolean(onObs.get()));
       labEl.addEventListener('click', () => {
         const next = !onObs.get();
-        onObs.set(next);
+        // opts.onToggle owns the observable write (used by Lanes to
+        // cascade to its kind subtypes); default is a plain flip.
+        if (opts.onToggle) opts.onToggle(next);
+        else onObs.set(next);
         syncToggle(next);
         scheduleRender();
       });
@@ -1795,11 +1797,51 @@ function createBikeFlowMap(el, options = {}) {
     return { row, input: inp, valEl: null };
   };
 
+  // ---- Map: basemap toggle + opacity, in the left column -------------------
+  // Moved here from the old right column (which held only this row) to
+  // take the place of the dropped NBHD SIZE slider, directly under NBHD.
+  // Basemap opacity is independent of the neighborhood toggle. Its default
+  // of 0.1 makes dense station/route views easier to read while retaining
+  // street and water context beneath them.
+  const mapRow = makeSliderRow('Map', store.basemap_on);
+  mapRow.input.min = '0'; mapRow.input.max = '1'; mapRow.input.step = '0.05';
+  mapRow.input.value = String(store.basemap_opacity_mult.get());
+  mapRow.input.addEventListener('input', () => {
+    store.basemap_opacity_mult.set(parseFloat(mapRow.input.value));
+    scheduleRender();
+  });
+  colToggles.appendChild(mapRow.row);
+
   // ---- Station column: Lanes opacity (top), kind toggles, Rides ----------
   // (The old Spatial↔UMAP morph slider and the station-size slider were
   // removed — the map is geographic-only now and stations stay at the default
   // size; this column carries the bike-infrastructure controls instead.)
-  const lanes = makeSliderRow('Lanes', store.lanes_on);
+  // Lanes is the master switch for the three kind subtypes below:
+  // turning it off deactivates PROTECTED / PAINTED / GAPS (remembering
+  // their previous states); turning it back on restores them. Turning
+  // any kind on activates Lanes as a whole (see makeKindButton).
+  let lastLanesKinds = null;
+  const lanes = makeSliderRow('Lanes', store.lanes_on, {
+    onToggle: (next) => {
+      if (!next) {
+        lastLanesKinds = {
+          protected: store.infra_show_protected.get(),
+          painted: store.infra_show_painted.get(),
+          gaps: store.infra_show_gaps.get(),
+        };
+        store.lanes_on.set(false);
+        store.infra_show_protected.set(false);
+        store.infra_show_painted.set(false);
+        store.infra_show_gaps.set(false);
+      } else {
+        store.lanes_on.set(true);
+        const saved = lastLanesKinds || { protected: true, painted: true, gaps: false };
+        store.infra_show_protected.set(saved.protected);
+        store.infra_show_painted.set(saved.painted);
+        store.infra_show_gaps.set(saved.gaps);
+      }
+    },
+  });
   lanes.input.min = '0'; lanes.input.max = '1.5'; lanes.input.step = '0.05';
   lanes.input.value = String(store.infra_opacity_mult.get());
   lanes.input.addEventListener('input', () => {
@@ -1814,7 +1856,9 @@ function createBikeFlowMap(el, options = {}) {
   // titles), gray when off. PROTECTED / PAINTED gate the streamed
   // snapshot's way kinds; GAPS toggles the computed high-traffic-without-
   // infrastructure proposal layer (orange, off by default — the "where
-  // should the green go" analysis is opt-in).
+  // should the green go" analysis is opt-in). Synced with the Lanes
+  // master above: clicking a kind on activates Lanes; clicking Lanes
+  // off deactivates all three.
   const kindRow = document.createElement('div');
   kindRow.style.cssText =
     'display:flex;gap:10px;align-items:center;height:' + TOPBAR_ROW_HEIGHT + 'px;min-width:0;';
@@ -1838,6 +1882,10 @@ function createBikeFlowMap(el, options = {}) {
     btn.addEventListener('click', () => {
       const next = !observable.get();
       observable.set(next);
+      // Turning a subtype on activates Lanes as a whole; turning one
+      // off leaves the master as it was (Lanes off only comes from
+      // the Lanes button itself, which deactivates all subtypes).
+      if (next && !store.lanes_on.get()) store.lanes_on.set(true);
       styleBtn(next);
       scheduleRender();
     });
@@ -1860,24 +1908,6 @@ function createBikeFlowMap(el, options = {}) {
       min: 0.3, max: 3, sliderTitle: 'Ride dot size',
     }),
   );
-  // ---- Right column: basemap opacity only ----
-  // (The alpha-shape Radius slider was removed — the neighborhood radius
-  // stays at the Python default alpha_index all the time. The standalone
-  // Neighborhood opacity slider moved into the left column's combined
-  // NBHD toggle+slider row; see makeToggleSliderRow above.)
-
-  // Basemap opacity is independent of the neighborhood toggle. Its default of
-  // 0.1 makes dense station/route views easier to read while retaining street
-  // and water context beneath them.
-  const mapRow = makeSliderRow('Map', store.basemap_on);
-  mapRow.input.min = '0'; mapRow.input.max = '1'; mapRow.input.step = '0.05';
-  mapRow.input.value = String(store.basemap_opacity_mult.get());
-  mapRow.input.addEventListener('input', () => {
-    store.basemap_opacity_mult.set(parseFloat(mapRow.input.value));
-    scheduleRender();
-  });
-  colNbhd.appendChild(mapRow.row);
-
   // Static basemap-matched grey background (the old UMAP morph faded this
   // toward white; the morph is gone).
   mapHolder.style.background = 'rgb(226,228,232)';
