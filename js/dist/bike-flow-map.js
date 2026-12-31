@@ -54240,7 +54240,7 @@ var createStore = () => ({
   // Keep the geographic context present but subdued by default, so the
   // stations, routes, and neighborhoods remain the visual focus.
   basemap_opacity_mult: Observable(0.1),
-  nbhd_opacity_mult: Observable(0.4),
+  nbhd_opacity_mult: Observable(0.65),
   // Per-layer opacity multipliers for the combined toggle+slider rows in the
   // left topbar column (the row title IS the visibility toggle; the slider
   // scales the layer's alpha). routes_opacity_mult scales the red traffic
@@ -55246,10 +55246,9 @@ function createBikeFlowMap(el, options = {}) {
       store.show_neighborhoods,
       "show_neighborhoods",
       store.nbhd_opacity_mult,
-      // Max 2x (default stays 0.4): the base fill alphas (150 idle /
-      // 215 hover) can now reach full opacity instead of topping out
-      // at ~59% / ~84%.
-      { sliderTitle: "NBHD opacity", max: 2 }
+      // True opacity scale 0..1 (default 0.65): 0 = transparent,
+      // 1 = full opacity.
+      { sliderTitle: "NBHD opacity" }
     )
   );
   colToggles.appendChild(
@@ -56119,18 +56118,17 @@ function createBikeFlowMap(el, options = {}) {
     }
     const derivedKey = [...derivedClusters].sort((a2, b2) => a2 - b2).join(",");
     const isDerived = (cid) => derivedClusters.has(cid);
-    const nbhdOpacityMult = Math.max(0, Math.min(2, Number(store.nbhd_opacity_mult.get()) || 0));
+    const nbhdOpacityMult = Math.max(0, Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0));
     const nbhdFade = nbhdOpacityMult;
-    const NBHD_FILL_IDLE_ALPHA = 150;
-    const NBHD_FILL_HOVER_ALPHA = 215;
-    const NBHD_FILL_DIM_ALPHA = 55;
+    const NBHD_HOVER_FACTOR = 215 / 150;
+    const NBHD_DIM_FACTOR = 55 / 150;
     const polygons = new polygon_layer_default({
       id: `bike-cluster-nbhd-${resKey}-${alphaIdx}`,
       data: polyData,
       visible: showNbhd && polyData.length > 0 && nbhdFade > 1e-3,
       // Pick while the layer is meaningfully present: not dialed to
       // (near-)transparent. The opacity threshold is intentionally low so
-      // hover still works at the default 0.4.
+      // hover still works at low settings.
       pickable: nbhdOpacityMult > 0.05,
       // Filled-only neighborhoods: the stroke is off so no outline reads, and
       // the fill carries the visual. `filled` stays true so the interior is
@@ -56141,8 +56139,8 @@ function createBikeFlowMap(el, options = {}) {
       getPolygon: (d2) => d2.polygon,
       getFillColor: (d2) => {
         const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);
-        const a2 = !hasDerived ? NBHD_FILL_IDLE_ALPHA : isDerived(d2.cluster_id) ? NBHD_FILL_HOVER_ALPHA : NBHD_FILL_DIM_ALPHA;
-        return [r2, g2, b2, Math.min(255, Math.round(a2 * nbhdFade))];
+        const factor = !hasDerived ? 1 : isDerived(d2.cluster_id) ? NBHD_HOVER_FACTOR : NBHD_DIM_FACTOR;
+        return [r2, g2, b2, Math.min(255, Math.round(255 * nbhdFade * factor))];
       },
       getLineColor: (d2) => {
         const [r2, g2, b2] = clusterRgbFromId(d2.cluster_id, palRgb);

@@ -116,12 +116,14 @@ def test_station_dots_colored_by_260_cut_and_nbhd_opacity_max_2():
     assert "const nbhdClusterMap = stationClusterMapForNbhd(activeNbhdPayload(store));" in src
     assert "const nbhdId = (d) => nbhdClusterMap.get(d.name) ?? d.cluster_id;" in src
     assert "clusterFillColor(nbhdId(d), palRgb)" in src
-    # NBHD opacity slider: default 0.4 stays, max raised to 2x with
-    # fill alpha clamped at 255.
-    assert "{ sliderTitle: 'NBHD opacity', max: 2 }" in src
-    assert "Math.min(2, Number(store.nbhd_opacity_mult.get()) || 0)" in src
-    assert "Math.min(255, Math.round(a * nbhdFade))" in src
-    assert "nbhd_opacity_mult: Observable(0.4)" in src
+    # NBHD opacity slider: true 0..1 fraction (default 0.65), idle
+    # fill alpha = 255 * opacity, hover/dim by fixed factors.
+    assert "nbhd_opacity_mult: Observable(0.65)" in src
+    assert "Math.min(1, Number(store.nbhd_opacity_mult.get()) || 0)" in src
+    assert "Math.min(255, Math.round(255 * nbhdFade * factor))" in src
+    assert "const NBHD_HOVER_FACTOR = 215 / 150;" in src
+    assert "const NBHD_DIM_FACTOR = 55 / 150;" in src
+    assert "max: 2" not in src
 
 
 def test_committed_standalone_bundle_contains_new_code():

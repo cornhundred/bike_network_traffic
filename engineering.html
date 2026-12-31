@@ -576,8 +576,10 @@
   <p>
     The front end draws the finest shipped entry (the 260 cut) and has no
     resolution slider; the NBHD row is a toggle plus an opacity slider
-    (0&ndash;2&times;, default 0.4) scaling the fill alpha, clamped at full
-    opacity. The layer id includes the active cut&apos;s cluster count so a
+    (0&ndash;1, default 0.65) setting the fill alpha directly
+    (255 &times; opacity; hovered/selected fills run brighter, the rest
+    dimmer, by fixed factors). The layer id includes the active cut&apos;s
+    cluster count so a
     payload change is a full layer swap rather than an interpolation across
     mismatched vertex buffers.
   </p>
