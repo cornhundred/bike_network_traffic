@@ -298,6 +298,10 @@
       map.togglePlayback();
     } else if (msg.type === 'set-playback' && map) {
       map.setPlaying(Boolean(msg.playing));
+    } else if (msg.type === 'restart-playback' && map) {
+      // Month-bar click / screensaver advance: the next rides
+      // payload opens at its first busy hour and plays.
+      if (typeof map.requestRestartPlayback === 'function') map.requestRestartPlayback();
     }
   });
   // Post on playing changes AND every simulated-minute change, so the
@@ -314,7 +318,6 @@
   let autoMonths = null;
   let autoMonthsCity = null;
   let autoAdvanceArmed = false;
-  let pendingResume = false;
   async function advanceStandalone() {
     if (!autoMonths || autoMonthsCity !== city) {
       const reg = await fetchJson([
@@ -328,7 +331,9 @@
     if (autoMonths.length < 2) return;
     const idx = autoMonths.indexOf(month);
     if (idx < 0) return;
-    pendingResume = true;
+    // Arm the restart before loading, so the new month's payload
+    // opens at its first busy hour and plays.
+    if (map && typeof map.requestRestartPlayback === 'function') map.requestRestartPlayback();
     await loadMonth(city, autoMonths[(idx + 1) % autoMonths.length], view);
   }
   setInterval(() => {
@@ -358,9 +363,6 @@
       } else if (autoAdvanceArmed && endT > 0 && state.simT >= endT) {
         autoAdvanceArmed = false;
         advanceStandalone().catch((err) => console.error('auto-advance failed:', err));
-      } else if (pendingResume && endT > 0 && state.simT < endT) {
-        pendingResume = false;
-        map.setPlaying(true);
       }
     }
   }, 250);

@@ -108,8 +108,18 @@ def test_screensaver_advances_to_next_month_and_loops():
     # Only a playing month that reached its end advances; a user
     # pause short of the end must not.
     assert "msg.simT >= endT" in script
-    assert "pendingResume" in script
-    assert "{ type: 'set-playback', playing: true }" in script
+    # The advance arms a restart, so the next month starts at its
+    # first busy hour and plays (not the preserved end-of-month time).
+    assert "requestRestartPlayback()" in script
+
+
+def test_month_click_starts_animation():
+    # Clicking a month bar arms a restart: the new month opens at
+    # its first busy hour and plays, even if paused or ended.
+    script = _script()
+    assert "requestRestartPlayback();" in script
+    assert "{ type: 'restart-playback' }" in script
+    assert "function requestRestartPlayback()" in script
 
 
 def test_script_parses():

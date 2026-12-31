@@ -111,6 +111,12 @@ def test_standalone_screensaver_advance_only_without_parent():
     assert "autoAdvanceArmed" in script
 
 
+def test_restart_playback_forwarded_to_widget():
+    script = _module_script()
+    assert "msg.type === 'restart-playback'" in script
+    assert "map.requestRestartPlayback()" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

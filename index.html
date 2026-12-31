@@ -609,6 +609,10 @@
         selYM = ym;
         updateSelectionUI();
         refresh();
+        // Clicking a month starts its animation: arm a restart so
+        // the new month opens at its first busy hour and plays,
+        // even if the previous month was paused or had ended.
+        requestRestartPlayback();
       });
       bar.addEventListener('mouseenter', function () {
         tip.textContent = tipText;
@@ -660,7 +664,17 @@
     // after the last) and keep playing. A user pause (playing false
     // with the playhead short of the end) never advances.
     var wasPlaying = false;
-    var pendingResume = false;
+    var pendingRestart = false;
+    // Arm the widget to start the next month's animation from its
+    // first busy hour, playing — used by month-bar clicks and the
+    // screensaver advance (city switches keep the playhead instead).
+    function requestRestartPlayback() {
+      if (viewerReady && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'restart-playback' }, '*');
+      } else {
+        pendingRestart = true;
+      }
+    }
     function advanceToNextMonth() {
       if (monthsAsc.length < 2 || !selYM) return;
       var idx = monthsAsc.indexOf(selYM);
@@ -668,8 +682,8 @@
       selYM = monthsAsc[(idx + 1) % monthsAsc.length];
       updateSelectionUI();
       scrollToSelection();
-      pendingResume = true;
       refresh();
+      requestRestartPlayback();
     }
     frame.addEventListener('load', function () {
       viewerReady = true;
@@ -677,6 +691,10 @@
       if (pendingPlaybackToggle) {
         pendingPlaybackToggle = false;
         frame.contentWindow.postMessage({ type: 'toggle-playback' }, '*');
+      }
+      if (pendingRestart) {
+        pendingRestart = false;
+        frame.contentWindow.postMessage({ type: 'restart-playback' }, '*');
       }
     });
     function refresh() {
@@ -747,7 +765,6 @@
         p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes());
     }
     playBtn.addEventListener('click', function () {
-      pendingResume = false; // the user takes over playback
       if (viewerReady && frame.contentWindow) {
         frame.contentWindow.postMessage({ type: 'toggle-playback' }, '*');
       } else {
@@ -794,14 +811,9 @@
           wasPlaying = true;
         } else if (wasPlaying && endT > 0 && msg.simT >= endT) {
           wasPlaying = false;
+          // advanceToNextMonth arms a restart, so the next month
+          // opens at its first busy hour and plays.
           advanceToNextMonth();
-        } else if (pendingResume && endT > 0 && msg.simT < endT) {
-          // The next month's payload has landed and the playhead has
-          // reset — resume it, so the loop keeps going.
-          pendingResume = false;
-          if (frame.contentWindow) {
-            frame.contentWindow.postMessage({ type: 'set-playback', playing: true }, '*');
-          }
         }
       }
     });

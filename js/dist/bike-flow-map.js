@@ -56834,6 +56834,7 @@ function createBikeFlowMap(el, options = {}) {
     updatePlayerUi();
   });
   let lastValidRidesPayload = null;
+  let restartOnNextPayload = false;
   store.rides_payload.subscribe(
     (p2) => {
       const valid = isValidRidesPayload(p2);
@@ -56846,7 +56847,13 @@ function createBikeFlowMap(el, options = {}) {
       clearRealRidePool();
       if (valid) {
         let startT;
-        if (hadPrevious) {
+        if (restartOnNextPayload) {
+          restartOnNextPayload = false;
+          startT = initialPlayheadT(p2);
+          realPlayer.playing = true;
+          store.show_real_rides.set(true);
+          emit("show_real_rides", true);
+        } else if (hadPrevious) {
           const maxT = Math.max(0, (Number(p2.hours) | 0) - 1) * 3600;
           startT = Math.max(0, Math.min(prevSimT, maxT));
           realPlayer.playing = wasPlaying;
@@ -57197,6 +57204,15 @@ function createBikeFlowMap(el, options = {}) {
     // in-map play button; getPlaybackState feeds the parent's icon.
     setPlaying: setPlayerPlaying,
     togglePlayback: togglePlayer,
+    // Arm a restart for the next rides_payload swap: the new month
+    // opens at its first busy hour and plays. Callers (month-bar
+    // click, screensaver advance) arm it immediately before the
+    // load-month that brings the new payload, so the flag is live
+    // when the swap lands. City switches never arm it — they keep
+    // the playhead instead.
+    requestRestartPlayback: () => {
+      restartOnNextPayload = true;
+    },
     getPlaybackState: () => {
       const p2 = realRidesCtx.payload || store.rides_payload.get();
       const valid = isValidRidesPayload(p2);

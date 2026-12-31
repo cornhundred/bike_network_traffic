@@ -86,6 +86,16 @@ def test_selection_clear_empties_link_inputs():
     assert "clearMapSelection();" in src
 
 
+def test_restart_on_next_payload_starts_month_playing():
+    src = _src()
+    assert "let restartOnNextPayload = false;" in src
+    assert "requestRestartPlayback: () => {" in src
+    # Armed restart wins over playhead preservation on payload swap.
+    assert "if (restartOnNextPayload) {" in src
+    assert "startT = initialPlayheadT(p);" in src
+    assert "realPlayer.playing = true;" in src
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")
