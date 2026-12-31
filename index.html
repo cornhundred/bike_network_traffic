@@ -185,6 +185,15 @@
   }
   .tl-scroll::-webkit-scrollbar { height: 8px; }
   .tl-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  /* Permanently visible slider under the month chart: drag to move
+     through years instead of discovering the horizontal scrollbar.
+     The native scrollbar still works; both stay in sync. */
+  .tl-slider-bar {
+    padding: 6px 14px 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-card);
+  }
+  #tl-scrub { width: 100%; cursor: pointer; margin: 0; }
   .tl-track {
     display: flex;
     align-items: flex-end;
@@ -441,14 +450,20 @@
         <div class="tl-track" id="tl-track" role="group"
              aria-label="Rides per month — bar height shows ride count, color shows season"></div>
       </div>
+      <div class="tl-slider-bar">
+        <input id="tl-scrub" type="range" min="0" max="0" step="1" value="0"
+               title="Drag to move through the years"
+               aria-label="Drag to move through the years in the month chart">
+      </div>
     </div>
     <iframe id="city-frame" class="map-full" src="viewer.html?city=boston&month=2026-03&view=map"
             title="Bike network traffic visualization"
             loading="lazy" allow="fullscreen"></iframe>
   </div>
   <p style="font-size: 0.88rem; color: var(--fg-muted); margin-top: 10px;">
-    Pick a <strong>city</strong>, then scroll the timeline above: each bar is a
-    month, its <strong>height is the ride count</strong> and its <strong>color
+    Pick a <strong>city</strong>, then drag the slider under the timeline
+    (or scroll it) to move through the years: each bar is a month, its
+    <strong>height is the ride count</strong> and its <strong>color
     the season</strong> &mdash; so growth and seasonality read at a glance.
     Click a bar to load that month. The viewer loads once and swaps months
     in place: a <code>config.json</code> fetch plus a state update on the
@@ -476,6 +491,26 @@
     var frame = document.getElementById('city-frame');
     var track = document.getElementById('tl-track');
     var scrollEl = document.getElementById('tl-scroll');
+    var tlScrub = document.getElementById('tl-scrub');
+    // Keep the permanently visible year slider in sync with the
+    // horizontal scroller (both ways): drag the slider to move
+    // through years, or scroll the chart and the slider follows.
+    // Setting slider.value programmatically fires no 'input', so no
+    // feedback loop; dragging sets scrollLeft directly for
+    // responsiveness (the scroll event then mirrors the value back).
+    function updateTlSlider() {
+      if (!tlScrub) return;
+      var max = Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+      tlScrub.max = String(max);
+      tlScrub.value = String(Math.max(0, Math.min(max, scrollEl.scrollLeft)));
+    }
+    if (tlScrub) {
+      tlScrub.addEventListener('input', function () {
+        scrollEl.scrollLeft = Number(tlScrub.value) || 0;
+      });
+      scrollEl.addEventListener('scroll', updateTlSlider, { passive: true });
+      window.addEventListener('resize', updateTlSlider);
+    }
     // Tooltip lives on <body> so no ancestor overflow can clip it.
     var tip = document.createElement('div');
     tip.className = 'tl-tip';
@@ -660,6 +695,7 @@
       var target = scrollEl.scrollLeft + (er.left + er.width / 2) - (sr.left + sr.width / 2);
       if (scrollEl.scrollTo) scrollEl.scrollTo({ left: target, behavior: 'smooth' });
       else scrollEl.scrollLeft = target;
+      updateTlSlider();
     }
 
     // Standalone viewer: the iframe is loaded once; city/month/view

@@ -170,6 +170,21 @@ def test_timeline_scrubber_beside_play_button():
     assert "if (!scrubbing)" in script
 
 
+def test_year_slider_under_month_chart_both_ways():
+    text = INDEX.read_text(encoding="utf-8")
+    # Permanently visible slider bar under the month chart (inside
+    # .timeline, before the iframe).
+    assert 'id="tl-scrub"' in text
+    assert text.index('id="tl-scrub"') < text.index('id="city-frame"')
+    assert '.tl-slider-bar' in text
+    script = _script()
+    # Slider drag drives the scroller; scrolling drives the slider.
+    assert "var tlScrub = document.getElementById('tl-scrub');" in script
+    assert "scrollEl.scrollLeft = Number(tlScrub.value) || 0;" in script
+    assert "scrollEl.addEventListener('scroll', updateTlSlider" in script
+    assert "tlScrub.max = String(max);" in script
+
+
 def test_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available
