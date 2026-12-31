@@ -3690,22 +3690,24 @@ function createBikeFlowMap(el, options = {}) {
   // were on (the main pipeline was being re-run 60×/sec).
   let ridesRaf = 0;
   let lastRidesFrameMs = 0;
-  let lastUiHour = -1;
+  let lastUiMinute = -1;
   const updatePlayerUi = () => {
     // Fall back to the store payload: the scrub handler can call this
     // before a render pass has populated realRidesCtx.
     const p = realRidesCtx.payload || store.rides_payload.get();
     if (!isValidRidesPayload(p)) return;
+    // Minute progression: the clock advances every simulated minute
+    // (the scrubber still steps by hour). Skip DOM writes on the
+    // ~30 frames in between minutes.
+    const minute = Math.floor(realPlayer.simT / 60);
+    if (minute === lastUiMinute) return;
+    lastUiMinute = minute;
     const hour = Math.max(
       0,
       Math.min((Number(p.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600)),
     );
-    // The scrubber + clock only change once per simulated hour; skip the
-    // DOM writes on the ~30 frames in between.
-    if (hour === lastUiHour) return;
-    lastUiHour = hour;
     if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
-    playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + hour * 3600);
+    playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + minute * 60);
   };
   const stylePlayerPlayBtn = () => {
     playerPlayBtn.textContent = realPlayer.playing ? '\u23f8' : '\u25b6';
@@ -4331,6 +4333,9 @@ function createBikeFlowMap(el, options = {}) {
       return {
         playing: Boolean(realPlayer.playing),
         simT: realPlayer.simT,
+        // t0 lets the parent's top-bar clock render t0 + simT as a
+        // minute-by-minute wall-clock label.
+        t0: valid ? Number(p.t0) || 0 : 0,
         hours: valid ? Number(p.hours) || 0 : 0,
         valid,
       };

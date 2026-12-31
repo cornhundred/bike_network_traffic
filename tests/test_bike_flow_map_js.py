@@ -59,6 +59,15 @@ def test_external_playback_handle_and_hidden_in_map_button():
     assert "playerPlayBtn.addEventListener('click', togglePlayer);" in src
 
 
+def test_playback_clock_is_minute_granular():
+    src = _src()
+    assert "let lastUiMinute = -1;" in src
+    assert "const minute = Math.floor(realPlayer.simT / 60);" in src
+    assert "fmtPlayerTime((Number(p.t0) || 0) + minute * 60)" in src
+    # getPlaybackState carries t0 for the parent's minute clock.
+    assert "t0: valid ? Number(p.t0) || 0 : 0," in src
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")

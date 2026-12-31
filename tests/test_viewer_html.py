@@ -85,7 +85,10 @@ def test_playback_postmessage_and_external_play_button():
     assert "map.setPlaying(Boolean(msg.playing))" in script
     # Playback state is polled back up so the parent's icon stays true.
     assert "map.getPlaybackState()" in script
-    assert "{ type: 'playback-state'" in script
+    assert "type: 'playback-state'" in script
+    # Minute progression: posts on minute changes too, carrying t0.
+    assert "lastPostedMinute" in script
+    assert "t0: state.t0" in script
 
 
 def test_module_script_parses():

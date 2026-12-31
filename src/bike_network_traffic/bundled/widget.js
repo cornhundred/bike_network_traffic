@@ -56705,18 +56705,19 @@ function createBikeFlowMap(el, options = {}) {
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
   let ridesRaf = 0;
   let lastRidesFrameMs = 0;
-  let lastUiHour = -1;
+  let lastUiMinute = -1;
   const updatePlayerUi = () => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
     if (!isValidRidesPayload(p2)) return;
+    const minute = Math.floor(realPlayer.simT / 60);
+    if (minute === lastUiMinute) return;
+    lastUiMinute = minute;
     const hour = Math.max(
       0,
       Math.min((Number(p2.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600))
     );
-    if (hour === lastUiHour) return;
-    lastUiHour = hour;
     if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
-    playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + hour * 3600);
+    playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + minute * 60);
   };
   const stylePlayerPlayBtn = () => {
     playerPlayBtn.textContent = realPlayer.playing ? "\u23F8" : "\u25B6";
@@ -57191,6 +57192,9 @@ function createBikeFlowMap(el, options = {}) {
       return {
         playing: Boolean(realPlayer.playing),
         simT: realPlayer.simT,
+        // t0 lets the parent's top-bar clock render t0 + simT as a
+        // minute-by-minute wall-clock label.
+        t0: valid ? Number(p2.t0) || 0 : 0,
         hours: valid ? Number(p2.hours) || 0 : 0,
         valid
       };

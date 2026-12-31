@@ -283,18 +283,31 @@
       map.setPlaying(Boolean(msg.playing));
     }
   });
+  // Post on playing changes AND every simulated-minute change, so the
+  // parent's top-bar clock progresses minute by minute (not just on
+  // play/pause). 250 ms polls catch each minute at 1x (a simulated
+  // minute passes every 0.4 real seconds at the default speed).
   let lastPostedPlaying = null;
+  let lastPostedMinute = -1;
   setInterval(() => {
     if (!map || window.parent === window || typeof map.getPlaybackState !== 'function') return;
     const state = map.getPlaybackState();
-    if (state.valid && state.playing !== lastPostedPlaying) {
+    const minute = Math.floor(state.simT / 60);
+    if (state.valid && (state.playing !== lastPostedPlaying || minute !== lastPostedMinute)) {
       lastPostedPlaying = state.playing;
+      lastPostedMinute = minute;
       window.parent.postMessage(
-        { type: 'playback-state', playing: state.playing, simT: state.simT, hours: state.hours },
+        {
+          type: 'playback-state',
+          playing: state.playing,
+          simT: state.simT,
+          t0: state.t0,
+          hours: state.hours,
+        },
         '*',
       );
     }
-  }, 500);
+  }, 250);
 
   loadMonth(city, month, view);
 </script>

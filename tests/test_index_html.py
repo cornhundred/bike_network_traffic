@@ -55,6 +55,29 @@ def test_play_button_lives_in_top_bar():
     assert "pendingPlaybackToggle" in script
 
 
+def test_open_standalone_link_dropped_and_legend_in_top_bar():
+    text = INDEX.read_text(encoding="utf-8")
+    assert 'id="open-widget"' not in text
+    assert "open standalone" not in text
+    assert "openWidget" not in _script()
+    # Season legend sits in the embed bar (where the link was), above
+    # the month chart — not in its own row below it.
+    assert text.index('class="tl-legend"') < text.index('<div class="timeline">')
+    assert text.index('class="tl-legend"') < text.index('id="tl-track"')
+    for season in ("Winter", "Spring", "Summer", "Fall", "no count"):
+        assert f">{season}</span>" in text
+
+
+def test_play_clock_minute_progression():
+    text = INDEX.read_text(encoding="utf-8")
+    assert 'id="play-clock"' in text
+    # Play button + clock are grouped, above the month chart.
+    assert text.index('id="play-clock"') < text.index('<div class="timeline">')
+    script = _script()
+    assert "fmtPlayClock(msg.t0 + msg.simT)" in script
+    assert "playClock.textContent" in script
+
+
 def test_city_switch_keeps_month_when_published():
     # The flight keeps the same month: pickDefault only resets when the
     # new city does not publish the selected month.
