@@ -156,6 +156,18 @@
     height: calc(100vh - 140px);
     min-height: 620px;
   }
+  /* Full screen goes on the whole .embed container, not the iframe
+     alone, so the city buttons, play clock, and month bar chart stay
+     visible and usable above the map (screensaver mode). */
+  .embed:fullscreen {
+    display: flex; flex-direction: column;
+    height: 100vh; margin: 0; border: 0; border-radius: 0;
+  }
+  .embed:fullscreen .embed-bar,
+  .embed:fullscreen .timeline { flex: 0 0 auto; }
+  .embed:fullscreen iframe.map-full {
+    flex: 1 1 auto; height: auto; min-height: 0;
+  }
 
   /* Timeline bar chart — replaces the year/month dropdowns. One thin bar per
      published month, bottom-aligned; bar height = ride count (scaled to the
@@ -389,7 +401,7 @@
     the full month of data from Parquet sidecars — no kernel attached, all interactions
     (hover, click, slice, ride playback) run in the browser.
   </p>
-  <div class="embed">
+  <div class="embed" id="embed">
     <div class="embed-bar">
       <span style="display:inline-flex;align-items:center;gap:14px;flex-wrap:wrap">
         <span class="play-group">
@@ -415,6 +427,8 @@
         <span class="tl-key"><i style="background:#D55E00"></i>Fall</span>
         <span class="tl-key"><i style="background:#c8ccd2"></i>no count</span>
       </div>
+      <button id="fullscreen-btn" type="button" class="text-btn" aria-pressed="false"
+              title="Full screen: controls, city and month selectors, and map">&#9635; Full screen</button>
     </div>
     <div class="timeline">
       <div class="tl-scroll" id="tl-scroll">
@@ -446,6 +460,8 @@
     var viewBtns = Array.prototype.slice.call(document.querySelectorAll('.view-btn'));
     var playBtn = document.getElementById('play-btn');
     var playClock = document.getElementById('play-clock');
+    var embedEl = document.getElementById('embed');
+    var fullscreenBtn = document.getElementById('fullscreen-btn');
     var selCity = 'boston';
     var selView = 'map';
     var frame = document.getElementById('city-frame');
@@ -639,6 +655,22 @@
     // first load, before the viewer has booted.
     var viewerReady = false;
     var pendingPlaybackToggle = false;
+    // Screensaver loop: when a playing month reaches its end, advance
+    // to the next published month for the city (wrapping to the first
+    // after the last) and keep playing. A user pause (playing false
+    // with the playhead short of the end) never advances.
+    var wasPlaying = false;
+    var pendingResume = false;
+    function advanceToNextMonth() {
+      if (monthsAsc.length < 2 || !selYM) return;
+      var idx = monthsAsc.indexOf(selYM);
+      if (idx < 0) return;
+      selYM = monthsAsc[(idx + 1) % monthsAsc.length];
+      updateSelectionUI();
+      scrollToSelection();
+      pendingResume = true;
+      refresh();
+    }
     frame.addEventListener('load', function () {
       viewerReady = true;
       // A play click before the viewer booted: replay it once ready.
@@ -715,12 +747,34 @@
         p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes());
     }
     playBtn.addEventListener('click', function () {
+      pendingResume = false; // the user takes over playback
       if (viewerReady && frame.contentWindow) {
         frame.contentWindow.postMessage({ type: 'toggle-playback' }, '*');
       } else {
         pendingPlaybackToggle = true;
       }
     });
+    // Full screen on the whole embed container: the city buttons, play
+    // clock, and month bar chart stay on screen above the map.
+    function updateFullscreenBtn() {
+      var on = document.fullscreenElement === embedEl;
+      fullscreenBtn.classList.toggle('sel', on);
+      fullscreenBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      fullscreenBtn.innerHTML = on
+        ? '&#10005; Exit full screen'
+        : '&#9635; Full screen';
+    }
+    fullscreenBtn.addEventListener('click', function () {
+      if (document.fullscreenElement) {
+        document.exitFullscreen();
+      } else if (embedEl.requestFullscreen) {
+        var req = embedEl.requestFullscreen();
+        if (req && req.catch) {
+          req.catch(function (err) { console.warn('Fullscreen request failed:', err); });
+        }
+      }
+    });
+    document.addEventListener('fullscreenchange', updateFullscreenBtn);
     window.addEventListener('message', function (e) {
       if (!frame.contentWindow || e.source !== frame.contentWindow) return;
       var msg = e.data || {};
@@ -731,6 +785,23 @@
           msg.playing ? 'Pause the ride animation' : 'Play the ride animation');
         if (typeof msg.t0 === 'number' && typeof msg.simT === 'number') {
           playClock.textContent = fmtPlayClock(msg.t0 + msg.simT);
+        }
+        // Screensaver loop (see advanceToNextMonth): the widget stops
+        // at endT = hours*3600 - 1 when playing; a stop short of the
+        // end is a user pause and must not advance.
+        var endT = (Number(msg.hours) || 0) * 3600 - 1;
+        if (msg.playing) {
+          wasPlaying = true;
+        } else if (wasPlaying && endT > 0 && msg.simT >= endT) {
+          wasPlaying = false;
+          advanceToNextMonth();
+        } else if (pendingResume && endT > 0 && msg.simT < endT) {
+          // The next month's payload has landed and the playhead has
+          // reset — resume it, so the loop keeps going.
+          pendingResume = false;
+          if (frame.contentWindow) {
+            frame.contentWindow.postMessage({ type: 'set-playback', playing: true }, '*');
+          }
         }
       }
     });

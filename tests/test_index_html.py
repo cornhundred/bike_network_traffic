@@ -86,6 +86,32 @@ def test_city_switch_keeps_month_when_published():
     assert "loadRegistries(selCity)" in script
 
 
+def test_fullscreen_button_keeps_selectors_visible():
+    text = INDEX.read_text(encoding="utf-8")
+    assert 'id="fullscreen-btn"' in text
+    assert 'id="embed"' in text
+    # Fullscreen targets the whole embed container (city + month
+    # selectors above the map), not the iframe alone.
+    assert ".embed:fullscreen" in text
+    assert ".embed:fullscreen iframe.map-full" in text
+    script = _script()
+    assert "embedEl.requestFullscreen()" in script
+    assert "document.fullscreenElement === embedEl" in script
+    assert "document.addEventListener('fullscreenchange'" in script
+
+
+def test_screensaver_advances_to_next_month_and_loops():
+    script = _script()
+    assert "function advanceToNextMonth()" in script
+    # Next published month, wrapping to the first after the last.
+    assert "monthsAsc[(idx + 1) % monthsAsc.length]" in script
+    # Only a playing month that reached its end advances; a user
+    # pause short of the end must not.
+    assert "msg.simT >= endT" in script
+    assert "pendingResume" in script
+    assert "{ type: 'set-playback', playing: true }" in script
+
+
 def test_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

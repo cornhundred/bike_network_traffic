@@ -101,6 +101,16 @@ def test_map_clears_propagate_back_to_clustergram():
     assert "cgm.model.set('matrix_slice_result', {})" in script
 
 
+def test_standalone_screensaver_advance_only_without_parent():
+    # Standalone viewer advances month-to-month itself; embedded it
+    # must not, or it would double-advance with index.html.
+    script = _module_script()
+    assert "async function advanceStandalone()" in script
+    assert "autoMonths[(idx + 1) % autoMonths.length]" in script
+    assert "if (window.parent === window && state.valid)" in script
+    assert "autoAdvanceArmed" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

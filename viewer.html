@@ -304,25 +304,64 @@
   // parent's top-bar clock progresses minute by minute (not just on
   // play/pause). 250 ms polls catch each minute at 1x (a simulated
   // minute passes every 0.4 real seconds at the default speed).
+  // Opened standalone (no parent), this same poll drives the
+  // screensaver loop instead: at month end, advance to the next
+  // published month for the city (wrapping to the first) and keep
+  // playing. Embedded, index.html owns the advance (it holds the
+  // month registry), so the two never double-advance.
   let lastPostedPlaying = null;
   let lastPostedMinute = -1;
+  let autoMonths = null;
+  let autoMonthsCity = null;
+  let autoAdvanceArmed = false;
+  let pendingResume = false;
+  async function advanceStandalone() {
+    if (!autoMonths || autoMonthsCity !== city) {
+      const reg = await fetchJson([
+        `${DATA_BASE}/${city}/months.json`,
+        `data/${city}/months.json`,
+      ]);
+      if (!reg || !Array.isArray(reg.months) || reg.months.length < 2) return;
+      autoMonths = reg.months.slice().sort();
+      autoMonthsCity = city;
+    }
+    if (autoMonths.length < 2) return;
+    const idx = autoMonths.indexOf(month);
+    if (idx < 0) return;
+    pendingResume = true;
+    await loadMonth(city, autoMonths[(idx + 1) % autoMonths.length], view);
+  }
   setInterval(() => {
-    if (!map || window.parent === window || typeof map.getPlaybackState !== 'function') return;
+    if (!map || typeof map.getPlaybackState !== 'function') return;
     const state = map.getPlaybackState();
     const minute = Math.floor(state.simT / 60);
     if (state.valid && (state.playing !== lastPostedPlaying || minute !== lastPostedMinute)) {
       lastPostedPlaying = state.playing;
       lastPostedMinute = minute;
-      window.parent.postMessage(
-        {
-          type: 'playback-state',
-          playing: state.playing,
-          simT: state.simT,
-          t0: state.t0,
-          hours: state.hours,
-        },
-        '*',
-      );
+      if (window.parent !== window) {
+        window.parent.postMessage(
+          {
+            type: 'playback-state',
+            playing: state.playing,
+            simT: state.simT,
+            t0: state.t0,
+            hours: state.hours,
+          },
+          '*',
+        );
+      }
+    }
+    if (window.parent === window && state.valid) {
+      const endT = (Number(state.hours) || 0) * 3600 - 1;
+      if (state.playing) {
+        autoAdvanceArmed = true;
+      } else if (autoAdvanceArmed && endT > 0 && state.simT >= endT) {
+        autoAdvanceArmed = false;
+        advanceStandalone().catch((err) => console.error('auto-advance failed:', err));
+      } else if (pendingResume && endT > 0 && state.simT < endT) {
+        pendingResume = false;
+        map.setPlaying(true);
+      }
     }
   }, 250);
 
