@@ -134,6 +134,28 @@ def test_day_of_week_indicator_beside_play_clock():
     assert "playDow.textContent = fmtPlayDow(msg.t0 + msg.simT);" in script
 
 
+def test_no_pills_and_what_is_this_is_current():
+    text = INDEX.read_text(encoding="utf-8")
+    # The little pills at the top of the page are gone.
+    assert 'class="pill' not in text
+    assert ".pill-row" not in text
+    assert ".pill {" not in text
+    # Hugging Face storage + monthly uploads are mentioned.
+    assert "https://huggingface.co/datasets/cornhundred/bike_network_traffic_data" in text
+    assert "uploaded monthly" in text
+    # Outdated claims removed: In/Out/Both/Off pill, 0.5-4x, embedded builds.
+    assert "In&nbsp;/&nbsp;Out" not in text
+    assert "0.5–4×" not in text
+    assert "self-contained embedded builds" not in text
+    assert "data-total-rides-count" in text  # live-computed total stays
+    # Current behavior: inbound/outbound together, month loop, 0.25-4x,
+    # Jupyter anywidget + standalone JS embedding.
+    assert "inbound" in text and "outbound" in text
+    assert "0.25–4×" in text
+    assert "Jupyter notebook" in text
+    assert "createBikeFlowMap" in text
+
+
 def test_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

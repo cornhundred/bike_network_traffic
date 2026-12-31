@@ -68,20 +68,8 @@
     margin: 14px 0 18px;
   }
 
-  .pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 8px; }
   .dataset-total { margin: 12px 0 0; font-size: 1rem; color: var(--fg-muted); }
   .dataset-total strong { color: var(--fg); }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 0.82rem;
-    color: var(--fg-muted);
-    background: var(--bg-card);
-  }
 
   .embed {
     margin: 24px 0 8px;
@@ -344,14 +332,6 @@
     station-to-station traffic — with the full month of <em>real rides</em> animated over each
     city's OpenStreetMap bike network.
   </p>
-  <div class="pill-row">
-    <span class="pill">Python · Jupyter · anywidget</span>
-    <span class="pill">deck.gl · WebGL</span>
-    <span class="pill">Celldega clustergram</span>
-    <span class="pill">OSM street routes · Dijkstra</span>
-    <a class="pill" href="growth.html" style="color: var(--accent); border-color: var(--accent);">Network growth &rarr;</a>
-    <a class="pill" href="engineering.html" style="color: var(--accent); border-color: var(--accent);">Engineering notes &rarr;</a>
-  </div>
   <p class="dataset-total" data-total-rides-line hidden></p>
 </header>
 
@@ -364,15 +344,21 @@
     every origin station, the probability distribution over its destinations — and visualizes
     it as a Celldega clustergram linked to a deck.gl map of the stations. Across all four
     systems and every published month, the processed dataset currently holds
-    <strong data-total-rides-count>&hellip;</strong> rides in total.
+    <strong data-total-rides-count>&hellip;</strong> rides in total. The processed ride
+    data is stored on
+    <a href="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data">Hugging Face</a>
+    (<code>cornhundred/bike_network_traffic_data</code>), and each city's dataset is
+    uploaded monthly as new months are published — the raw trip archives themselves are
+    never stored here, only fetched from the public S3 buckets on demand.
   </p>
   <p>
     The two views are <strong>linked in the browser</strong>: hovering, selecting, or slicing
     on the Clustergram drives the map — focused stations, their <strong>real street routes
-    colored by trip probability</strong>, and matching neighborhoods light up while the rest
-    dim. Click a station to toggle <strong>In&nbsp;/&nbsp;Out&nbsp;/&nbsp;Both&nbsp;/&nbsp;Off</strong>
-    for its routes; click a dendrogram branch to filter the group's routes by direction,
-    following the axis you cut on.
+    colored by trip probability</strong>, and matching neighborhoods (the 260-cluster
+    alpha-shape cut) light up while the rest dim. Clicking a station shows its inbound
+    (blue) and outbound (red) routes together; click it again — or click empty map space —
+    to clear. Clicking a dendrogram branch filters the map to that group's routes, following
+    the axis you cut on, and clicking a station-by-street row highlights that street.
   </p>
   <p>
     On top of the flow view, each map estimates <strong>street-level bike traffic</strong>:
@@ -380,16 +366,21 @@
     <a href="https://www.openstreetmap.org/">OpenStreetMap</a> bike network (batched Dijkstra
     over the observed OD flows). The <strong>full month of real rides then plays back
     automatically</strong> — every dot is an actual trip following its computed street path
-    (offset to the right side of the road, like traffic), with play/pause, an hour scrubber,
-    and 0.5–4× speed. The <strong>Routes</strong> button toggles the street overlays, and the
-    <strong>Map</strong> slider fades the basemap so the traffic stands out.
+    (offset to the right side of the road, like traffic), with play/pause and a day-and-time
+    readout in the top bar, an hour scrubber, and 0.25–4× speed. When a month ends, the
+    animation advances to the next month and loops. The <strong>Routes</strong> button
+    toggles the street overlays, and the <strong>Map</strong> slider fades the basemap so
+    the traffic stands out.
   </p>
   <p>
     These pages <strong>stream their data</strong>: routes, rides, and street edges live in
-    compressed Parquet sidecars (<code>data/&lt;city&gt;/&lt;month&gt;/</code>) fetched over
-    HTTP range requests — one row group per day of rides, busiest OD routes first. Nothing is
-    downsampled for the web; the self-contained embedded builds (linked below) cap ride counts
-    only to stay under git's per-file size limit.
+    compressed Parquet sidecars on Hugging Face, fetched over HTTP range requests — one
+    row group per day of rides, busiest OD routes first. Nothing is downsampled for the
+    web. The same Python package also works in a <strong>Jupyter notebook</strong> as an
+    anywidget (<code>make_flow_widget</code> + <code>link_flow_to_clustergram</code>);
+    the web app uses a standalone JS embedding of that same widget
+    (<code>createBikeFlowMap</code>) so the pages stream the same sidecars with no kernel
+    attached and all interactions run in the browser.
   </p>
   <p>
     For a tour of how the two widgets actually talk to each other — the observable store
@@ -1133,8 +1124,10 @@ uv sync --extra routes   # routes extra pulls in osmnx + networkx
 source .venv/bin/activate
 
 jupyter lab</pre>
-  <p>Open <code>http://localhost:8000/viewer.html?city=boston&amp;month=2026-03&amp;view=map</code>
-  for the standalone viewer (the per-city demo notebooks were removed; the
+  <p>For the standalone viewer, serve the repo over HTTP
+  (<code>python -m http.server 8000</code>) and open
+  <code>http://localhost:8000/viewer.html?city=boston&amp;month=2026-03&amp;view=map</code>
+  (the per-city demo notebooks were removed; the
   <code>build_widget_htmls.ipynb</code> builder still produces local widget HTMLs).</p>
 </section>
 
