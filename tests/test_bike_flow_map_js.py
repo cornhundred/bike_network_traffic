@@ -96,6 +96,19 @@ def test_restart_on_next_payload_starts_month_playing():
     assert "realPlayer.playing = true;" in src
 
 
+def test_nbhd_slider_dropped_finest_260_cut_always_drawn():
+    src = _src()
+    # No resolution slider / index observable any more.
+    assert "nbhd_resolution_index" not in src
+    assert "nbhdSizeInp" not in src
+    assert "NBHD SIZE" not in src
+    # The finest (largest n_clusters) entry always wins.
+    assert "let finest = res[0];" in src
+    assert "Number(entry && entry.n_clusters) > Number(finest && finest.n_clusters)" in src
+    dist = Path(__file__).resolve().parents[1] / "js" / "dist" / "bike-flow-map.js"
+    assert "nbhd_resolution_index" not in dist.read_text(encoding="utf-8")
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")

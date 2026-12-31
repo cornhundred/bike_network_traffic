@@ -50,11 +50,12 @@ class BikeFlowMapWidget(anywidget.AnyWidget):
     # it (the celldega-app linked-panels pattern). Set by the sidecar
     # exporter for the linked demo_widget.html split view.
     fill_parent = traitlets.Bool(False).tag(sync=True)
-    # Multi-resolution neighborhood layer (the JS "NBHD size" slider): a list
-    # of ``cluster_polygons``-shaped payloads — one per hierarchical-
-    # clustering resolution — each ``{n_clusters, levels_miles, polygons,
-    # names}`` where every polygon entry may carry ``members`` (the cluster's
-    # station names). When non-empty it REPLACES ``cluster_polygons`` as the
+    # Neighborhood layer: a list of ``cluster_polygons``-shaped payloads
+    # (the default is a single granular 260-cluster cut; the JS draws the
+    # finest entry when a list is shipped, with no resolution slider).
+    # Each entry: ``{n_clusters, levels_miles, polygons, names}`` where
+    # every polygon entry may carry ``members`` (the cluster's station
+    # names). When non-empty it REPLACES ``cluster_polygons`` as the
     # drawn layer. Built by ``nbhd.compute_nbhd_resolutions``.
     nbhd_resolutions = traitlets.List(default_value=[]).tag(sync=True)
     # Floor for the JS auto-fit landing zoom (fitViewState in the widget JS),

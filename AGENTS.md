@@ -295,10 +295,10 @@ src/bike_network_traffic/
                 rasterized coverage, 25 m radius / 20 m samples); script
                 export_infra_coverage.py writes per-month JSON + registry
   nbhd.py         alpha-shape neighborhood polygons + names + the
-                 multi-resolution ladder (compute_nbhd_resolutions: one
-                 celldega clustering pass cut at DEFAULT_NBHD_RESOLUTIONS
-                 cluster counts, constant alpha radius, refs-based names,
-                 per-cluster members) — feeds the widget's NBHD SIZE slider
+                 granular 260-cluster cut (compute_nbhd_resolutions: one
+                 celldega clustering pass cut at DEFAULT_NBHD_COUNT=260,
+                 constant alpha radius, refs-based names, per-cluster
+                 members) — feeds the widget's NBHD layer (no slider)
   clustergram_store.py  clustered-Matrix h5ad persistence: `to_clustered_adata`
                 + `write_h5ad` / `from_clustered_adata` (Celldega 0.30 has
                 no direct Matrix h5ad writer; plain `to_adata` drops
@@ -445,8 +445,9 @@ removed — the dots obscured the street overlays when zoomed out. `show_rides`
 backwards compatibility; `rides_payload` (from `rides=True`) still ships for
 offline analysis but is ignored by the front-end.
 
-Dec 2026 (2) — split view, multi-resolution neighborhoods, year data, HF as
-the sole state home:
+Dec 2026 (2) — split view, neighborhood cuts, year data, HF as
+the sole state home (the 17-stop ladder was replaced by a single
+260-cluster cut; see **NBHD (260, no slider)** below):
 - **Split view**: the linked demo pages are full-viewport CSS grids
   (`.split-view`, celldega-app `.linked-panels` pattern — map pane ~45%,
   clustergram pane ~55%, `minmax` floors) instead of fixed 560+720px boxes;
@@ -460,24 +461,22 @@ the sole state home:
   static export can't measure the pane at render time, so it targets a
   1440×900 viewport and smaller windows scroll the pane). Without this the
   Celldega 500×500 default canvas sat in the top-left of the pane.
-- **NBHD sliders**: the NBHD row's slider is titled "NBHD opacity"
-  (celldega clerk naming) and a second **NBHD size** row picks the
-  hierarchical-clustering resolution: `nbhd.compute_nbhd_resolutions` clusters
-  the transition matrix ONCE (celldega Matrix, cosine/average — same params as
-  the clustergram) and cuts the column dendrogram at
-  `DEFAULT_NBHD_RESOLUTIONS` = (10, 14, 20, 27, 35, 45, 55, 70, 80, 100, 120,
-  140, 165, 190, 220, 260) cluster counts — the slider label reads the active
-  count ("NBHD 100") — computing alpha shapes at the CONSTANT default radius
-  (`FIXED_NBHD_ALPHA_MILES` = DEFAULT_LEVELS_MILES[6] ≈ 1.1 mi — the alpha
-  resolution never changes with the slider), refs-based names, and per-cluster
-  `members` (polygon clicks select a resolution's stations even though their
-  cluster ids don't match the dots' primary `cluster_id`). The ladder ships as
-  the `nbhd_resolutions` traitlet; the slider defaults to the resolution
-  closest to the primary clustering. `make_flow_widget` computes it by
-  default (pass `nbhd_resolutions=[]` for the legacy single layer).
-  Pages without a ladder fall back to the primary clustering. (The animated
-  ride-dot player that once colored dots by resolution was removed — see
-  above; the ladder now only drives the polygons.)
+- **NBHD (260, no slider)**: the NBHD row has only the "NBHD opacity"
+  slider (celldega clerk naming). The neighborhood definition is a
+  single granular cut: `nbhd.compute_nbhd_resolutions` clusters the
+  transition matrix ONCE (celldega Matrix, cosine/average — same params
+  as the clustergram) and cuts the column dendrogram at
+  `DEFAULT_NBHD_COUNT` = 260 clusters — "260" is a cluster *count*, not
+  a size in miles; the alpha-shape radius stays at the CONSTANT
+  `FIXED_NBHD_ALPHA_MILES` = DEFAULT_LEVELS_MILES[6] ≈ 1.1 mi, with
+  refs-based names and per-cluster `members` (polygon clicks select a
+  cut's stations even though their cluster ids don't match the dots'
+  primary `cluster_id`). It ships as the `nbhd_resolutions` traitlet
+  (one entry); the JS draws the finest entry when a list is shipped,
+  so pre-change configs with the old 17-stop ladder still render at
+  260 without re-export. `make_flow_widget` computes it by default
+  (pass `nbhd_resolutions=[]` for the legacy single layer). Pages
+  without it fall back to the primary clustering.
 - **Month dropdown removed** from the widget topbar (it sat under the Routes
   row): the widget always draws the registry's latest infra snapshot
   (`infra_month` falls back to the newest registry entry); month selection

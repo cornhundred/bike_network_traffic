@@ -19,8 +19,8 @@ Usage::
 The year sidecar manifest carries ``month=0`` + ``aggregation: "year"`` + the
 list of months actually aggregated (partial years are fine). The demo pages
 embed the year's station-to-station + station-by-street clustergrams and the
-multi-resolution neighborhood layer (NBHD size slider); there is no ride
-playback bar (a year has no hour timeline).
+granular 260-cluster neighborhood layer; there is no ride playback bar
+(a year has no hour timeline).
 """
 
 from __future__ import annotations

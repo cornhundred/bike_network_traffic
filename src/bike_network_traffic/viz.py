@@ -489,11 +489,10 @@ def make_flow_widget(
     polygons["names"] = compute_cluster_names(stations, cluster_map, neighborhood_refs)
     flow.cluster_polygons = polygons
     flow.alpha_index = max(0, min(int(nbhd_default_index), len(levels) - 1))
-    # Multi-resolution neighborhood layer (the JS "NBHD size" slider). None =
-    # compute the default resolution ladder from ``transition_prob`` (one
-    # celldega clustering pass, cut at DEFAULT_NBHD_RESOLUTIONS cluster
-    # counts, constant alpha-shape radius, refs-based names); pass a prebuilt
-    # list to override, or ``[]`` to keep the legacy single-resolution layer.
+    # Neighborhood layer. None = compute the single granular 260-cluster
+    # cut from ``transition_prob`` (one celldega clustering pass, constant
+    # alpha-shape radius, refs-based names); pass a prebuilt list to
+    # override, or ``[]`` to keep the legacy single-resolution layer.
     if nbhd_resolutions is None:
         nbhd_resolutions = compute_nbhd_resolutions(
             transition_prob,

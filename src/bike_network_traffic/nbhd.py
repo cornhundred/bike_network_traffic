@@ -46,6 +46,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DEFAULT_LEVELS_MILES",
+    "DEFAULT_NBHD_COUNT",
     "DEFAULT_NBHD_RESOLUTIONS",
     "FIXED_NBHD_ALPHA_MILES",
     "compute_cluster_alpha_shapes",
@@ -71,31 +72,16 @@ DEFAULT_LEVELS_MILES: tuple[float, ...] = (
 
 _MILES_TO_METERS = 1609.344
 
-# Hierarchical-clustering resolutions for the multi-resolution neighborhood
-# layer (the widget's "NBHD size" slider): cluster counts to cut the station
-# dendrogram at, coarse -> fine. 16 stops, ~log-spaced, bracketing the
-# pipeline's usual n_clusters=100 primary cut; every former 8-stop ladder
-# value (10/20/35/55/80/100/140/190) is kept so existing defaults and
-# screenshots still line up. One clustering pass serves all cuts, so the
-# extra stops cost only the per-cut alpha shapes + names (seconds per city).
-DEFAULT_NBHD_RESOLUTIONS: tuple[int, ...] = (
-    10,
-    14,
-    20,
-    27,
-    35,
-    45,
-    55,
-    70,
-    80,
-    100,
-    120,
-    140,
-    165,
-    190,
-    220,
-    260,
-)
+# The neighborhood definition is a single, granular hierarchical cut:
+# the station dendrogram cut at 260 clusters (the finest stop the old
+# "NBHD size" slider offered; the slider was dropped, so the widget
+# always draws this one). 260 is a cluster *count*, not a size in
+# miles — the alpha-shape radius stays constant (FIXED_NBHD_ALPHA_MILES
+# below); only the grouping is fine-grained. Callers can still pass an
+# explicit ``resolutions`` list to compute_nbhd_resolutions, but the
+# default ships exactly one payload, so config.json stays small.
+DEFAULT_NBHD_COUNT = 260
+DEFAULT_NBHD_RESOLUTIONS: tuple[int, ...] = (DEFAULT_NBHD_COUNT,)
 
 # The alpha-shape radius stays CONSTANT across resolutions (the widget's old
 # alpha-level slider was removed; index 6 of DEFAULT_LEVELS_MILES — ~1.1 mi —
@@ -667,26 +653,26 @@ def compute_nbhd_resolutions(
     alpha_miles: float = FIXED_NBHD_ALPHA_MILES,
     min_stations: int = 3,
 ) -> list[dict]:
-    """Neighborhood polygons at several hierarchical-clustering resolutions.
+    """Neighborhood polygons at a hierarchical-clustering cut.
 
     Clusters ``transition_prob`` ONCE with celldega (same parameters as
     ``viz.make_station_clustergram``: cosine distance / average linkage),
     then cuts the column dendrogram at each cluster count in ``resolutions``
-    (default :data:`DEFAULT_NBHD_RESOLUTIONS`) and computes, per resolution:
+    (default :data:`DEFAULT_NBHD_RESOLUTIONS` — a single 260-cluster cut,
+    the granular definition the widget always draws) and computes, per
+    cut:
 
-    - alpha-shape polygons at the CONSTANT ``alpha_miles`` radius (the alpha
-      resolution never changes with the slider — only the grouping does),
+    - alpha-shape polygons at the CONSTANT ``alpha_miles`` radius,
     - human-readable names (``compute_cluster_names`` cascade: official
       reference-neighborhood API points first, station-name n-grams second),
     - each cluster's member station names (``members``), so the widget's
-      polygon-click selection works even though a resolution's cluster ids
+      polygon-click selection works even though a cut's cluster ids
       don't match the station dots' primary ``cluster_id``.
 
     Returns a list of ``cluster_polygons``-shaped payloads —
-    ``{n_clusters, levels_miles: [alpha_miles], polygons, names}`` — coarse to
-    fine, ready for ``BikeFlowMapWidget.nbhd_resolutions`` (the JS "NBHD
-    size" slider walks them). Empty list when celldega is unavailable or the
-    matrix is empty.
+    ``{n_clusters, levels_miles: [alpha_miles], polygons, names}`` —
+    ready for ``BikeFlowMapWidget.nbhd_resolutions``. Empty list when
+    celldega is unavailable or the matrix is empty.
     """
     from scipy.cluster.hierarchy import fcluster
 

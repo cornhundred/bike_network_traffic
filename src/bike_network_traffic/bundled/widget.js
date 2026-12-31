@@ -54167,14 +54167,13 @@ var createStore = () => ({
   // See nbhd.compute_cluster_alpha_shapes for the wire format.
   cluster_polygons: Observable({ levels_miles: [], polygons: [] }),
   alpha_index: Observable(6),
-  // Multi-resolution neighborhood layer (the NBHD SIZE slider): a list of
-  // cluster_polygons-shaped payloads, one per hierarchical-clustering
-  // resolution — [{n_clusters, levels_miles, polygons (each entry may carry
-  // `members`: the cluster's station names), names}, ...]. When non-empty it
-  // REPLACES cluster_polygons as the drawn layer; `nbhd_resolution_index`
-  // (client-side) picks the entry. Empty = legacy single-resolution behavior.
+  // Neighborhood layer: cluster_polygons-shaped payloads
+  // [{n_clusters, levels_miles, polygons (each entry may carry `members`:
+  // the cluster's station names), names}, ...]. The default ships a
+  // single granular 260-cluster cut; when non-empty it REPLACES
+  // cluster_polygons as the drawn layer (the finest entry wins, there
+  // is no resolution slider). Empty = legacy single-resolution behavior.
   nbhd_resolutions: Observable([]),
-  nbhd_resolution_index: Observable(0),
   show_neighborhoods: Observable(true),
   show_stations: Observable(true),
   // Map-only full-page mode: the widget fills the whole browser viewport
@@ -54314,11 +54313,13 @@ function highlightsForNbhdCluster(clusterId, store, members) {
 function activeNbhdPayload(store) {
   const res = store.nbhd_resolutions.get();
   if (Array.isArray(res) && res.length) {
-    const idx = Math.max(
-      0,
-      Math.min(res.length - 1, Number(store.nbhd_resolution_index.get()) | 0)
-    );
-    return res[idx] || res[0];
+    let finest = res[0];
+    for (const entry of res) {
+      if (Number(entry && entry.n_clusters) > Number(finest && finest.n_clusters)) {
+        finest = entry;
+      }
+    }
+    return finest || res[0];
   }
   return store.cluster_polygons.get() || {};
 }
@@ -55248,76 +55249,6 @@ function createBikeFlowMap(el, options = {}) {
       { sliderTitle: "NBHD opacity" }
     )
   );
-  let nbhdSizeTouched = false;
-  const nbhdSizeRow = document.createElement("div");
-  nbhdSizeRow.style.cssText = "display:none;align-items:center;gap:6px;height:" + TOPBAR_ROW_HEIGHT + "px;min-width:0;";
-  const nbhdSizeLab = document.createElement("span");
-  nbhdSizeLab.style.cssText = "flex:0 0 " + TOGGLE_LABEL_W + "px;min-width:0;font-weight:bold;text-transform:uppercase;letter-spacing:0.02em;font-size:10px;line-height:1;color:#444;white-space:nowrap;overflow:hidden;";
-  nbhdSizeLab.textContent = "NBHD size";
-  nbhdSizeLab.title = "Neighborhood cluster resolution (number of clusters)";
-  const nbhdSizeInp = document.createElement("input");
-  nbhdSizeInp.type = "range";
-  nbhdSizeInp.min = "0";
-  nbhdSizeInp.max = "0";
-  nbhdSizeInp.step = "1";
-  nbhdSizeInp.value = "0";
-  nbhdSizeInp.style.cssText = "flex:0 0 " + TOGGLE_SLIDER_W + "px;width:" + TOGGLE_SLIDER_W + "px;cursor:pointer;margin:0;";
-  nbhdSizeInp.title = "NBHD size \u2014 neighborhood cluster resolution";
-  nbhdSizeInp.addEventListener("input", () => {
-    nbhdSizeTouched = true;
-    store.nbhd_resolution_index.set(parseInt(nbhdSizeInp.value, 10) || 0);
-    syncNbhdSizeLabel();
-    scheduleRender();
-  });
-  nbhdSizeRow.appendChild(nbhdSizeLab);
-  nbhdSizeRow.appendChild(nbhdSizeInp);
-  colToggles.appendChild(nbhdSizeRow);
-  const syncNbhdSizeLabel = () => {
-    const res = store.nbhd_resolutions.get() || [];
-    const idx = Math.max(
-      0,
-      Math.min(res.length - 1, Number(store.nbhd_resolution_index.get()) | 0)
-    );
-    const n2 = res[idx] && res[idx].n_clusters;
-    nbhdSizeLab.textContent = n2 ? `NBHD ${n2}` : "NBHD size";
-  };
-  const refreshNbhdSize = () => {
-    const res = store.nbhd_resolutions.get() || [];
-    if (res.length > 1) {
-      nbhdSizeRow.style.display = "flex";
-      nbhdSizeInp.max = String(res.length - 1);
-      if (!nbhdSizeTouched) {
-        const stations = store.stations.get() || [];
-        let maxCid = 0;
-        for (const s2 of stations) maxCid = Math.max(maxCid, Number(s2.cluster_id) | 0);
-        let best = 0;
-        if (maxCid > 0) {
-          let bestDist = Infinity;
-          res.forEach((r2, i2) => {
-            const d2 = Math.abs(Number(r2 && r2.n_clusters) - maxCid);
-            if (d2 < bestDist) {
-              bestDist = d2;
-              best = i2;
-            }
-          });
-        }
-        store.nbhd_resolution_index.set(best);
-      }
-      nbhdSizeInp.value = String(
-        Math.max(0, Math.min(res.length - 1, Number(store.nbhd_resolution_index.get()) | 0))
-      );
-      syncNbhdSizeLabel();
-    } else {
-      nbhdSizeRow.style.display = "none";
-    }
-  };
-  store.nbhd_resolutions.subscribe(refreshNbhdSize, { immediate: true });
-  store.stations.subscribe(
-    () => {
-      if (!nbhdSizeTouched) refreshNbhdSize();
-    },
-    { immediate: false }
-  );
   colToggles.appendChild(
     makeToggleSliderRow("Stations", store.show_stations, "show_stations", store.station_opacity_mult)
   );
@@ -56072,7 +56003,7 @@ function createBikeFlowMap(el, options = {}) {
       for (const s2 of stations) stationCluster.set(s2.name, Number(s2.cluster_id) || 0);
       const nbhdPayload = activeNbhdPayload(store);
       const resCluster = stationClusterMapForNbhd(nbhdPayload);
-      const resKey = `${resCluster.size}:${nbhdPayload && nbhdPayload.n_clusters}|${nbhdPayload && nbhdPayload.polygons && nbhdPayload.polygons.length}`;
+      const resKey2 = `${resCluster.size}:${nbhdPayload && nbhdPayload.n_clusters}|${nbhdPayload && nbhdPayload.polygons && nbhdPayload.polygons.length}`;
       const selFilter = realRideFilterForSelection(store);
       realRidesCtx = {
         active: true,
@@ -56084,7 +56015,7 @@ function createBikeFlowMap(el, options = {}) {
         resCluster,
         filter: selFilter
       };
-      if (realPlayer.lastResKey !== void 0 && realPlayer.lastResKey !== resKey) {
+      if (realPlayer.lastResKey !== void 0 && realPlayer.lastResKey !== resKey2) {
         for (const dot5 of realPlayer.pool) {
           const cid = resCluster.size ? resCluster.get(dot5.o) ?? 0 : null;
           const c2 = clusterRgbFromId(cid != null ? cid : 0, palRgb);
@@ -56092,7 +56023,7 @@ function createBikeFlowMap(el, options = {}) {
           dot5.rgba = [c2[0], c2[1], c2[2], 255];
         }
       }
-      realPlayer.lastResKey = resKey;
+      realPlayer.lastResKey = resKey2;
       const sig = realFilterSig(selFilter);
       if (!quadMode && !realAutoStartedOnLoad && !selFilter) {
         realAutoStartedOnLoad = true;
@@ -56165,7 +56096,7 @@ function createBikeFlowMap(el, options = {}) {
     const cp = activeNbhdPayload(store);
     const resList = store.nbhd_resolutions.get();
     const hasRes = Array.isArray(resList) && resList.length > 0;
-    const resIdx = hasRes ? Math.max(0, Math.min(resList.length - 1, Number(store.nbhd_resolution_index.get()) | 0)) : -1;
+    const resKey = hasRes ? Number(cp.n_clusters) || 0 : -1;
     const showNbhd = store.show_neighborhoods.get();
     const alphaIdx = hasRes ? 0 : Math.max(0, Math.min((cp.levels_miles?.length || 1) - 1, Number(store.alpha_index.get()) | 0));
     const polyData = [];
@@ -56191,7 +56122,7 @@ function createBikeFlowMap(el, options = {}) {
     const NBHD_FILL_HOVER_ALPHA = 215;
     const NBHD_FILL_DIM_ALPHA = 55;
     const polygons = new polygon_layer_default({
-      id: `bike-cluster-nbhd-${resIdx}-${alphaIdx}`,
+      id: `bike-cluster-nbhd-${resKey}-${alphaIdx}`,
       data: polyData,
       visible: showNbhd && polyData.length > 0 && nbhdFade > 1e-3,
       // Pick while the layer is meaningfully present: not dialed to
@@ -56697,7 +56628,6 @@ function createBikeFlowMap(el, options = {}) {
     store.candidates,
     store.cluster_polygons,
     store.nbhd_resolutions,
-    store.nbhd_resolution_index,
     store.fill_parent,
     store.alpha_index,
     store.show_neighborhoods,
