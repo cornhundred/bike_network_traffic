@@ -76,13 +76,16 @@ def compute_missing_candidates(
     coverage_kinds: tuple[str, ...] = COVERAGE_KINDS,
     coverage_radius_m: float = 25.0,
     sample_m: float = 20.0,
-    min_route_m: float = 150.0,
-    min_uncovered_frac: float = 0.55,
-    min_run_m: float = 80.0,
-    vol_percentile: float = 90.0,
-    min_trips: int = 20,
-    max_runs: int = 2500,
-    dedupe_m: float = 20.0,
+    # Deliberately selective defaults: only the busiest OD pairs, mostly
+    # uncovered, with long uncovered runs — a short, realistic list of
+    # asks rather than every unprotected block.
+    min_route_m: float = 300.0,
+    min_uncovered_frac: float = 0.70,
+    min_run_m: float = 200.0,
+    vol_percentile: float = 95.0,
+    min_trips: int = 50,
+    max_runs: int = 500,
+    dedupe_m: float = 100.0,
 ):
     """Find high-traffic street runs with no protected/painted bike coverage.
 

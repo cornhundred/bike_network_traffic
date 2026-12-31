@@ -53928,6 +53928,7 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     hotspots: null,
     rides: null,
     candidates: null,
+    stationGaps: null,
     totalRoutes: 0,
     loadedRoutes: 0
   };
@@ -54031,6 +54032,24 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     state.candidates = cands;
     emit();
   };
+  const loadStationGaps = async () => {
+    const sf = state.manifest.files["station_gaps.parquet"];
+    if (!sf || !(Number(sf.bytes) > 0)) return;
+    const { out } = await readParquetRows(`${base}/station_gaps.parquet`, Number(sf.bytes));
+    if (cancelled) return;
+    const gaps = [];
+    for (let i2 = 0; i2 < out.lng.length; i2 += 1) {
+      gaps.push({
+        lng: Number(out.lng[i2]) || 0,
+        lat: Number(out.lat[i2]) || 0,
+        demand: Number(out.demand ? out.demand[i2] : 0) || 0,
+        nearest_m: Number(out.nearest_m ? out.nearest_m[i2] : 0) || 0,
+        nearest_station: out.nearest_station ? String(out.nearest_station[i2] ?? "") : ""
+      });
+    }
+    state.stationGaps = gaps;
+    emit();
+  };
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -54045,6 +54064,7 @@ function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
       if (files["candidates.parquet"]) tasks.push(loadCandidates());
+      if (files["station_gaps.parquet"]) tasks.push(loadStationGaps());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r2) => r2.status === "rejected");
       if (failed) throw failed.reason;
@@ -54225,6 +54245,10 @@ var createStore = () => ({
   // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
   // with no protected/painted bike facility (scripts/export_missing_candidates.py).
   candidates: Observable([]),
+  // Proposed new-station locations (scripts/export_station_gaps.py):
+  // high-demand 100 m cells >= 400 m from any existing station, drawn
+  // as orange outline rings under the GAPS toggle.
+  station_gaps: Observable([]),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -54818,6 +54842,29 @@ function makeCandidateLayer(cands) {
     getPath: (d2) => d2.path,
     getWidth: (d2) => 1.8 + 3.2 * weight(d2),
     getColor: (d2) => [255, 122, 0, Math.round(110 + 145 * weight(d2))]
+  });
+}
+function makeStationGapLayer(gaps) {
+  if (!Array.isArray(gaps) || !gaps.length) return null;
+  const data = gaps.filter(
+    (g2) => Number.isFinite(Number(g2.lng)) && Number.isFinite(Number(g2.lat))
+  );
+  if (!data.length) return null;
+  return new scatterplot_layer_default({
+    id: "bike-station-gaps",
+    data,
+    pickable: false,
+    filled: false,
+    stroked: true,
+    radiusUnits: "meters",
+    radiusMinPixels: 4,
+    radiusMaxPixels: 24,
+    getPosition: (d2) => [Number(d2.lng), Number(d2.lat)],
+    getRadius: () => 80,
+    getLineColor: () => [255, 122, 0, 255],
+    getLineWidth: () => 3,
+    lineWidthUnits: "pixels",
+    lineWidthMinPixels: 2
   });
 }
 function buildRouteHighlight(kind, focus, highlights) {
@@ -56380,6 +56427,7 @@ function createBikeFlowMap(el, options = {}) {
       painted: store.infra_show_painted.get()
     }) : null;
     const candidateLayer = store.infra_show_gaps.get() && store.lanes_on.get() ? makeCandidateLayer(store.candidates.get()) : null;
+    const stationGapLayer = store.infra_show_gaps.get() && store.lanes_on.get() ? makeStationGapLayer(store.station_gaps.get()) : null;
     const multiStationSel = isMultiStationSelection(selectionKind);
     const highlightData = routesActive && !multiStationSel ? computeHighlightRows(
       routesPayload,
@@ -56397,6 +56445,7 @@ function createBikeFlowMap(el, options = {}) {
       ...infraLayer ? [infraLayer] : [],
       ...routeStreetLayer ? [routeStreetLayer] : [],
       ...candidateLayer ? [candidateLayer] : [],
+      ...stationGapLayer ? [stationGapLayer] : [],
       ...highlightLayers || [],
       points
     ];
@@ -56650,6 +56699,7 @@ function createBikeFlowMap(el, options = {}) {
     store.matrix_axis_slice,
     store.infra_opacity_mult,
     store.candidates,
+    store.station_gaps,
     store.cluster_polygons,
     store.nbhd_resolutions,
     store.fill_parent,
@@ -56968,6 +57018,7 @@ function createBikeFlowMap(el, options = {}) {
         }
         if (s2.rides) store.rides_payload.set(s2.rides);
         if (s2.candidates) store.candidates.set(s2.candidates);
+        if (s2.stationGaps) store.station_gaps.set(s2.stationGaps);
         if (s2.edges || s2.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({

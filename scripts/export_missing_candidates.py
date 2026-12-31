@@ -38,14 +38,14 @@ def main() -> None:
         default=None,
         help="output parquet path (default: <month dir>/candidates.parquet)",
     )
-    ap.add_argument("--vol-pct", type=float, default=90.0, help="route trips percentile cutoff")
+    ap.add_argument("--vol-pct", type=float, default=95.0, help="route trips percentile cutoff")
     ap.add_argument(
         "--coverage-radius-m", type=float, default=25.0, help="coverage detection radius"
     )
     ap.add_argument(
-        "--min-uncovered-frac", type=float, default=0.55, help="min uncovered fraction per route"
+        "--min-uncovered-frac", type=float, default=0.70, help="min uncovered fraction per route"
     )
-    ap.add_argument("--max-runs", type=int, default=2500, help="cap on emitted runs")
+    ap.add_argument("--max-runs", type=int, default=500, help="cap on emitted runs")
     args = ap.parse_args()
 
     import pyarrow.parquet as pq

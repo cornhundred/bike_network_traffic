@@ -127,6 +127,10 @@ const createStore = () => ({
   // [{"path": [[lng,lat],...], "trips": n}, ...] — candidate street runs
   // with no protected/painted bike facility (scripts/export_missing_candidates.py).
   candidates: Observable([]),
+  // Proposed new-station locations (scripts/export_station_gaps.py):
+  // high-demand 100 m cells >= 400 m from any existing station, drawn
+  // as orange outline rings under the GAPS toggle.
+  station_gaps: Observable([]),
   // Persistent "pinned" cluster — survives slider changes, cluster-resolution
   // tweaks, mouse leaves. Toggled by clicking an NBHD polygon.
   pinned_cluster: Observable(null),
@@ -1018,6 +1022,38 @@ function makeCandidateLayer(cands) {
     getPath: (d) => d.path,
     getWidth: (d) => 1.8 + 3.2 * weight(d),
     getColor: (d) => [255, 122, 0, Math.round(110 + 145 * weight(d))],
+  });
+}
+
+/**
+ * Proposed new-station locations: orange outline rings (hollow
+ * ScatterplotLayer, same orange as the GAPS lane proposals) at
+ * high-demand cells >= 400 m from any existing station, computed
+ * offline by scripts/export_station_gaps.py from the month's routed
+ * demand. Drawn under the same GAPS toggle as the lane proposals —
+ * a proposal, not a siting decision (see engineering notes §11b).
+ */
+function makeStationGapLayer(gaps) {
+  if (!Array.isArray(gaps) || !gaps.length) return null;
+  const data = gaps.filter(
+    (g) => Number.isFinite(Number(g.lng)) && Number.isFinite(Number(g.lat)),
+  );
+  if (!data.length) return null;
+  return new ScatterplotLayer({
+    id: 'bike-station-gaps',
+    data,
+    pickable: false,
+    filled: false,
+    stroked: true,
+    radiusUnits: 'meters',
+    radiusMinPixels: 4,
+    radiusMaxPixels: 24,
+    getPosition: (d) => [Number(d.lng), Number(d.lat)],
+    getRadius: () => 80,
+    getLineColor: () => [255, 122, 0, 255],
+    getLineWidth: () => 3,
+    lineWidthUnits: 'pixels',
+    lineWidthMinPixels: 2,
   });
 }
 
@@ -3283,6 +3319,11 @@ function createBikeFlowMap(el, options = {}) {
     const candidateLayer = store.infra_show_gaps.get() && store.lanes_on.get()
       ? makeCandidateLayer(store.candidates.get())
       : null;
+    // Proposed new-station locations: same GAPS toggle as the lane
+    // proposals, drawn above them as orange outline rings.
+    const stationGapLayer = store.infra_show_gaps.get() && store.lanes_on.get()
+      ? makeStationGapLayer(store.station_gaps.get())
+      : null;
     // Selection rule: a single station or single matrix cell draws its real
     // route(s); a *multi-station* selection (neighborhood polygon, dendrogram
     // branch, category band) instead filters the real-ride player to trips
@@ -3316,6 +3357,7 @@ function createBikeFlowMap(el, options = {}) {
       ...(infraLayer ? [infraLayer] : []),
       ...(routeStreetLayer ? [routeStreetLayer] : []),
       ...(candidateLayer ? [candidateLayer] : []),
+      ...(stationGapLayer ? [stationGapLayer] : []),
       ...(highlightLayers || []),
       points,
     ];
@@ -3659,6 +3701,7 @@ function createBikeFlowMap(el, options = {}) {
     store.matrix_axis_slice,
     store.infra_opacity_mult,
     store.candidates,
+    store.station_gaps,
     store.cluster_polygons,
     store.nbhd_resolutions,
     store.fill_parent,
@@ -4113,6 +4156,7 @@ function createBikeFlowMap(el, options = {}) {
         }
         if (s.rides) store.rides_payload.set(s.rides);
         if (s.candidates) store.candidates.set(s.candidates);
+        if (s.stationGaps) store.station_gaps.set(s.stationGaps);
         if (s.edges || s.hotspots) {
           const base = store.routes_payload.get() || {};
           store.routes_payload.set({

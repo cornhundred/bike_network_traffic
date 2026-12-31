@@ -103,9 +103,10 @@ Bike-infrastructure snapshot registry (the gray track-bookend layer):
 # them — data/<city>/infra/ is gitignored.
 
 # "Gaps in the bike-lane network" candidates (the widget's bright-orange
-# GAPS layer — orange is the complement of the bike-lane green): high-traffic
-# route runs with no protected/painted facility
-# within ~25 m, computed from the month sidecar + the infra snapshot:
+# GAPS layer — orange is the complement of the bike-lane green): selective
+# high-traffic route runs with no protected/painted facility within ~25 m
+# (top 5% by trips, >= 300 m routes, >= 70% uncovered, >= 200 m runs,
+# 100 m dedupe, cap 500), computed from the month sidecar + infra snapshot:
 .venv/bin/python scripts/export_missing_candidates.py boston 2026 3
 # -> data/<city>/<YYYY-MM>/candidates.parquet + manifest.json patch (the
 #    JS loader is manifest-driven — no entry, no fetch). Rerun when the
@@ -113,8 +114,14 @@ Bike-infrastructure snapshot registry (the gray track-bookend layer):
 # Coverage now counts the `path` kind too (bike-designated walk-only
 # infrastructure — West Side Bike Highway / Linear Park / GLX-trail class —
 # is real riding infrastructure); sharrows still do not.
-# 2026-03 runs: boston 179 / nyc 1542 / dc 286 / chicago 218 segments.
 # GAPS draws as track-style bookends (offsetPath ±8 m) like PROTECTED/PAINTED.
+# Proposed new-station locations (same GAPS toggle, orange outline rings):
+# top-5%-demand 100 m cells >= 400 m from any station, greedy 500 m
+# separation, cap 12 (station_gaps.py):
+.venv/bin/python scripts/export_station_gaps.py boston 2026 3
+# -> data/<city>/<YYYY-MM>/station_gaps.parquet + manifest.json patch.
+# Criteria for both gap layers are documented in engineering.html §11b;
+# neither implies infrastructure causes ridership.
 
 # Backfill many months newest-first with a disk guard + per-month trip-cache
 # cleanup (for machines where the backlog cannot sit in the cache at once):
@@ -336,7 +343,10 @@ scripts/
                              <YYYY-MM>.parquet snapshot + index.json registry
   export_missing_candidates.py  month sidecar routes.parquet + infra snapshot
                              -> candidates.parquet + manifest patch (orange
-                             GAPS layer); rerun when either input changes
+                             GAPS lane layer); rerun when either input changes
+  export_station_gaps.py        month sidecar routes.parquet + stations.parquet
+                             -> station_gaps.parquet + manifest patch (orange
+                             outline rings under the same GAPS toggle)
   export_infra_coverage.py     month sidecar + infra snapshot -> trip-mile
                              shares on any infra / protected lanes
                              (infra_coverage.json + per-city registry)

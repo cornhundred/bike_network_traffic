@@ -141,6 +141,20 @@ def test_map_row_in_left_column_and_lanes_synced_to_kinds():
     assert "if (next && !store.lanes_on.get()) store.lanes_on.set(true);" in src
 
 
+def test_station_gaps_layer_under_gaps_toggle():
+    src = _src()
+    assert "function makeStationGapLayer(gaps)" in src
+    assert "id: 'bike-station-gaps'" in src
+    assert "filled: false" in src  # orange outline rings, not filled dots
+    assert "store.station_gaps" in src
+    assert "if (s.stationGaps) store.station_gaps.set(s.stationGaps);" in src
+    loader = (Path(__file__).resolve().parents[1] / "js" / "parquet_loader.mjs").read_text(
+        encoding="utf-8"
+    )
+    assert "loadStationGaps" in loader
+    assert 'files["station_gaps.parquet"]' in loader
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")

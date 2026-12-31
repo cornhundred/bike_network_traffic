@@ -289,6 +289,7 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     hotspots: null,
     rides: null,
     candidates: null,
+    stationGaps: null,
     totalRoutes: 0,
     loadedRoutes: 0,
   };
@@ -410,6 +411,27 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
     emit();
   };
 
+  // Proposed new-station locations (whole file; optional — sidecars
+  // exported before the station-gaps pipeline lack the manifest entry).
+  const loadStationGaps = async () => {
+    const sf = state.manifest.files["station_gaps.parquet"];
+    if (!sf || !(Number(sf.bytes) > 0)) return;
+    const { out } = await readParquetRows(`${base}/station_gaps.parquet`, Number(sf.bytes));
+    if (cancelled) return;
+    const gaps = [];
+    for (let i = 0; i < out.lng.length; i += 1) {
+      gaps.push({
+        lng: Number(out.lng[i]) || 0,
+        lat: Number(out.lat[i]) || 0,
+        demand: Number(out.demand ? out.demand[i] : 0) || 0,
+        nearest_m: Number(out.nearest_m ? out.nearest_m[i] : 0) || 0,
+        nearest_station: out.nearest_station ? String(out.nearest_station[i] ?? "") : "",
+      });
+    }
+    state.stationGaps = gaps;
+    emit();
+  };
+
   (async () => {
     try {
       const manifestResp = await fetch(`${base}/manifest.json`);
@@ -427,6 +449,7 @@ export function loadParquetSidecar(baseUrl, { onUpdate, onError } = {}) {
       if (files["edges.parquet"]) tasks.push(loadEdges());
       if (files["hotspots.parquet"]) tasks.push(loadHotspots());
       if (files["candidates.parquet"]) tasks.push(loadCandidates());
+      if (files["station_gaps.parquet"]) tasks.push(loadStationGaps());
       const results = await Promise.allSettled(tasks);
       const failed = results.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;

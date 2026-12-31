@@ -139,6 +139,22 @@ def test_path_kind_counts_as_coverage():
     assert table.num_rows == 0
 
 
+def test_defaults_are_selective():
+    # Defaults (not the test params above): only the busiest 5% of OD
+    # pairs, mostly-uncovered long runs — a short, realistic ask list.
+    import inspect
+
+    from bike_network_traffic.missing import compute_missing_candidates
+
+    sig = inspect.signature(compute_missing_candidates)
+    assert sig.parameters["vol_percentile"].default == 95.0
+    assert sig.parameters["min_uncovered_frac"].default == 0.70
+    assert sig.parameters["min_run_m"].default == 200.0
+    assert sig.parameters["min_route_m"].default == 300.0
+    assert sig.parameters["max_runs"].default == 500
+    assert sig.parameters["dedupe_m"].default == 100.0
+
+
 def test_low_traffic_and_short_routes_are_ignored():
     # Everything below the volume floor + a stub route: no candidates, empty
     # table with the right schema (the loader/widget treat it as "no layer").

@@ -143,6 +143,7 @@
     <li><a href="#rides">9. Real-ride playback</a></li>
     <li><a href="#selection">10. Selection: real routes, not crow-flies</a></li>
     <li><a href="#nbhd">11. Alpha-shape neighborhoods</a></li>
+    <li><a href="#gaps">11b. GAPS proposals: lane and station gaps</a></li>
     <li><a href="#scale">12. Scale, sizes &amp; route success</a></li>
     <li><a href="#automation">13. Backlog &amp; automation</a></li>
     <li><a href="#future">14. Known limits &amp; future work</a></li>
@@ -582,6 +583,59 @@
     cluster count so a
     payload change is a full layer swap rather than an interpolation across
     mismatched vertex buffers.
+  </p>
+</section>
+
+<section id="gaps">
+  <h2>11b. GAPS proposals: lane and station gaps</h2>
+  <p>
+    The orange GAPS layer is a <em>proposal</em> layer, not a measurement of
+    need or of causality. It answers two separate questions, both computed
+    from the same month&apos;s routed demand, and both deliberately
+    selective — a short list of asks, not every unprotected block or empty
+    corner. Nothing here claims that infrastructure causes ridership, or
+    that one city&apos;s network is better than another&apos;s: OSM mapping
+    completeness, population, and trip-reporting all differ by city, so
+    cross-city comparisons of these shares are descriptive at best.
+  </p>
+  <h3>Lane gaps (<code>missing.compute_missing_candidates</code>)</h3>
+  <p>
+    A route counts as <strong>covered</strong> where a protected, painted
+    (lane), contraflow, or bike-designated path facility passes within
+    25 m (sharrows do not count — a marking is not protection). A run is
+    proposed only when <em>all</em> of the following hold:
+  </p>
+  <ul>
+    <li>the OD pair is in the busiest <strong>5%</strong> of routes by trip count (and &ge; 50 trips);</li>
+    <li>the route is at least <strong>300 m</strong> long and <strong>&ge; 70%</strong> of it is uncovered;</li>
+    <li>the uncovered run itself is at least <strong>200 m</strong> long;</li>
+    <li>runs within <strong>100 m</strong> of a busier kept run are deduped, and the list is capped at <strong>500</strong> runs.</li>
+  </ul>
+  <p>
+    Busiest-first, so the orange bookends that survive are the corridors
+    riders actually use most. The companion statistic,
+    <code>infra_coverage.compute_infra_coverage</code>, reports the
+    trip-weighted share of miles on each facility kind (same 25 m
+    rasterized coverage test) — descriptive exposure, measured against
+    the current OSM snapshot, not a history of the network.
+  </p>
+  <h3>Station gaps (<code>station_gaps.compute_station_gaps</code>)</h3>
+  <p>
+    Proposed new stations (orange outline rings, same GAPS toggle) come
+    from a 100 m demand grid: route polylines are resampled every 20 m
+    and each sample contributes its OD pair&apos;s trips, so a cell&apos;s
+    demand is a proxy for trip-miles through it. A cell is proposed only
+    when it is in the <strong>top 5%</strong> of non-zero cell demands
+    <em>and</em> at least <strong>400 m</strong> from the nearest existing
+    station. Sites are picked greedily, busiest first, at least
+    <strong>500 m</strong> apart, capped at <strong>12</strong> per month.
+    That selectivity is the point: a handful of demand-backed locations
+    (the sort of gaps you notice in Beacon Hill or Back Bay, where
+    stations are sparse relative to surrounding demand) rather than a
+    dot wherever the network is thin. A proposal says nothing about
+    land use, power, shelter, or operations, and demand is observed
+    trips on routed paths, so places riders cannot reach today may be
+    under-counted.
   </p>
 </section>
 
