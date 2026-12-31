@@ -117,6 +117,12 @@ def test_restart_playback_forwarded_to_widget():
     assert "map.requestRestartPlayback()" in script
 
 
+def test_seek_playback_forwarded_to_widget():
+    script = _module_script()
+    assert "msg.type === 'seek-playback'" in script
+    assert "map.seekToHour(Number(msg.hour) || 0)" in script
+
+
 def test_module_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available

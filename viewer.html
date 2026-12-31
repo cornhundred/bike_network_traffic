@@ -302,6 +302,10 @@
       // Month-bar click / screensaver advance: the next rides
       // payload opens at its first busy hour and plays.
       if (typeof map.requestRestartPlayback === 'function') map.requestRestartPlayback();
+    } else if (msg.type === 'seek-playback' && map) {
+      // Top-bar timeline scrubber: jump to a simulated hour,
+      // preserving the playing state.
+      if (typeof map.seekToHour === 'function') map.seekToHour(Number(msg.hour) || 0);
     }
   });
   // Post on playing changes AND every simulated-minute change, so the

@@ -1514,9 +1514,10 @@ function createBikeFlowMap(el, options = {}) {
     'cursor:pointer;box-sizing:border-box;flex:0 0 auto;';
   playerBar.appendChild(playerPlayBtn);
   // Embedded in the homepage (viewer.html under index.html), the parent
-  // page owns the play button in its top control bar and drives playback
-  // over postMessage — hide this in-map copy so there is only one.
-  // Standalone viewer.html / notebooks keep it.
+  // page owns the play button AND the timeline scrubber in its top bar
+  // and drives playback over postMessage — hide both in-map copies so
+  // there is only one of each. Standalone viewer.html / notebooks keep
+  // them (playerScrub is hidden below, next to its creation).
   if (options.externalPlayButton) playerPlayBtn.style.display = 'none';
 
   const playerTimeEl = document.createElement('span');
@@ -1536,6 +1537,7 @@ function createBikeFlowMap(el, options = {}) {
   playerScrub.title = 'Scrub through the month, one hour at a time';
   playerScrub.style.cssText = 'flex:1 1 auto;min-width:60px;cursor:pointer;margin:0;';
   playerBar.appendChild(playerScrub);
+  if (options.externalPlayButton) playerScrub.style.display = 'none';
 
   const playerSpeedSel = document.createElement('select');
   playerSpeedSel.title = 'Playback speed (1x = one simulated hour per real second)';
@@ -3869,10 +3871,16 @@ function createBikeFlowMap(el, options = {}) {
       REAL_RIDE_PLAYBACK_SCALE * (parseFloat(playerSpeedSel.value) || 1),
     );
   });
-  playerScrub.addEventListener('input', () => {
+  // Seek the playhead (simulated seconds since t0), preserving the
+  // playing state. Shared by the in-map scrubber and the external
+  // handle (index.html's top-bar scrubber via viewer postMessage).
+  const seekPlayback = (simT) => {
     const p = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p)) return;
-    realPlayer.simT = (Number(playerScrub.value) | 0) * 3600;
+    if (!isValidRidesPayload(p)) return false;
+    realPlayer.simT = Math.max(
+      0,
+      Math.min((Number(p.hours) | 0) * 3600 - 1, Number(simT) || 0),
+    );
     realPlayer.lastFrameTs = 0;
     // Dots from the old window are stale; re-seed the rides in flight at
     // the new playhead so the hour doesn't render empty.
@@ -3886,6 +3894,10 @@ function createBikeFlowMap(el, options = {}) {
       realPlayer.pendingSeed = true;
     }
     updatePlayerUi();
+    return true;
+  };
+  playerScrub.addEventListener('input', () => {
+    seekPlayback((Number(playerScrub.value) | 0) * 3600);
   });
   // Show the playback bar whenever a usable rides_payload ships (Python:
   // make_flow_widget(rides=...) or the parquet sidecar stream). On a
@@ -4388,6 +4400,9 @@ function createBikeFlowMap(el, options = {}) {
     requestRestartPlayback: () => {
       restartOnNextPayload = true;
     },
+    // Seek to a simulated hour (0-based, clamped to the payload span),
+    // preserving the playing state. The top-bar scrubber's entry point.
+    seekToHour: (hour) => seekPlayback((Number(hour) | 0) * 3600),
     getPlaybackState: () => {
       const p = realRidesCtx.payload || store.rides_payload.get();
       const valid = isValidRidesPayload(p);

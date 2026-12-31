@@ -106,6 +106,12 @@
     font-size: 0.95rem; font-weight: 700; white-space: nowrap;
     color: var(--fg-muted); min-width: 76px;
   }
+  /* Timeline scrubber beside the play button (moved up here from the
+     in-map playback bar): one hour at a time across the month. */
+  #play-scrub {
+    flex: 1 1 180px; min-width: 120px; max-width: 320px;
+    cursor: pointer; margin: 0;
+  }
   /* Season legend lives in the embed bar (right side, where the
      dropped standalone link was) instead of its own row under the
      timeline — one less row between the controls and the map. */
@@ -405,6 +411,9 @@
                   aria-label="Play or pause the ride animation">&#9654;</button>
           <span id="play-dow" aria-label="Day of the week">---</span>
           <span id="play-clock" aria-label="Simulated time of the month">--</span>
+          <input id="play-scrub" type="range" min="0" max="0" step="1" value="0" disabled
+                 title="Scrub through the month, one hour at a time"
+                 aria-label="Scrub through the month, one hour at a time">
         </span>
         <span class="btn-group" role="group" aria-label="Choose a city to display">
           <button type="button" class="text-btn city-btn sel" data-city="boston" aria-pressed="true">Boston</button>
@@ -458,6 +467,8 @@
     var playBtn = document.getElementById('play-btn');
     var playDow = document.getElementById('play-dow');
     var playClock = document.getElementById('play-clock');
+    var playScrub = document.getElementById('play-scrub');
+    var scrubbing = false;
     var embedEl = document.getElementById('embed');
     var fullscreenBtn = document.getElementById('fullscreen-btn');
     var selCity = 'boston';
@@ -774,6 +785,16 @@
         pendingPlaybackToggle = true;
       }
     });
+    // Timeline scrubber (moved up here from the in-map playback bar):
+    // drag to jump the playhead by hour, preserving play/pause state.
+    playScrub.addEventListener('input', function () {
+      scrubbing = true;
+      if (viewerReady && frame.contentWindow) {
+        frame.contentWindow.postMessage(
+          { type: 'seek-playback', hour: Number(playScrub.value) | 0 }, '*');
+      }
+    });
+    playScrub.addEventListener('change', function () { scrubbing = false; });
     // Full screen on the whole embed container: the city buttons, play
     // clock, and month bar chart stay on screen above the map.
     function updateFullscreenBtn() {
@@ -806,6 +827,15 @@
         if (typeof msg.t0 === 'number' && typeof msg.simT === 'number') {
           playDow.textContent = fmtPlayDow(msg.t0 + msg.simT);
           playClock.textContent = fmtPlayClock(msg.t0 + msg.simT);
+        }
+        if (typeof msg.hours === 'number' && msg.hours > 0) {
+          playScrub.max = String(msg.hours - 1);
+          playScrub.disabled = false;
+          // Don't fight the drag: only follow the playhead when the
+          // user is not scrubbing.
+          if (!scrubbing) {
+            playScrub.value = String(Math.max(0, Math.min(msg.hours - 1, Math.floor(msg.simT / 3600))));
+          }
         }
         // Screensaver loop (see advanceToNextMonth): the widget stops
         // at endT = hours*3600 - 1 when playing; a stop short of the

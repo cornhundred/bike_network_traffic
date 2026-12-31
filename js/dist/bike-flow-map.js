@@ -55149,6 +55149,7 @@ function createBikeFlowMap(el, options = {}) {
   playerScrub.title = "Scrub through the month, one hour at a time";
   playerScrub.style.cssText = "flex:1 1 auto;min-width:60px;cursor:pointer;margin:0;";
   playerBar.appendChild(playerScrub);
+  if (options.externalPlayButton) playerScrub.style.display = "none";
   const playerSpeedSel = document.createElement("select");
   playerSpeedSel.title = "Playback speed (1x = one simulated hour per real second)";
   playerSpeedSel.style.cssText = "flex:0 0 auto;font:12px system-ui,sans-serif;border:1px solid #b6bec8;border-radius:4px;background:#fff;color:#1f2937;cursor:pointer;height:26px;";
@@ -56823,10 +56824,13 @@ function createBikeFlowMap(el, options = {}) {
       REAL_RIDE_PLAYBACK_SCALE * (parseFloat(playerSpeedSel.value) || 1)
     );
   });
-  playerScrub.addEventListener("input", () => {
+  const seekPlayback = (simT) => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
-    if (!isValidRidesPayload(p2)) return;
-    realPlayer.simT = (Number(playerScrub.value) | 0) * 3600;
+    if (!isValidRidesPayload(p2)) return false;
+    realPlayer.simT = Math.max(
+      0,
+      Math.min((Number(p2.hours) | 0) * 3600 - 1, Number(simT) || 0)
+    );
     realPlayer.lastFrameTs = 0;
     clearRealRidePool();
     realPlayer.spawnCursor = upperBoundSorted(p2.t, realPlayer.simT);
@@ -56836,6 +56840,10 @@ function createBikeFlowMap(el, options = {}) {
       realPlayer.pendingSeed = true;
     }
     updatePlayerUi();
+    return true;
+  };
+  playerScrub.addEventListener("input", () => {
+    seekPlayback((Number(playerScrub.value) | 0) * 3600);
   });
   let lastValidRidesPayload = null;
   let restartOnNextPayload = false;
@@ -57218,6 +57226,9 @@ function createBikeFlowMap(el, options = {}) {
     requestRestartPlayback: () => {
       restartOnNextPayload = true;
     },
+    // Seek to a simulated hour (0-based, clamped to the payload span),
+    // preserving the playing state. The top-bar scrubber's entry point.
+    seekToHour: (hour) => seekPlayback((Number(hour) | 0) * 3600),
     getPlaybackState: () => {
       const p2 = realRidesCtx.payload || store.rides_payload.get();
       const valid = isValidRidesPayload(p2);

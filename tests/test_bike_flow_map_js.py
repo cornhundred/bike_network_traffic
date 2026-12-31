@@ -155,6 +155,15 @@ def test_station_gaps_layer_under_gaps_toggle():
     assert 'files["station_gaps.parquet"]' in loader
 
 
+def test_seek_to_hour_handle_and_hidden_in_map_scrubber():
+    src = _src()
+    # Shared seek used by the in-map scrubber and the top-bar handle.
+    assert "const seekPlayback = (simT) => {" in src
+    assert "seekToHour: (hour) => seekPlayback((Number(hour) | 0) * 3600)," in src
+    # Embedded (externalPlayButton): the in-map scrubber hides too.
+    assert "if (options.externalPlayButton) playerScrub.style.display = 'none';" in src
+
+
 def test_committed_standalone_bundle_contains_new_code():
     # AGENTS.md invariant: the bundle must be committed with its source.
     dist = DIST.read_text(encoding="utf-8")

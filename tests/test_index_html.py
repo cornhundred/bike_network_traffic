@@ -156,6 +156,20 @@ def test_no_pills_and_what_is_this_is_current():
     assert "createBikeFlowMap" in text
 
 
+def test_timeline_scrubber_beside_play_button():
+    text = INDEX.read_text(encoding="utf-8")
+    # Scrubber lives in the top play group, above the month chart.
+    assert 'id="play-scrub"' in text
+    assert text.index('id="play-scrub"') < text.index('<div class="timeline">')
+    assert 'type="range"' in text
+    script = _script()
+    assert "var playScrub = document.getElementById('play-scrub');" in script
+    assert "{ type: 'seek-playback', hour: Number(playScrub.value) | 0 }" in script
+    # Follows the playhead (max = hours - 1) except while dragging.
+    assert "playScrub.max = String(msg.hours - 1);" in script
+    assert "if (!scrubbing)" in script
+
+
 def test_script_parses():
     if not shutil.which("node"):
         return  # syntax check only where node is available
