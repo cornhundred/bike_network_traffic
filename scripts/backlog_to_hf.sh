@@ -141,6 +141,10 @@ for y, m in list_available_months('$city'):
         $PY scripts/export_infra_coverage.py "$city" "$year" "$m" \
           > /dev/null 2>&1 || log "$ym: infra coverage failed (non-fatal)"
       fi
+      # Proposed new-station locations (needs only routes+stations, so it
+      # runs even for cities without an infra snapshot yet).
+      $PY scripts/export_station_gaps.py "$city" "$year" "$m" \
+        > /dev/null 2>&1 || log "$ym: station gaps failed (non-fatal)"
       rm_raw_month "$city" "${year}${m}"
       publish "$city/$ym"
     done

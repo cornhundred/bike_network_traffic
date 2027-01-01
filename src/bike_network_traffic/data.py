@@ -415,7 +415,10 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     2026-09) are returned as-is — the cached file *is* the CSV. Annual Citi
     Bike archives nest the monthly archives inside the year zip (2020-2023
     bundle one ``YYYYMM-citibike-tripdata.zip`` per month), so nested zips
-    are extracted one level deep and their CSVs collected too.
+    are extracted one level deep and their CSVs collected too. CoGo's
+    2019-06..08 zips ship the trip CSV with *no* extension (member
+    ``201906-cogo-tripdata``); extensionless members whose name contains
+    "tripdata" are extracted as ``<name>.csv``.
     """
     if not zipfile.is_zipfile(archive_path):
         if archive_path.suffix.lower() == ".csv":
@@ -426,7 +429,9 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     if out_dir.suffix == ".csv":  # ".csv.zip" -> strip the .csv too so each archive owns a folder
         out_dir = out_dir.with_suffix("")
     out_dir = out_dir.parent / (out_dir.name + "_extracted")
-    if not out_dir.exists():
+    # Re-extract when a previous run left an empty _extracted dir (e.g. the
+    # extensionless-CSV months above, which extracted nothing before).
+    if not out_dir.exists() or not any(out_dir.glob("*.csv")):
         out_dir.mkdir(parents=True, exist_ok=True)
 
         def _write_csvs(zf: zipfile.ZipFile, dest_dir: Path) -> list[Path]:
@@ -438,12 +443,19 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
                 if not base or name.startswith("__MACOSX/") or base.startswith("._"):
                     continue
                 if name.lower().endswith(".csv"):
-                    with zf.open(name) as src, open(dest_dir / base, "wb") as dst:
-                        dst.write(src.read())
+                    dest = dest_dir / base
                 elif name.lower().endswith(".zip"):
                     nested.append(dest_dir / base)
                     with zf.open(name) as src, open(dest_dir / base, "wb") as dst:
                         dst.write(src.read())
+                    continue
+                elif "." not in base and "tripdata" in base.lower():
+                    # Extensionless trip CSV (CoGo 2019-06..08).
+                    dest = dest_dir / (base + ".csv")
+                else:
+                    continue
+                with zf.open(name) as src, open(dest, "wb") as dst:
+                    dst.write(src.read())
             return nested
 
         with zipfile.ZipFile(zip_path) as zf:

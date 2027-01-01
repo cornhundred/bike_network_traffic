@@ -46,6 +46,24 @@ def test_extract_csvs_nested_monthly_zips(tmp_path):
     ]
 
 
+def test_extract_csvs_extensionless_cogo_member(tmp_path):
+    """CoGo 2019-06..08 zips ship the trip CSV with no extension.
+
+    The extensionless member (plus __MACOSX junk) used to extract
+    nothing, so those three months failed every backlog run and stayed
+    missing on HF. They must land as ``<name>.csv``.
+    """
+    z = tmp_path / "201906-cogo-tripdata.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr("201906-cogo-tripdata", "a,b\n1,2\n")
+        zf.writestr("__MACOSX/._201906-cogo-tripdata", "junk")
+    out = _extract_csvs(z)
+    assert [p.name for p in out] == ["201906-cogo-tripdata.csv"]
+    assert out[0].read_text() == "a,b\n1,2\n"
+    # Second call uses the cache (no re-extraction, same result).
+    assert _extract_csvs(z) == out
+
+
 def test_read_trip_csv_title_case_headers(tmp_path):
     """Early Citi Bike CSVs use Title Case headers + Start/Stop Time."""
     from bike_network_traffic.data import _read_trip_csv

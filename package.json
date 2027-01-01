@@ -7,7 +7,9 @@
     "start": "python3 start_dev_server.py",
     "serve": "python3 -m http.server 8765",
     "build": "npm --prefix js run build",
-    "build:widget": "npm --prefix js run build"
+    "build:widget": "npm --prefix js run build",
+    "update": "sh scripts/monthly_update.sh",
+    "update:dry-run": "sh scripts/monthly_update.sh --dry-run"
   },
   "repository": {
     "type": "git",

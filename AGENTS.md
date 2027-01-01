@@ -206,21 +206,31 @@ which is a poor fit for free-tier runners, and writing to HF from CI needs a
 Everything runs locally on the maintainer's machine (cached OSM graphs,
 `hf` CLI already authenticated) instead:
 
+One command does the whole refresh (`scripts/monthly_update.sh`, wired as
+`npm run update`): monthly infra snapshots → `backlog_to_hf.sh` (exports
+every published month missing on HF, year aggregates, GAPS candidates,
+station-gap proposals, infra coverage; publishes + refreshes registries;
+reclaims local sidecars) → registries rebuilt from HF manifests →
+`sync_data_repo.py --hf` (infra + registries) → if HEAD is ahead of
+`origin/main` and the tree is clean, run the test suite and `git push`
+(pages.yml deploys). Data-only runs need no push — the site fetches the
+HF registries live. Idempotent/resumable; `--no-push` / `--no-infra`
+skip those steps, positional args pick a city subset:
+
 ```bash
-# 1. Preview what's new (published-but-not-yet-exported, per city):
-.venv/bin/python scripts/build_backlog.py nyc --missing-only --dry-run
-# 2. Process everything missing, oldest first, HF as the storage home
-#    (skips months already on HF via a manifest HEAD check; exports sidecars
-#    + demo pages, GAPS + infra coverage, year aggregates, registries,
-#    publishes to HF, commits+pushes demo pages, reclaims local sidecars):
-nohup sh scripts/backlog_to_hf.sh nyc boston dc chicago > /tmp/backlog.log 2>&1 &
-#    Ad-hoc single month instead: build_backlog.py <city> --year Y --month M
-#    --pages-relative (streams from the HF --data-base), then the step-2/3
-#    commands below for that month.
-# 3. Monthly infra snapshot (forward-log; Overpass only, no trip data):
-.venv/bin/python scripts/export_bike_infra.py nyc --month <YYYY-MM>
-.venv/bin/python scripts/sync_data_repo.py --hf --cities nyc
+npm run update -- --dry-run            # preview: published months missing on HF
+npm run update                         # all nine cities (long; background it)
+nohup npm run update > /tmp/monthly_update.log 2>&1 &
+npm run update -- columbus --no-push   # one city, data only
 ```
+
+The pieces remain available individually: `sh scripts/backlog_to_hf.sh
+nyc boston dc chicago` (engine, oldest-first, `MIN_FREE_GB`-guarded),
+`scripts/export_bike_infra.py <city> --month <YYYY-MM>` +
+`scripts/sync_data_repo.py --hf --cities <city>` for an infra-only
+refresh, and `scripts/report_missing_months.py` for the dry-run report
+behind `--dry-run`. Ad-hoc single month: `build_backlog.py <city>
+--year Y --month M --pages-relative` (streams from the HF `--data-base`).
 
 Backfill several months at once with `scripts/build_backlog.py`, which loops
 `export_month_parquet.py` and skips months whose sidecars already exist
