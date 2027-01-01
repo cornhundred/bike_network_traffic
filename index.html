@@ -269,8 +269,11 @@
     gap: 16px;
     margin: 24px 0 8px;
   }
+  /* City cards switch the active city in the main view (like the top
+     CAPITAL city buttons) instead of opening a separate viewer page. */
   .city-card {
-    display: block;
+    appearance: none; font: inherit; text-align: left; cursor: pointer;
+    display: block; width: 100%;
     padding: 18px 20px;
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -285,6 +288,9 @@
     border-color: var(--accent);
     box-shadow: var(--shadow);
   }
+  .city-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .city-card.sel { border-color: #1f77b4; box-shadow: var(--shadow); }
+  .city-card.sel .name { color: #1f77b4; }
   .city-card .swatch {
     display: inline-block;
     width: 12px; height: 12px;
@@ -476,6 +482,7 @@
   (function () {
     // CAPITAL text buttons (selected = blue) replace the old dropdowns.
     var cityBtns = Array.prototype.slice.call(document.querySelectorAll('.city-btn'));
+    var cityCards = Array.prototype.slice.call(document.querySelectorAll('.city-card'));
     var viewBtns = Array.prototype.slice.call(document.querySelectorAll('.view-btn'));
     var playBtn = document.getElementById('play-btn');
     var playDow = document.getElementById('play-dow');
@@ -763,12 +770,25 @@
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       });
     }
+    function switchCity(city) {
+      if (city === selCity) return;
+      selCity = city;
+      markSelected(cityBtns, 'data-city', selCity);
+      markSelected(cityCards, 'data-city', selCity);
+      reloadCity();
+    }
     cityBtns.forEach(function (b) {
       b.addEventListener('click', function () {
-        if (b.getAttribute('data-city') === selCity) return;
-        selCity = b.getAttribute('data-city');
-        markSelected(cityBtns, 'data-city', selCity);
-        reloadCity();
+        switchCity(b.getAttribute('data-city'));
+      });
+    });
+    // City cards behave like the top city buttons: switch the active
+    // city in the main view (keeping the selected month when the new
+    // city publishes it), then bring the view into frame.
+    cityCards.forEach(function (c) {
+      c.addEventListener('click', function () {
+        switchCity(c.getAttribute('data-city'));
+        if (embedEl.scrollIntoView) embedEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
     });
     // MAP|CLUST segmented control: MAP is always visible (always blue),
@@ -1123,51 +1143,51 @@
 <section>
   <h2>All nine cities</h2>
   <div class="city-grid">
-    <a class="city-card" href="viewer.html?city=boston&month=2026-03&view=map">
+    <button type="button" class="city-card sel" data-city="boston" aria-pressed="true">
       <div><span class="swatch" style="background:#0072B2"></span><span class="name">Boston</span></div>
       <div class="system">Bluebikes</div>
       <div class="meta">562 stations · March 2026 · 246k real rides</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=nyc&month=2026-03&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="nyc" aria-pressed="false">
       <div><span class="swatch" style="background:#009E73"></span><span class="name">New York</span></div>
       <div class="system">Citi Bike</div>
       <div class="meta">2,269 stations · March 2026 · full ride month</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=dc&month=2026-03&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="dc" aria-pressed="false">
       <div><span class="swatch" style="background:#D55E00"></span><span class="name">Washington, DC</span></div>
       <div class="system">Capital Bikeshare</div>
       <div class="meta">~700 stations · March 2026 · full ride month</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=chicago&month=2026-03&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="chicago" aria-pressed="false">
       <div><span class="swatch" style="background:#E69F00"></span><span class="name">Chicago</span></div>
       <div class="system">Divvy</div>
       <div class="meta">~1,000 stations · March 2026 · full ride month</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=baywheels&month=2026-11&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="baywheels" aria-pressed="false">
       <div><span class="swatch" style="background:#56B4E9"></span><span class="name">Bay Area</span></div>
       <div class="system">Bay Wheels</div>
       <div class="meta">San Francisco Bay Area · 2018–2026</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=portland&month=2020-08&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="portland" aria-pressed="false">
       <div><span class="swatch" style="background:#CC79A7"></span><span class="name">Portland</span></div>
       <div class="system">BIKETOWN</div>
       <div class="meta">2016–2020 · PBOT pre-Lyft archive</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=columbus&month=2025-02&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="columbus" aria-pressed="false">
       <div><span class="swatch" style="background:#999999"></span><span class="name">Columbus</span></div>
       <div class="system">CoGo</div>
       <div class="meta">2018–2025 archive · frozen</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=losangeles&month=2026-02&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="losangeles" aria-pressed="false">
       <div><span class="swatch" style="background:#E377C2"></span><span class="name">Los Angeles</span></div>
       <div class="system">Metro Bike Share</div>
       <div class="meta">2016–2026 · quarterly archives</div>
-    </a>
-    <a class="city-card" href="viewer.html?city=philadelphia&month=2026-02&view=map">
+    </button>
+    <button type="button" class="city-card" data-city="philadelphia" aria-pressed="false">
       <div><span class="swatch" style="background:#1F77B4"></span><span class="name">Philadelphia</span></div>
       <div class="system">Indego</div>
       <div class="meta">2015–2026 · quarterly archives</div>
-    </a>
+    </button>
   </div>
 </section>
 

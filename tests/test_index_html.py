@@ -269,3 +269,37 @@ def test_compact_player_and_timeline():
     assert "height: 48px;" in text
     assert "height: 64px;" not in text
     assert "padding: 10px 12px 2px;" in text
+
+
+def test_city_cards_switch_in_place_like_top_buttons():
+    text = INDEX.read_text(encoding="utf-8")
+    # Cards are buttons keyed by data-city, not links to viewer.html.
+    assert 'class="city-card' in text
+    assert '<a class="city-card"' not in text
+    assert 'href="viewer.html?city=' not in text
+    for city in (
+        "boston",
+        "nyc",
+        "dc",
+        "chicago",
+        "baywheels",
+        "portland",
+        "columbus",
+        "losangeles",
+        "philadelphia",
+    ):
+        assert f'<button type="button" class="city-card' in text
+        assert f'data-city="{city}" aria-pressed=' in text
+    # Exactly one pre-selected card (Boston, the default city).
+    assert text.count('class="city-card sel"') == 1
+    script = _script()
+    # Cards share the top buttons' switch path (month kept when published).
+    assert (
+        "var cityCards = Array.prototype.slice.call(document.querySelectorAll('.city-card'));"
+        in script
+    )
+    assert "function switchCity(city)" in script
+    assert "markSelected(cityCards, 'data-city', selCity);" in script
+    assert "cityCards.forEach" in script
+    # Clicking a card brings the main view into frame.
+    assert "embedEl.scrollIntoView" in script
