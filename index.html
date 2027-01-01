@@ -83,9 +83,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
-    padding: 10px 14px;
+    padding: 7px 12px;
     border-bottom: 1px solid var(--border);
     font-size: 0.88rem;
     color: var(--fg-muted);
@@ -96,30 +96,32 @@
   /* Playback clock beside the top-bar play button: the simulated
      time of the month, minute by minute (MM-DD HH:MM, UTC wall clock
      like the widget's in-map label). */
-  .play-group { display: inline-flex; align-items: center; gap: 8px; }
+  .play-group { display: inline-flex; align-items: center; gap: 6px; }
   #play-clock {
-    font-size: 0.95rem; font-weight: 700; font-variant-numeric: tabular-nums;
-    white-space: nowrap; color: #1f2937; min-width: 86px;
+    font-size: 0.9rem; font-weight: 700; font-variant-numeric: tabular-nums;
+    white-space: nowrap; color: #1f2937; min-width: 76px;
   }
-  /* Day of the week for the simulated time, beside the clock. */
+  /* Day of the week for the simulated time, beside the clock: sized to
+     its 3-letter label only (no fixed min-width). */
   #play-dow {
-    font-size: 0.95rem; font-weight: 700; white-space: nowrap;
-    color: var(--fg-muted); min-width: 76px;
+    font-size: 0.9rem; font-weight: 700; white-space: nowrap;
+    color: var(--fg-muted);
   }
   /* Timeline scrubber beside the play button (moved up here from the
      in-map playback bar): one hour at a time across the month. */
   #play-scrub {
-    flex: 1 1 180px; min-width: 120px; max-width: 320px;
+    flex: 0 1 130px; min-width: 80px; max-width: 170px;
     cursor: pointer; margin: 0;
   }
-  /* Full-screen button: icon-only, in the control row with the other
-     buttons (blue when active, gray otherwise, like the text buttons). */
-  #fullscreen-btn { font-size: 1.1rem; padding: 4px 8px; }
+  /* Full-screen button: icon-only expand/collapse SVG, in the control
+     row with the other buttons (blue when active, gray otherwise). */
+  #fullscreen-btn { padding: 3px 6px; line-height: 0; }
+  #fullscreen-btn svg { display: block; }
   /* CAPITAL text buttons (Celldega clerk-button style, as in the widget's
      PROTECTED/PAINTED/GAPS toggles): borderless, bold, uppercase; the
      selected city / view is blue, the rest gray. */
   .text-btn {
-    appearance: none; background: none; border: 0; padding: 4px 6px;
+    appearance: none; background: none; border: 0; padding: 3px 5px;
     font: inherit; font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em;
     color: #9aa1a8; cursor: pointer; white-space: nowrap;
   }
@@ -127,14 +129,21 @@
   .text-btn.sel { color: #1f77b4; }
   .text-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .btn-group { display: inline-flex; align-items: center; gap: 2px; }
-  .btn-group + .btn-group { margin-left: 18px; }
+  .btn-group + .btn-group { margin-left: 12px; }
+  /* MAP|CLUST segmented control: one group, divider between the two
+     segments. MAP is always visible (always blue); CLUST toggles the
+     clustergram pane beside it. */
+  .view-seg { gap: 1px; }
+  .view-seg .view-seg-div {
+    color: #c8ccd2; font-weight: 700; user-select: none; line-height: 1;
+  }
   /* Top-bar play/pause: compact CAPITAL text button (clerk style) —
      ">" when paused (gray), "||" when playing (blue). */
   #play-btn {
-    appearance: none; background: none; border: 0; padding: 4px 6px;
+    appearance: none; background: none; border: 0; padding: 3px 5px;
     flex: 0 0 auto; font: inherit; font-weight: 700;
     text-transform: uppercase; letter-spacing: 0.02em;
-    color: #9aa1a8; font-size: 1rem; line-height: 1; cursor: pointer;
+    color: #9aa1a8; font-size: 0.95rem; line-height: 1; cursor: pointer;
     white-space: nowrap;
   }
   #play-btn.playing { color: #1f77b4; }
@@ -144,8 +153,8 @@
   /* Compact speed dropdown beside the scrubber (moved up here from
      the in-map playback bar). */
   #play-speed {
-    flex: 0 0 auto; font: 12px system-ui, sans-serif; height: 26px;
-    padding: 2px 4px; border: 1px solid #b6bec8; border-radius: 4px;
+    flex: 0 0 auto; font: 11px system-ui, sans-serif; height: 24px;
+    padding: 1px 3px; border: 1px solid #b6bec8; border-radius: 4px;
     background: #fff; color: #1f2937; cursor: pointer;
   }
   #play-speed:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -184,7 +193,7 @@
   .timeline {
     border-bottom: 1px solid var(--border);
     background: var(--bg-card);
-    padding: 16px 14px 4px;
+    padding: 10px 12px 2px;
   }
   .tl-scroll {
     overflow-x: auto;
@@ -192,7 +201,7 @@
     scrollbar-width: thin;
     padding-bottom: 2px;
   }
-  .tl-scroll::-webkit-scrollbar { height: 8px; }
+  .tl-scroll::-webkit-scrollbar { height: 6px; }
   .tl-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
   .tl-track {
     display: flex;
@@ -203,20 +212,20 @@
   .tl-year {
     display: flex;
     flex-direction: column;
-    padding: 0 12px;
+    padding: 0 8px;
     border-left: 1px solid var(--border);
   }
   .tl-year:first-child { border-left: 0; padding-left: 2px; }
   .tl-bars {
     display: flex;
     align-items: flex-end;
-    gap: 3px;
-    height: 64px;
+    gap: 2px;
+    height: 48px;
     border-bottom: 1px solid var(--border);
   }
   .tl-bar {
-    width: 10px;
-    min-width: 10px;
+    width: 9px;
+    min-width: 9px;
     border: 0;
     padding: 0;
     border-radius: 2px 2px 0 0;
@@ -234,9 +243,9 @@
   .tl-stub { background: #c8ccd2; }
   .tl-yearlabel {
     align-self: center;
-    margin-top: 7px;
-    padding: 2px 7px;
-    font-size: 0.78rem;
+    margin-top: 5px;
+    padding: 1px 6px;
+    font-size: 0.72rem;
     color: var(--fg-muted);
     user-select: none;
   }
@@ -395,7 +404,7 @@
 <section>
   <h2>Live, in your browser</h2>
   <p>
-    Pick a city and a view: the map is always visible, and <strong>CLUSTERGRAM</strong> adds its
+    Pick a city and a view: the map is always visible, and the <strong>CLUST</strong> toggle adds its
     Celldega Clustergram beside it (<strong>MAP</strong> gives the map the full frame). Both stream
     the full month of data from Parquet sidecars — no kernel attached, all interactions
     (hover, click, slice, ride playback) run in the browser.
@@ -421,23 +430,22 @@
           </select>
         </span>
         <span class="btn-group" role="group" aria-label="Choose a city to display">
-          <button type="button" class="text-btn city-btn sel" data-city="boston" aria-pressed="true">Boston</button>
-          <button type="button" class="text-btn city-btn" data-city="nyc" aria-pressed="false">New York</button>
-          <button type="button" class="text-btn city-btn" data-city="dc" aria-pressed="false">Washington, DC</button>
-          <button type="button" class="text-btn city-btn" data-city="chicago" aria-pressed="false">Chicago</button>
-          <button type="button" class="text-btn city-btn" data-city="baywheels" aria-pressed="false">Bay Area</button>
-          <button type="button" class="text-btn city-btn" data-city="portland" aria-pressed="false">Portland</button>
-          <button type="button" class="text-btn city-btn" data-city="columbus" aria-pressed="false">Columbus</button>
-          <button type="button" class="text-btn city-btn" data-city="losangeles" aria-pressed="false">Los Angeles</button>
-          <button type="button" class="text-btn city-btn" data-city="philadelphia" aria-pressed="false">Philadelphia</button>
+          <button type="button" class="text-btn city-btn sel" data-city="boston" aria-pressed="true" aria-label="Boston">Bos</button>
+          <button type="button" class="text-btn city-btn" data-city="nyc" aria-pressed="false" aria-label="New York">NYC</button>
+          <button type="button" class="text-btn city-btn" data-city="dc" aria-pressed="false" aria-label="Washington, DC">DC</button>
+          <button type="button" class="text-btn city-btn" data-city="chicago" aria-pressed="false" aria-label="Chicago">Chi</button>
+          <button type="button" class="text-btn city-btn" data-city="baywheels" aria-pressed="false" aria-label="Bay Area">Bay</button>
+          <button type="button" class="text-btn city-btn" data-city="portland" aria-pressed="false" aria-label="Portland">Pdx</button>
+          <button type="button" class="text-btn city-btn" data-city="columbus" aria-pressed="false" aria-label="Columbus">Col</button>
+          <button type="button" class="text-btn city-btn" data-city="losangeles" aria-pressed="false" aria-label="Los Angeles">LA</button>
+          <button type="button" class="text-btn city-btn" data-city="philadelphia" aria-pressed="false" aria-label="Philadelphia">Philly</button>
         </span>
-        <span class="btn-group" role="group" aria-label="Choose view mode">
-          <button type="button" class="text-btn view-btn sel" data-view="map" aria-pressed="true">Map</button>
-          <button type="button" class="text-btn view-btn" data-view="linked" aria-pressed="false">Clustergram</button>
+        <span class="btn-group view-seg" role="group" aria-label="Choose view mode">
+          <button type="button" class="text-btn view-btn sel" data-view="map" aria-pressed="true">Map</button><span class="view-seg-div" aria-hidden="true">|</span><button type="button" class="text-btn view-btn" data-view="linked" aria-pressed="false">Clust</button>
         </span>
         <button id="fullscreen-btn" type="button" class="text-btn" aria-pressed="false"
                 title="Full screen: controls, city and month selectors, and map"
-                aria-label="Enter full screen">&#9635;</button>
+                aria-label="Enter full screen"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><line x1="21" y1="3" x2="14" y2="10"/><polyline points="9 21 3 21 3 15"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>
       </span>
     </div>
     <div class="timeline">
@@ -496,7 +504,7 @@
       'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
     var MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June',
       'July', 'August', 'September', 'October', 'November', 'December'];
-    var BAR_MAX_PX = 64; // must match the .tl-bars height in CSS
+    var BAR_MAX_PX = 48; // must match the .tl-bars height in CSS
     var BAR_MIN_PX = 2;
 
     // Registries for the selected city. monthSet: published YYYY-MM -> true.
@@ -763,11 +771,26 @@
         reloadCity();
       });
     });
+    // MAP|CLUST segmented control: MAP is always visible (always blue),
+    // CLUST toggles the clustergram pane beside it. Clicking MAP goes
+    // back to map-only; clicking CLUST toggles linked <-> map.
+    function markViewSelected() {
+      viewBtns.forEach(function (b) {
+        var isClust = b.getAttribute('data-view') === 'linked';
+        var on = isClust ? selView === 'linked' : true;
+        b.classList.toggle('sel', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
     viewBtns.forEach(function (b) {
       b.addEventListener('click', function () {
-        if (b.getAttribute('data-view') === selView) return;
-        selView = b.getAttribute('data-view');
-        markSelected(viewBtns, 'data-view', selView);
+        if (b.getAttribute('data-view') === 'map') {
+          if (selView === 'map') return;
+          selView = 'map';
+        } else {
+          selView = selView === 'linked' ? 'map' : 'linked';
+        }
+        markViewSelected();
         refresh();
       });
     });
@@ -817,13 +840,17 @@
     });
     // Full screen on the whole embed container: the city buttons, play
     // clock, and month bar chart stay on screen above the map.
+    // Expand/collapse icons: diagonal arrows (feather maximize/minimize),
+    // stroke follows the button color (gray, blue when active).
+    var ICON_EXPAND = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><line x1="21" y1="3" x2="14" y2="10"/><polyline points="9 21 3 21 3 15"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    var ICON_COLLAPSE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 3 3 3 3 8"/><line x1="3" y1="3" x2="9" y2="9"/><polyline points="16 21 21 21 21 16"/><line x1="21" y1="21" x2="15" y2="15"/></svg>';
     function updateFullscreenBtn() {
       var on = document.fullscreenElement === embedEl;
       fullscreenBtn.classList.toggle('sel', on);
       fullscreenBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
-      // Icon-only: expand (⛶) to enter, ✕ to exit; the words live in
-      // the accessible label / tooltip.
-      fullscreenBtn.innerHTML = on ? '&#10005;' : '&#9635;';
+      // Icon-only: expand arrows to enter, collapse arrows to exit; the
+      // words live in the accessible label / tooltip.
+      fullscreenBtn.innerHTML = on ? ICON_COLLAPSE : ICON_EXPAND;
       fullscreenBtn.setAttribute('aria-label', on ? 'Exit full screen' : 'Enter full screen');
       fullscreenBtn.title = on
         ? 'Exit full screen'

@@ -49,11 +49,28 @@ def test_capital_city_and_view_text_buttons():
         assert 'class="text-btn city-btn' in text and f'data-city="{city}"' in text
     for view in ("map", "linked"):
         assert f'data-view="{view}"' in text
+    # Compact city labels so all nine fit inline next to the player
+    # (full names live in aria-labels).
+    for label in ("Bos", "NYC", "DC", "Chi", "Bay", "Pdx", "Col", "LA", "Philly"):
+        assert f">{label}</button>" in text
+    assert ">New York</button>" not in text
+    assert ">Washington, DC</button>" not in text
+    assert ">Philadelphia</button>" not in text
+    # MAP|CLUST segmented control: divider between the segments, MAP
+    # pre-selected (always visible), CLUST off until toggled.
+    assert 'class="btn-group view-seg"' in text
+    assert '<span class="view-seg-div" aria-hidden="true">|</span>' in text
+    assert ">Map</button>" in text and ">Clust</button>" in text
+    script = _script()
+    # MAP is always blue; only CLUST toggles with the view.
+    assert "function markViewSelected()" in script
+    assert "var on = isClust ? selView === 'linked' : true;" in script
+    assert "selView = selView === 'linked' ? 'map' : 'linked';" in script
     # Uppercase rendering + blue-when-selected, gray otherwise.
     assert "text-transform: uppercase" in text
     assert ".text-btn.sel { color: #1f77b4; }" in text
     assert ".text-btn {" in text and "color: #9aa1a8" in text
-    # Exactly one pre-selected city and one pre-selected view.
+    # Exactly one pre-selected city and one pre-selected view (MAP).
     assert text.count('class="text-btn city-btn sel"') == 1
     assert text.count('class="text-btn view-btn sel"') == 1
 
@@ -116,10 +133,16 @@ def test_no_season_color_key_and_icon_fullscreen_in_control_row():
     # view buttons (before the timeline), icon-only.
     assert text.index('id="fullscreen-btn"') < text.index('<div class="timeline">')
     assert text.index('id="fullscreen-btn"') > text.index('data-view="linked"')
-    assert 'aria-label="Enter full screen">&#9635;</button>' in text
+    # Icon-only expand arrows (diagonal, feather maximize) in the markup;
+    # the words live in the accessible label / tooltip.
+    assert 'aria-label="Enter full screen">' in text
+    assert 'viewBox="0 0 24 24"' in text
+    assert 'stroke="currentColor"' in text
     assert "Full screen</button>" not in text
     script = _script()
-    assert "fullscreenBtn.innerHTML = on ? '&#10005;' : '&#9635;';" in script
+    assert "var ICON_EXPAND =" in script
+    assert "var ICON_COLLAPSE =" in script
+    assert "fullscreenBtn.innerHTML = on ? ICON_COLLAPSE : ICON_EXPAND;" in script
 
 
 def test_screensaver_advances_to_next_month_and_loops():
@@ -229,3 +252,20 @@ def test_script_parses():
             ["node", "--check", str(path)], capture_output=True, text=True, timeout=30
         )
     assert result.returncode == 0, result.stderr
+
+
+def test_compact_player_and_timeline():
+    text = INDEX.read_text(encoding="utf-8")
+    script = _script()
+    # Player: day-of-week sized to its label (no fixed min-width), scrubber
+    # capped well below the old 320px, speed select trimmed.
+    dow_block = text[text.index("#play-dow {") : text.index("#play-scrub")]
+    assert "min-width" not in dow_block
+    assert "max-width: 320px" not in text
+    assert "flex: 0 1 130px; min-width: 80px; max-width: 170px;" in text
+    assert "height: 24px" in text
+    # Timeline: shorter bars (JS BAR_MAX_PX must match .tl-bars height).
+    assert "var BAR_MAX_PX = 48;" in script
+    assert "height: 48px;" in text
+    assert "height: 64px;" not in text
+    assert "padding: 10px 12px 2px;" in text
