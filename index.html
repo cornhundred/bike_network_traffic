@@ -1151,7 +1151,7 @@
     <a class="city-card" href="viewer.html?city=portland&month=2020-08&view=map">
       <div><span class="swatch" style="background:#CC79A7"></span><span class="name">Portland</span></div>
       <div class="system">BIKETOWN</div>
-      <div class="meta">2016–2020 archive · frozen</div>
+      <div class="meta">2016–2020 · PBOT pre-Lyft archive</div>
     </a>
     <a class="city-card" href="viewer.html?city=columbus&month=2025-02&view=map">
       <div><span class="swatch" style="background:#999999"></span><span class="name">Columbus</span></div>
@@ -1169,6 +1169,23 @@
       <div class="meta">2015–2026 · quarterly archives</div>
     </a>
   </div>
+</section>
+
+<section>
+  <h2>Data sources &amp; attribution</h2>
+  <p>
+    Every city's rides come from that program's publicly published trip CSVs
+    (monthly S3 buckets, or quarterly archives for Los Angeles and
+    Philadelphia). Portland is the exception: BIKETOWN is the Portland
+    Bureau of Transportation's (PBOT) program, operated by Lyft, and its
+    trip-level archive (<code>biketown-tripdata-public</code>) froze in
+    August 2020 — since then PBOT shares Portland data only as aggregates
+    through its
+    <a href="https://public.ridereport.com/pdx">Ride Report dashboard</a>,
+    which is not ingested here. Portland therefore covers 2016–2020 only.
+    Full source and licensing notes for all nine cities:
+    <a href="DATA_SOURCES.md"><strong>DATA_SOURCES.md &rarr;</strong></a>.
+  </p>
 </section>
 
 <section>

@@ -806,7 +806,10 @@ month-addressable). Its 2018-2019 Ford GoBike files use
 **pre-Lyft custom schema** (bare `YYYY_MM.csv` in
 `biketown-tripdata-public`, 2016-07..2020-08, frozen): `_read_biketown_csv`
 maps `StartHub`/`StartDate`+`StartTime` and synthesizes station IDs
-from sorted hub names. CoGo lives in `cogo-sys-data` (2018-02..2025-02;
+from sorted hub names. Post-2020 Portland data is shared only as
+aggregated quarterly MDS metrics via PBOT's Ride Report dashboard
+(© Ride Report, no public license) — never ingest it; attribution and
+the rules for manually added Portland CSVs are in `DATA_SOURCES.md`. CoGo lives in `cogo-sys-data` (2018-02..2025-02;
 the system shut down Feb 2025, domain dead) with a pre-2020 Title-Case
 schema (`Start Time and Date`, `Stop Station Lat/Long`) handled by
 legacy renames. Routing/infra plumbing follows: `_CITY_PLACES` and

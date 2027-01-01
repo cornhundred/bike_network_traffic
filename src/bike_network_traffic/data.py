@@ -154,8 +154,13 @@ CITIES: dict[str, _CitySpec] = {
         label="BIKETOWN (Portland)",
         bucket_url="https://s3.amazonaws.com/biketown-tripdata-public/",
         # Bare CSVs named YYYY_MM.csv (not zips). The archive is frozen:
-        # the bucket's last file is 2020_08.csv (through 9/2020 per the
-        # system-data page); trip data has not been published since.
+        # the bucket's last file is 2020_08.csv; trip data has not been
+        # published as CSVs since. BIKETOWN is PBOT's program, operated
+        # by Lyft; post-2020 data is shared only as aggregated quarterly
+        # MDS metrics via PBOT's Ride Report dashboard
+        # (public.ridereport.com/pdx, © Ride Report, no public license),
+        # so it must NOT be ingested here. Attribution + the rules for
+        # any manually added Portland CSVs live in DATA_SOURCES.md.
         monthly_patterns=("{year}_{month:02d}.csv",),
         aliases=("biketown", "pdx"),
     ),
