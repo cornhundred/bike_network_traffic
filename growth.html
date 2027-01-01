@@ -135,17 +135,18 @@
 (function () {
   var DATA_BASE =
     'https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main';
-  // City colors match the homepage city cards (Okabe-Ito).
+  // East to west (east coast, Midwest, west coast); city colors match
+  // the homepage city cards (Okabe-Ito).
   var CITIES = [
     { id: 'boston', name: 'Boston', color: '#0072B2' },
     { id: 'nyc', name: 'New York', color: '#009E73' },
-    { id: 'dc', name: 'Washington, DC', color: '#D55E00' },
-    { id: 'chicago', name: 'Chicago', color: '#E69F00' },
-    { id: 'baywheels', name: 'Bay Area', color: '#56B4E9' },
-    { id: 'portland', name: 'Portland', color: '#CC79A7' },
-    { id: 'columbus', name: 'Columbus', color: '#999999' },
-    { id: 'losangeles', name: 'Los Angeles', color: '#E377C2' },
     { id: 'philadelphia', name: 'Philadelphia', color: '#1F77B4' },
+    { id: 'dc', name: 'Washington, DC', color: '#D55E00' },
+    { id: 'columbus', name: 'Columbus', color: '#999999' },
+    { id: 'chicago', name: 'Chicago', color: '#E69F00' },
+    { id: 'portland', name: 'Portland', color: '#CC79A7' },
+    { id: 'baywheels', name: 'Bay Area', color: '#56B4E9' },
+    { id: 'losangeles', name: 'Los Angeles', color: '#E377C2' },
   ];
   var MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June',
     'July', 'August', 'September', 'October', 'November', 'December'];
@@ -166,6 +167,7 @@
   };
   var panels = [];   // rebuilt on every render: per-panel hover state
   var lastHoverI = -1;
+  var lastHoverMetric = null;
 
   var els = {
     legend: document.getElementById('legend'),
@@ -332,6 +334,7 @@
   }  function render() {
     panels = [];
     lastHoverI = -1;
+    lastHoverMetric = null;
     tip.style.display = 'none';
     var hasData = state.months.length > 0;
     els.empty.style.display = hasData ? 'none' : 'block';
@@ -452,7 +455,7 @@
       var n = state.months.length;
       var stepX = n > 1 ? (VB_W - PAD.l - PAD.r) / (n - 1) : 1;
       var i = Math.round((xVb - PAD.l) / stepX);
-      showHover(Math.min(Math.max(i, 0), n - 1), e.clientX, e.clientY);
+      showHover(Math.min(Math.max(i, 0), n - 1), e.clientX, e.clientY, metric);
     });
     overlay.addEventListener('mouseleave', hideHover);
     svg.appendChild(overlay);
@@ -461,10 +464,13 @@
       metric: metric, svg: svg, scale: scale,
       plotB: plotB, cross: cross, dots: dots,
     });
-  }  function showHover(i, cx, cy) {
-    if (i !== lastHoverI) {
-      rebuildTip(i);
+  }  function showHover(i, cx, cy, metric) {
+    // Rebuild when the month changes or when the hover moves to a
+    // different panel (the tooltip ranks by that panel's metric).
+    if (i !== lastHoverI || metric !== lastHoverMetric) {
+      rebuildTip(i, metric);
       lastHoverI = i;
+      lastHoverMetric = metric;
     }
     var x = xAt(i);
     panels.forEach(function (p) {
@@ -485,6 +491,7 @@
 
   function hideHover() {
     lastHoverI = -1;
+    lastHoverMetric = null;
     tip.style.display = 'none';
     panels.forEach(function (p) {
       p.cross.style.display = 'none';
@@ -492,15 +499,27 @@
     });
   }
 
-  function rebuildTip(i) {
+  function rebuildTip(i, metric) {
     var ym = state.months[i];
     tip.textContent = '';
     var title = document.createElement('div');
     title.className = 'tip-title';
     title.textContent = MONTH_FULL[Number(ym.slice(5, 7)) - 1] + ' ' + ym.slice(0, 4);
     tip.appendChild(title);
-    CITIES.forEach(function (c) {
-      if (state.hidden[c.id]) return;
+    // Ranked by the hovered panel's metric for this month (highest
+    // first; cities without a value go last, keeping east-to-west
+    // order among themselves). Each row still shows all three metrics.
+    var ranked = CITIES.map(function (c, idx) {
+      return { c: c, idx: idx, rank: metricAt(c.id, metric, ym) };
+    }).filter(function (r) { return !state.hidden[r.c.id]; })
+      .sort(function (a, b) {
+        if (a.rank === null && b.rank === null) return a.idx - b.idx;
+        if (a.rank === null) return 1;
+        if (b.rank === null) return -1;
+        return b.rank - a.rank || a.idx - b.idx;
+      });
+    ranked.forEach(function (entry) {
+      var c = entry.c;
       var st = metricAt(c.id, 'stations', ym);
       var rd = metricAt(c.id, 'rides', ym);
       var pr = metricAt(c.id, 'protected', ym);

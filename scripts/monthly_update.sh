@@ -33,7 +33,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PY=.venv/bin/python
-ALL_CITIES="boston nyc dc chicago baywheels portland columbus losangeles philadelphia"
+ALL_CITIES="boston nyc philadelphia dc columbus chicago portland baywheels losangeles"
 DRY_RUN=0
 PUSH=1
 INFRA=1

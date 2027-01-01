@@ -34,7 +34,7 @@ PY=.venv/bin/python
 HF_REPO=cornhundred/bike_network_traffic_data
 HF_BASE="https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"
 MIN_FREE_GB=${MIN_FREE_GB:-8}
-CITIES=${*:-"boston dc chicago nyc"}
+CITIES=${*:-"boston nyc dc chicago"}
 
 log() { echo "[backlog $(date -u '+%F %T')] $*"; }
 

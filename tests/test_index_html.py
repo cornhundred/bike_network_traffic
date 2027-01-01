@@ -288,7 +288,7 @@ def test_city_cards_switch_in_place_like_top_buttons():
         "losangeles",
         "philadelphia",
     ):
-        assert f'<button type="button" class="city-card' in text
+        assert '<button type="button" class="city-card' in text
         assert f'data-city="{city}" aria-pressed=' in text
     # Exactly one pre-selected card (Boston, the default city).
     assert text.count('class="city-card sel"') == 1
@@ -303,3 +303,36 @@ def test_city_cards_switch_in_place_like_top_buttons():
     assert "cityCards.forEach" in script
     # Clicking a card brings the main view into frame.
     assert "embedEl.scrollIntoView" in script
+
+
+def test_cities_ordered_east_to_west():
+    text = INDEX.read_text(encoding="utf-8")
+    expected = [
+        "boston",
+        "nyc",
+        "philadelphia",
+        "dc",
+        "columbus",
+        "chicago",
+        "portland",
+        "baywheels",
+        "losangeles",
+    ]
+    # Top CAPITAL city buttons.
+    top = re.findall(r'class="text-btn city-btn[^"]*" data-city="([a-z]+)"', text)
+    assert top == expected
+    # City cards grid.
+    cards = re.findall(r'class="city-card[^"]*" data-city="([a-z]+)"', text)
+    assert cards == expected
+    # Growth CITIES array (legend + coverage order follow it).
+    ids = re.findall(r"\{ id: '([a-z]+)', name:", _script())
+    assert ids == expected
+
+
+def test_growth_tooltip_ranks_by_metric_value():
+    script = _script()
+    # The homepage chart tooltip sorts cities by the hovered metric's
+    # value for the hovered month, highest first, nulls last.
+    assert "function gpTipHtml(ym, metric)" in script
+    assert "return b.v - a.v || a.idx - b.idx;" in script
+    assert "if (a.v == null) return 1;" in script

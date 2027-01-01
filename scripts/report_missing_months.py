@@ -27,16 +27,17 @@ from collections.abc import Callable
 _DEFAULT_HF_BASE = (
     "https://huggingface.co/datasets/cornhundred/bike_network_traffic_data/resolve/main"
 )
+# East to west: east coast, then the Midwest, then the west coast.
 _ALL_CITIES = (
     "boston",
     "nyc",
-    "dc",
-    "chicago",
-    "baywheels",
-    "portland",
-    "columbus",
-    "losangeles",
     "philadelphia",
+    "dc",
+    "columbus",
+    "chicago",
+    "portland",
+    "baywheels",
+    "losangeles",
 )
 
 

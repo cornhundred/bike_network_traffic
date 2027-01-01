@@ -80,6 +80,20 @@ class _CitySpec:
 
 
 CITIES: dict[str, _CitySpec] = {
+    "boston": _CitySpec(
+        key="boston",
+        label="Bluebikes (Boston)",
+        bucket_url="https://s3.amazonaws.com/hubway-data/",
+        monthly_patterns=(
+            "{year}{month:02d}-bluebikes-tripdata.csv.zip",
+            "{year}{month:02d}-bluebikes-tripdata.zip",
+            "{year}{month:02d}-hubway-tripdata.zip",
+            # Bluebikes published 2026-09 as a bare .csv (no zip) — keep the
+            # fallback last so zipped months are unaffected.
+            "{year}{month:02d}-bluebikes-tripdata.csv",
+        ),
+        aliases=("bluebikes", "hubway"),
+    ),
     "nyc": _CitySpec(
         key="nyc",
         label="Citi Bike (NYC)",
@@ -95,21 +109,22 @@ CITIES: dict[str, _CitySpec] = {
         # month's CSV; monthly zips only start in 2024.
         annual_patterns=("{year}-citibike-tripdata.zip",),
     ),
-    "boston": _CitySpec(
-        key="boston",
-        label="Bluebikes (Boston)",
-        bucket_url="https://s3.amazonaws.com/hubway-data/",
-        monthly_patterns=(
-            "{year}{month:02d}-bluebikes-tripdata.csv.zip",
-            "{year}{month:02d}-bluebikes-tripdata.zip",
-            "{year}{month:02d}-hubway-tripdata.zip",
-            # Bluebikes published 2026-09 as a bare .csv (no zip) — keep the
-            # fallback last so zipped months are unaffected.
-            "{year}{month:02d}-bluebikes-tripdata.csv",
-        ),
-        aliases=("bluebikes", "hubway"),
-    ),
-    "dc": _CitySpec(
+    # Quarterly Revolution BTS cities. Both data pages share anonymized
+    # trip data "with the public" and explicitly invite re-use/combining
+    # ("Toss it, flip it, turn it inside out, combine it with your own or
+    # someone else's data!"); no formal license or attribution requirement
+    # is stated. Raw quarter files stay in the local trip cache only —
+    # the HF dataset receives derived aggregates (OD counts, routes).
+    "philadelphia": _CitySpec(
+        key="philadelphia",
+        label="Indego (Philadelphia)",
+        bucket_url="",  # quarterly WordPress uploads; see quarter_urls.py
+        monthly_patterns=(),
+        aliases=("indego", "philly", "phl"),
+        quarterly=True,
+        quarter_urls=INDEGO_QUARTER_URLS,
+        station_table_url=INDEGO_STATION_TABLE_URL,
+    ),    "dc": _CitySpec(
         key="dc",
         label="Capital Bikeshare (DC)",
         bucket_url="https://s3.amazonaws.com/capitalbikeshare-data/",
@@ -119,6 +134,24 @@ CITIES: dict[str, _CitySpec] = {
         ),
         aliases=("washington", "capitalbikeshare", "capital_bikeshare"),
     ),
+    "columbus": _CitySpec(
+        key="columbus",
+        label="CoGo (Columbus)",
+        bucket_url="https://s3.amazonaws.com/cogo-sys-data/",
+        # Monthly zips 2018-02 .. 2025-02; the system shut down in Feb 2025
+        # (last published month), so this is a frozen archive too.
+        monthly_patterns=(
+            "{year}{month:02d}-cogo-tripdata.zip",
+            "{year}{month:02d}-cogo-tripdata.csv",
+        ),
+        aliases=("cogo", "columbus_oh"),
+    ),
+    # Quarterly Revolution BTS cities. Both data pages share anonymized
+    # trip data "with the public" and explicitly invite re-use/combining
+    # ("Toss it, flip it, turn it inside out, combine it with your own or
+    # someone else's data!"); no formal license or attribution requirement
+    # is stated. Raw quarter files stay in the local trip cache only —
+    # the HF dataset receives derived aggregates (OD counts, routes).
     "chicago": _CitySpec(
         key="chicago",
         label="Divvy (Chicago)",
@@ -128,6 +161,21 @@ CITIES: dict[str, _CitySpec] = {
             "{year}{month:02d}-divvy-tripdata.csv",
         ),
         aliases=("divvy",),
+    ),
+    "portland": _CitySpec(
+        key="portland",
+        label="BIKETOWN (Portland)",
+        bucket_url="https://s3.amazonaws.com/biketown-tripdata-public/",
+        # Bare CSVs named YYYY_MM.csv (not zips). The archive is frozen:
+        # the bucket's last file is 2020_08.csv; trip data has not been
+        # published as CSVs since. BIKETOWN is PBOT's program, operated
+        # by Lyft; post-2020 data is shared only as aggregated quarterly
+        # MDS metrics via PBOT's Ride Report dashboard
+        # (public.ridereport.com/pdx, © Ride Report, no public license),
+        # so it must NOT be ingested here. Attribution + the rules for
+        # any manually added Portland CSVs live in DATA_SOURCES.md.
+        monthly_patterns=("{year}_{month:02d}.csv",),
+        aliases=("biketown", "pdx"),
     ),
     "baywheels": _CitySpec(
         key="baywheels",
@@ -149,39 +197,6 @@ CITIES: dict[str, _CitySpec] = {
         # tripdata.csv.zip (not month-addressable), so monthly coverage
         # starts 2018-01 and no annual_patterns fallback is wired up.
     ),
-    "portland": _CitySpec(
-        key="portland",
-        label="BIKETOWN (Portland)",
-        bucket_url="https://s3.amazonaws.com/biketown-tripdata-public/",
-        # Bare CSVs named YYYY_MM.csv (not zips). The archive is frozen:
-        # the bucket's last file is 2020_08.csv; trip data has not been
-        # published as CSVs since. BIKETOWN is PBOT's program, operated
-        # by Lyft; post-2020 data is shared only as aggregated quarterly
-        # MDS metrics via PBOT's Ride Report dashboard
-        # (public.ridereport.com/pdx, © Ride Report, no public license),
-        # so it must NOT be ingested here. Attribution + the rules for
-        # any manually added Portland CSVs live in DATA_SOURCES.md.
-        monthly_patterns=("{year}_{month:02d}.csv",),
-        aliases=("biketown", "pdx"),
-    ),
-    "columbus": _CitySpec(
-        key="columbus",
-        label="CoGo (Columbus)",
-        bucket_url="https://s3.amazonaws.com/cogo-sys-data/",
-        # Monthly zips 2018-02 .. 2025-02; the system shut down in Feb 2025
-        # (last published month), so this is a frozen archive too.
-        monthly_patterns=(
-            "{year}{month:02d}-cogo-tripdata.zip",
-            "{year}{month:02d}-cogo-tripdata.csv",
-        ),
-        aliases=("cogo", "columbus_oh"),
-    ),
-    # Quarterly Revolution BTS cities. Both data pages share anonymized
-    # trip data "with the public" and explicitly invite re-use/combining
-    # ("Toss it, flip it, turn it inside out, combine it with your own or
-    # someone else's data!"); no formal license or attribution requirement
-    # is stated. Raw quarter files stay in the local trip cache only —
-    # the HF dataset receives derived aggregates (OD counts, routes).
     "losangeles": _CitySpec(
         key="losangeles",
         label="Metro Bike Share (Los Angeles)",
@@ -192,16 +207,7 @@ CITIES: dict[str, _CitySpec] = {
         quarter_urls=LA_QUARTER_URLS,
         station_table_url=LA_STATION_TABLE_URL,
     ),
-    "philadelphia": _CitySpec(
-        key="philadelphia",
-        label="Indego (Philadelphia)",
-        bucket_url="",  # quarterly WordPress uploads; see quarter_urls.py
-        monthly_patterns=(),
-        aliases=("indego", "philly", "phl"),
-        quarterly=True,
-        quarter_urls=INDEGO_QUARTER_URLS,
-        station_table_url=INDEGO_STATION_TABLE_URL,
-    ),
+
 }
 
 

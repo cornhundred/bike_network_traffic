@@ -18,7 +18,7 @@ cd "$(dirname "$0")/.."
 PY=.venv/bin/python
 MIN_FREE_GB=${MIN_FREE_GB:-6}
 FROM=${FROM:-2025-01}
-CITIES=${CITIES:-"boston dc chicago nyc"}
+CITIES=${CITIES:-"boston nyc dc chicago"}
 # Committed pages stream the processed dataset from the HF dataset mirror
 # (302 -> signed CDN URL, CORS `*` + range requests). Set DATA_BASE='' for
 # legacy page-relative sidecars.
