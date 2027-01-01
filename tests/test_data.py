@@ -337,6 +337,42 @@ def test_restrict_to_months_filters_quarter_to_requested_months():
     assert len(_restrict_to_months(trips, 2026, (1, 2, 3))) == 3
 
 
+def test_get_bike_data_filters_cumulative_cogo_first_file(tmp_path, monkeypatch):
+    """CoGo's 2018-02 zip is a cumulative dump (2013-07..2018-02).
+
+    A month request must return only that month's trips — without the
+    filter, 216k history rows were exported as "2018-02" (181k rides,
+    30x any other month, squashing every other timeline bar).
+    """
+    from bike_network_traffic import data as data_mod
+
+    csv_path = tmp_path / "201802-cogo-tripdata.csv"
+    csv_path.write_text(
+        '"Start Time and Date","Stop Time and Date","Start Station ID",'
+        '"Start Station Name","Start Station Lat","Start Station Long",'
+        '"Stop Station ID","Stop Station Name","Stop Station Lat",'
+        '"Stop Station Long","Bike ID","User Type","Gender","Year of Birth"\n'
+        '"7/28/2013 14:50:53","7/28/2013 15:22:30","30","Parsons Ave & Oak St",'
+        '"39.963218","-82.981326","24","High St & 2nd Ave","39.98271","-83.003259",'
+        '"287","Customer","0",""\n'
+        '"6/1/2017 10:00:00","6/1/2017 10:30:00","30","Parsons Ave & Oak St",'
+        '"39.963218","-82.981326","24","High St & 2nd Ave","39.98271","-83.003259",'
+        '"287","Customer","0",""\n'
+        '"2/15/2018 10:00:00","2/15/2018 10:30:00","30","Parsons Ave & Oak St",'
+        '"39.963218","-82.981326","24","High St & 2nd Ave","39.98271","-83.003259",'
+        '"287","Customer","0",""\n'
+    )
+    monkeypatch.setattr(
+        data_mod,
+        "_download_month_csvs",
+        lambda spec, year, m, cache, progress=False: [csv_path],
+    )
+    ds = data_mod.get_bike_data("columbus", 2018, 2, cache_dir=tmp_path, return_trips=True)
+    assert len(ds.trips) == 1
+    assert str(ds.trips.iloc[0]["start_time"]) == "2018-02-15 10:00:00"
+    assert ds.months == (2,)
+
+
 def test_read_trip_csv_cogo_point_locations(tmp_path):
     """CoGo 2018-03..2020-03: coords as "lat,lng" pairs, no lat/lng columns."""
     from bike_network_traffic.data import _read_trip_csv

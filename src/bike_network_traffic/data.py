@@ -1030,9 +1030,11 @@ def get_bike_data(
     trips = pd.concat(
         (_read_trip_csv(p, spec=spec, cache_dir=cache) for p in csv_paths), ignore_index=True
     )
-    if spec.quarterly:
-        # Quarter files hold three months; keep only the requested ones.
-        trips = _restrict_to_months(trips, year, months)
+    # Keep only the requested (year, months). Quarterly files hold three
+    # months, and some monthly files are cumulative dumps — CoGo's
+    # 2018-02 file runs 2013-07..2018-02, so without this filter its
+    # 216k rows (mostly pre-2018 history) were exported as one month.
+    trips = _restrict_to_months(trips, year, months)
 
     stations = build_stations(trips)
     transition_prob = build_transition_prob(trips)
