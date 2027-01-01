@@ -35,8 +35,18 @@ def test_no_dropdowns_in_top_bar():
 
 def test_capital_city_and_view_text_buttons():
     text = INDEX.read_text(encoding="utf-8")
-    for city in ("boston", "nyc", "dc", "chicago"):
-        assert f'class="text-btn city-btn' in text and f'data-city="{city}"' in text
+    for city in (
+        "boston",
+        "nyc",
+        "dc",
+        "chicago",
+        "baywheels",
+        "portland",
+        "columbus",
+        "losangeles",
+        "philadelphia",
+    ):
+        assert 'class="text-btn city-btn' in text and f'data-city="{city}"' in text
     for view in ("map", "linked"):
         assert f'data-view="{view}"' in text
     # Uppercase rendering + blue-when-selected, gray otherwise.
@@ -187,7 +197,7 @@ def test_no_year_slider_under_month_chart():
     # (removed for compactness; the native scroller stays).
     text = INDEX.read_text(encoding="utf-8")
     assert 'id="tl-scrub"' not in text
-    assert '.tl-slider-bar' not in text
+    assert ".tl-slider-bar" not in text
     assert "tlScrub" not in _script()
     assert "updateTlSlider" not in _script()
 

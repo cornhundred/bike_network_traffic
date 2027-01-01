@@ -57,11 +57,20 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 # OSM place queries used by ``build_city_graph``.
+# Bay Wheels spans SF + East Bay + San José; a single place query cannot
+# cover all of it, so the graph is built for San Francisco (the core of
+# the system) and East Bay / San José stations simply fail to snap and
+# drop out of routing, as with any out-of-area station.
 _CITY_PLACES: dict[str, str] = {
     "nyc": "New York City, New York, USA",
     "boston": "Boston, Massachusetts, USA",
     "dc": "Washington, District of Columbia, USA",
     "chicago": "Chicago, Illinois, USA",
+    "baywheels": "San Francisco, California, USA",
+    "portland": "Portland, Oregon, USA",
+    "columbus": "Columbus, Ohio, USA",
+    "losangeles": "Los Angeles, California, USA",
+    "philadelphia": "Philadelphia, Pennsylvania, USA",
 }
 
 # Bump when the cached-graph pickle format changes; stale caches are rebuilt.

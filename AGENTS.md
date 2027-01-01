@@ -157,6 +157,13 @@ nohup sh scripts/backlog_to_hf.sh boston dc chicago nyc > /tmp/backlog.log 2>&1 
 
 # Month registry for the homepage dropdown (data/<city>/months.json):
 .venv/bin/python scripts/write_month_registry.py [city ...]
+# Monotonic union (local sidecars/demo pages + previous registry +
+# rides.json keys + HF months.json): a local-only scan collapsed the
+# five new cities' registries to a few months after their sidecars were
+# reclaimed to HF (Bay Wheels 2026-only, Portland three 2019 months);
+# the union restores all 106/50/82/123/138 months. Re-ran + re-uploaded
+# via sync_data_repo.py --hf on Jan 1, 2027 — all nine months.json now
+# match their rides.json exactly.
 
 # Per-month metric registry (data/<city>/rides.json: n_rides + station counts
 # from each month's manifest — drives the homepage timeline bar lengths and
@@ -774,6 +781,35 @@ state in HTML:
   (prints first-route + full-load timings).
 - In this environment, multi-line heredocs via the shell get mangled — write
   patch scripts to a file and run them instead.
+
+## Tier 1 expansion (Dec 2026) — seven cities
+
+`data.py` now carries **baywheels**, **portland** (BIKETOWN), and
+**columbus** (CoGo) alongside the original four — verified against live
+buckets, not the guide's claims. Bay Wheels is the only live one:
+`baywheels-data`, 106 monthly keys 2018-01..2026-11 (no 2020-04; the
+2017 annual zip holds a single whole-year CSV and is not
+month-addressable). Its 2018-2019 Ford GoBike files use
+`start_time`/`end_time` + snake_case `start_station_latitude` (now in
+`_LEGACY_RENAME`); 2026-09 is a `lyftbikes` file and 2022-11 a typo'd
+`baywheeels` file — both patterns are in the spec. BIKETOWN is a
+**pre-Lyft custom schema** (bare `YYYY_MM.csv` in
+`biketown-tripdata-public`, 2016-07..2020-08, frozen): `_read_biketown_csv`
+maps `StartHub`/`StartDate`+`StartTime` and synthesizes station IDs
+from sorted hub names. CoGo lives in `cogo-sys-data` (2018-02..2025-02;
+the system shut down Feb 2025, domain dead) with a pre-2020 Title-Case
+schema (`Start Time and Date`, `Stop Station Lat/Long`) handled by
+legacy renames. Routing/infra plumbing follows: `_CITY_PLACES` and
+`_CITY_BBOX` entries for all three (Bay Wheels graph is SF-only; East
+Bay/San José stations drop from routing). Homepage/growth city lists
+include all seven; backfill new cities with
+`scripts/build_backlog.py <city> --all --pages-relative` (frozen
+archives: one pass, then done). Tier 2 Phase 1 (Indego, LA Metro) is
+implemented: `quarterly` `_CitySpec`s with exact WordPress upload URLs
+in `quarter_urls.py`, station names joined from each city's station
+table (`_read_quarterly_csv`), months filtered out of quarter files by
+`start_time`. Phase 2 (Austin, POGOH, BIXI) is planned but not
+implemented — see `TIER2_EXPANSION_PLAN.md`.
 
 ## Deployment
 

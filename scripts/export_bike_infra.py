@@ -50,6 +50,15 @@ _CITY_BBOX: dict[str, str] = {
     "nyc": "-74.05,40.55,-73.85,40.89",
     "dc": "-77.12,38.80,-76.90,38.99",
     "chicago": "-87.80,41.64,-87.52,42.02",
+    # Bay Wheels: SF + East Bay + San José corridor (matches the
+    # baywheels-data service area; the routing graph is SF-only, but the
+    # infra bookends cover every station).
+    "baywheels": "-122.55,37.30,-121.75,37.85",
+    "portland": "-122.75,45.45,-122.55,45.62",
+    "columbus": "-83.15,39.90,-82.85,40.05",
+    # Metro Bike Share spans DTLA / Pasadena / Venice / Port of LA.
+    "losangeles": "-118.60,33.70,-118.00,34.35",
+    "philadelphia": "-75.30,39.85,-74.95,40.10",
 }
 
 _OVERPASS_URL = "https://overpass-api.de/api/interpreter"

@@ -477,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
         "city",
-        help="one of: nyc, boston, dc, chicago (or aliases); 'synth' with --synthetic",
+        help="one of: nyc, boston, dc, chicago, baywheels, portland, columbus (or aliases); 'synth' with --synthetic",
     )
     ap.add_argument("year", type=int)
     ap.add_argument("month", type=int)

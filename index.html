@@ -345,7 +345,7 @@
     Bikeshare DC, Divvy Chicago) publishes monthly trip CSVs to a public S3 bucket. This
     project turns one month of trips into a <em>destination-probability matrix</em> — for
     every origin station, the probability distribution over its destinations — and visualizes
-    it as a Celldega clustergram linked to a deck.gl map of the stations. Across all four
+    it as a Celldega clustergram linked to a deck.gl map of the stations. Across all nine
     systems and every published month, the processed dataset currently holds
     <strong data-total-rides-count>&hellip;</strong> rides in total. The processed ride
     data is stored on
@@ -425,6 +425,11 @@
           <button type="button" class="text-btn city-btn" data-city="nyc" aria-pressed="false">New York</button>
           <button type="button" class="text-btn city-btn" data-city="dc" aria-pressed="false">Washington, DC</button>
           <button type="button" class="text-btn city-btn" data-city="chicago" aria-pressed="false">Chicago</button>
+          <button type="button" class="text-btn city-btn" data-city="baywheels" aria-pressed="false">Bay Area</button>
+          <button type="button" class="text-btn city-btn" data-city="portland" aria-pressed="false">Portland</button>
+          <button type="button" class="text-btn city-btn" data-city="columbus" aria-pressed="false">Columbus</button>
+          <button type="button" class="text-btn city-btn" data-city="losangeles" aria-pressed="false">Los Angeles</button>
+          <button type="button" class="text-btn city-btn" data-city="philadelphia" aria-pressed="false">Philadelphia</button>
         </span>
         <span class="btn-group" role="group" aria-label="Choose view mode">
           <button type="button" class="text-btn view-btn sel" data-view="map" aria-pressed="true">Map</button>
@@ -879,6 +884,11 @@
       { id: 'nyc', name: 'New York', color: '#009E73', pop: 8804190 },
       { id: 'dc', name: 'Washington, DC', color: '#D55E00', pop: 689545 },
       { id: 'chicago', name: 'Chicago', color: '#E69F00', pop: 2746382 },
+      { id: 'baywheels', name: 'Bay Area', color: '#56B4E9', pop: 873965 },
+      { id: 'portland', name: 'Portland', color: '#CC79A7', pop: 635410 },
+      { id: 'columbus', name: 'Columbus', color: '#999999', pop: 898456 },
+      { id: 'losangeles', name: 'Los Angeles', color: '#E377C2', pop: 3898747 },
+      { id: 'philadelphia', name: 'Philadelphia', color: '#1F77B4', pop: 1603079 },
     ];
     var growthData = {};   // city -> {rides:{ym:n}, stations:{ym:n}}
     var growthMonths = []; // union of published months, oldest first
@@ -1048,7 +1058,7 @@
         growthMonths = Object.keys(seen).sort();
         renderGrowthLegend();
         renderGrowth();
-        // Aggregate ride total across all four cities (every published
+        // Aggregate ride total across all cities (every published
         // month in each rides.json) for the header + "What is this?" text.
         // Computed live from the registries, so new months update it
         // automatically; the placeholders stay as-is if a fetch fails.
@@ -1072,7 +1082,7 @@
           var line = document.querySelector('[data-total-rides-line]');
           if (line) {
             line.innerHTML = '<strong>' + totalRides.toLocaleString('en-US') +
-              ' rides</strong> processed across four cities and ' + totalMonths +
+              ' rides</strong> processed across ' + CITIES.length + ' cities and ' + totalMonths +
               ' published months (' + breakdown.join(' &middot; ') + ')';
             line.hidden = false;
           }
@@ -1084,7 +1094,7 @@
 </script>
 
 <section>
-  <h2>All four cities</h2>
+  <h2>All nine cities</h2>
   <div class="city-grid">
     <a class="city-card" href="viewer.html?city=boston&month=2026-03&view=map">
       <div><span class="swatch" style="background:#0072B2"></span><span class="name">Boston</span></div>
@@ -1106,14 +1116,41 @@
       <div class="system">Divvy</div>
       <div class="meta">~1,000 stations · March 2026 · full ride month</div>
     </a>
+    <a class="city-card" href="viewer.html?city=baywheels&month=2026-11&view=map">
+      <div><span class="swatch" style="background:#56B4E9"></span><span class="name">Bay Area</span></div>
+      <div class="system">Bay Wheels</div>
+      <div class="meta">San Francisco Bay Area · 2018–2026</div>
+    </a>
+    <a class="city-card" href="viewer.html?city=portland&month=2020-08&view=map">
+      <div><span class="swatch" style="background:#CC79A7"></span><span class="name">Portland</span></div>
+      <div class="system">BIKETOWN</div>
+      <div class="meta">2016–2020 archive · frozen</div>
+    </a>
+    <a class="city-card" href="viewer.html?city=columbus&month=2025-02&view=map">
+      <div><span class="swatch" style="background:#999999"></span><span class="name">Columbus</span></div>
+      <div class="system">CoGo</div>
+      <div class="meta">2018–2025 archive · frozen</div>
+    </a>
+    <a class="city-card" href="viewer.html?city=losangeles&month=2026-02&view=map">
+      <div><span class="swatch" style="background:#E377C2"></span><span class="name">Los Angeles</span></div>
+      <div class="system">Metro Bike Share</div>
+      <div class="meta">2016–2026 · quarterly archives</div>
+    </a>
+    <a class="city-card" href="viewer.html?city=philadelphia&month=2026-02&view=map">
+      <div><span class="swatch" style="background:#1F77B4"></span><span class="name">Philadelphia</span></div>
+      <div class="system">Indego</div>
+      <div class="meta">2015–2026 · quarterly archives</div>
+    </a>
   </div>
 </section>
 
 <section>
-  <h2>Network growth across the four cities</h2>
+  <h2>Network growth across the nine cities</h2>
   <p>
-    Station counts and monthly rides for Boston, New York, Washington DC, and Chicago,
-    2015&ndash;present, from the processed registries (<code>rides.json</code>). Per-capita
+    Station counts and monthly rides for Boston, New York, Washington DC, Chicago,
+    the Bay Area, Portland, Columbus, Los Angeles, and Philadelphia, 2015&ndash;present,
+    from the processed
+    registries (<code>rides.json</code>). Per-capita
     uses each city's resident population (2020 U.S. census). Hover for exact values;
     toggle cities in the legend. Full charts on the <a href="growth.html">growth page &rarr;</a>.
   </p>

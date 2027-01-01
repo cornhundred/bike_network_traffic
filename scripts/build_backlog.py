@@ -123,7 +123,7 @@ def _select_months(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("city", help="one of: nyc, boston, dc, chicago (or aliases)")
+    ap.add_argument("city", help="one of: nyc, boston, dc, chicago, baywheels, portland, columbus (or aliases)")
     ap.add_argument("--last", type=int, default=None, metavar="N",
                     help="the N most recent published months")
     ap.add_argument("--from", dest="from_ym", default=None, metavar="YYYY-MM",

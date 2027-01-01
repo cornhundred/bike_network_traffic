@@ -1,7 +1,9 @@
 """Fetch bike-share trip data from public S3 buckets and build Celldega-ready tables.
 
-The four supported cities each publish monthly trip CSVs as zip archives in a public
-S3 bucket. This module wraps that with a tiny API:
+Nine supported cities publish trip CSVs in public S3 buckets (monthly zips
+or bare CSVs, for BIKETOWN) or, for the two Revolution BTS cities
+(Los Angeles, Philadelphia), one zipped CSV per quarter from WordPress
+uploads. This module wraps that with a tiny API:
 
 >>> from bike_network_traffic import get_bike_data
 >>> ds = get_bike_data("nyc", year=2026, month=3)        # one month
@@ -25,9 +27,16 @@ import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from bike_network_traffic.quarter_urls import (
+    INDEGO_QUARTER_URLS,
+    INDEGO_STATION_TABLE_URL,
+    LA_QUARTER_URLS,
+    LA_STATION_TABLE_URL,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -60,6 +69,14 @@ class _CitySpec:
     # Bike: 2013-citibike-tripdata.zip ... 2023-citibike-tripdata.zip).
     # Fallback when no monthly archive exists for (year, month).
     annual_patterns: tuple[str, ...] = ()
+    # Quarterly (Revolution BTS) cities publish one zipped CSV per quarter
+    # from WordPress uploads with irregular filenames — exact URLs live in
+    # ``quarter_urls.py`` — plus a station-table CSV (trip files carry
+    # station *ids* only, so names come from the table). Monthly requests
+    # download the quarter once and filter by start_time.
+    quarterly: bool = False
+    quarter_urls: dict[tuple[int, int], str] = field(default_factory=dict)
+    station_table_url: str = ""
 
 
 CITIES: dict[str, _CitySpec] = {
@@ -111,6 +128,74 @@ CITIES: dict[str, _CitySpec] = {
             "{year}{month:02d}-divvy-tripdata.csv",
         ),
         aliases=("divvy",),
+    ),
+    "baywheels": _CitySpec(
+        key="baywheels",
+        label="Bay Wheels (SF Bay Area)",
+        bucket_url="https://s3.amazonaws.com/baywheels-data/",
+        monthly_patterns=(
+            "{year}{month:02d}-baywheels-tripdata.csv.zip",
+            "{year}{month:02d}-baywheels-tripdata.zip",
+            # Pre-rebrand Ford GoBike (2018-01 .. 2019-04) and the one-off
+            # 2026-09 lyftbikes file; 2022-11 was published with a typo'd
+            # "baywheeels" stem. Bare-CSV fallback last, as elsewhere.
+            "{year}{month:02d}-fordgobike-tripdata.csv.zip",
+            "{year}{month:02d}-lyftbikes-tripdata.zip",
+            "{year}{month:02d}-baywheeels-tripdata.csv.zip",
+            "{year}{month:02d}-baywheels-tripdata.csv",
+        ),
+        aliases=("bay_wheels", "san_francisco", "sf", "fordgobike", "ford_go_bike"),
+        # NOTE: 2017 is a single annual CSV inside 2017-fordgobike-
+        # tripdata.csv.zip (not month-addressable), so monthly coverage
+        # starts 2018-01 and no annual_patterns fallback is wired up.
+    ),
+    "portland": _CitySpec(
+        key="portland",
+        label="BIKETOWN (Portland)",
+        bucket_url="https://s3.amazonaws.com/biketown-tripdata-public/",
+        # Bare CSVs named YYYY_MM.csv (not zips). The archive is frozen:
+        # the bucket's last file is 2020_08.csv (through 9/2020 per the
+        # system-data page); trip data has not been published since.
+        monthly_patterns=("{year}_{month:02d}.csv",),
+        aliases=("biketown", "pdx"),
+    ),
+    "columbus": _CitySpec(
+        key="columbus",
+        label="CoGo (Columbus)",
+        bucket_url="https://s3.amazonaws.com/cogo-sys-data/",
+        # Monthly zips 2018-02 .. 2025-02; the system shut down in Feb 2025
+        # (last published month), so this is a frozen archive too.
+        monthly_patterns=(
+            "{year}{month:02d}-cogo-tripdata.zip",
+            "{year}{month:02d}-cogo-tripdata.csv",
+        ),
+        aliases=("cogo", "columbus_oh"),
+    ),
+    # Quarterly Revolution BTS cities. Both data pages share anonymized
+    # trip data "with the public" and explicitly invite re-use/combining
+    # ("Toss it, flip it, turn it inside out, combine it with your own or
+    # someone else's data!"); no formal license or attribution requirement
+    # is stated. Raw quarter files stay in the local trip cache only —
+    # the HF dataset receives derived aggregates (OD counts, routes).
+    "losangeles": _CitySpec(
+        key="losangeles",
+        label="Metro Bike Share (Los Angeles)",
+        bucket_url="",  # quarterly WordPress uploads; see quarter_urls.py
+        monthly_patterns=(),
+        aliases=("la", "metro", "metro_bike_share", "los_angeles"),
+        quarterly=True,
+        quarter_urls=LA_QUARTER_URLS,
+        station_table_url=LA_STATION_TABLE_URL,
+    ),
+    "philadelphia": _CitySpec(
+        key="philadelphia",
+        label="Indego (Philadelphia)",
+        bucket_url="",  # quarterly WordPress uploads; see quarter_urls.py
+        monthly_patterns=(),
+        aliases=("indego", "philly", "phl"),
+        quarterly=True,
+        quarter_urls=INDEGO_QUARTER_URLS,
+        station_table_url=INDEGO_STATION_TABLE_URL,
     ),
 }
 
@@ -164,6 +249,8 @@ def _list_bucket_keys(bucket_url: str) -> list[str]:
 
 # Match e.g. '202603' anywhere in a key (year 2010-2099, month 01-12).
 _YYYYMM_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(?!\d)")
+# BIKETOWN's bare CSVs are named 'YYYY_MM.csv' instead (e.g. '2019_03.csv').
+_YYYY_MM_RE = re.compile(r"(?<!\d)(20\d{2})_(0[1-9]|1[0-2])(?!\d)")
 
 
 def _range_get(url: str, byte_range: str, timeout: float = 60.0) -> bytes:
@@ -228,9 +315,15 @@ def list_available_months(city: str) -> list[tuple[int, int]]:
 
     Monthly archives are found from the bucket listing; months bundled inside
     annual archives (pre-2024 Citi Bike) are found by probing each annual zip's
-    central directory over HTTP Range requests.
+    central directory over HTTP Range requests. Quarterly cities (LA Metro,
+    Indego) expand each quarter key into its three months.
     """
     spec = _resolve_city(city)
+    if spec.quarterly:
+        months: list[tuple[int, int]] = []
+        for y, q in sorted(spec.quarter_urls):
+            months.extend([(y, 3 * q - 2), (y, 3 * q - 1), (y, 3 * q)])
+        return months
     keys = _list_bucket_keys(spec.bucket_url)
     found: set[tuple[int, int]] = set()
     for k in keys:
@@ -238,7 +331,7 @@ def list_available_months(city: str) -> list[tuple[int, int]]:
         base = k.split("/")[-1]
         if base.startswith("JC-") or base.startswith("__MACOSX"):
             continue
-        m = _YYYYMM_RE.search(base)
+        m = _YYYYMM_RE.search(base) or _YYYY_MM_RE.search(base)
         if m:
             found.add((int(m.group(1)), int(m.group(2))))
     if spec.annual_patterns:
@@ -362,6 +455,42 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     return sorted(out_dir.glob("*.csv"))
 
 
+def _download_quarter_csvs(
+    spec: _CitySpec, year: int, quarter: int, cache_dir: Path, *, progress: bool
+) -> list[Path]:
+    """Extract the CSV(s) from a quarterly archive (LA Metro / Indego).
+
+    The quarter's exact URL comes from ``spec.quarter_urls`` (WordPress
+    upload paths are irregular — see ``quarter_urls.py``); the zip is
+    cached once per quarter under ``<cache>/<city>/quarters/``.
+    """
+    url = spec.quarter_urls.get((year, quarter))
+    if url is None:
+        raise FileNotFoundError(
+            f"No quarterly archive for {spec.label} {year} Q{quarter} "
+            f"(quarters published: {sorted(spec.quarter_urls)})."
+        )
+    dest = cache_dir / spec.key / "quarters" / f"{year}Q{quarter}.zip"
+    if progress:
+        print(f"Downloading {url}")
+    _download_with_progress(url, dest, progress=progress)
+    # Some quarter zips also bundle a station-table CSV (LA 2021-Q1..Q3:
+    # metro-bike-share-stations-*.csv, headerless). Keep only trip files —
+    # their first line carries a ``start_time`` header.
+    csvs = _extract_csvs(dest)
+    trips = [p for p in csvs if _looks_like_trip_csv(p)]
+    return trips or csvs
+
+
+def _looks_like_trip_csv(path: Path) -> bool:
+    """True when ``path``'s first line is a trip-file header (has start_time)."""
+    try:
+        with open(path, "rb") as f:
+            return b"start_time" in f.readline().lower()
+    except OSError:
+        return False
+
+
 def _download_month_csvs(
     spec: _CitySpec, year: int, month: int, cache_dir: Path, *, progress: bool
 ) -> list[Path]:
@@ -370,7 +499,13 @@ def _download_month_csvs(
     Monthly archives first; if none exists and the city publishes annual
     archives (pre-2024 Citi Bike), the annual zip is downloaded once (cached
     for the whole year) and only the CSV(s) named for this month are kept.
+    Quarterly cities return the whole quarter's CSV(s); callers filter to
+    the requested month by ``start_time`` (see :func:`get_bike_data`).
     """
+    if spec.quarterly:
+        return _download_quarter_csvs(
+            spec, year, (month - 1) // 3 + 1, cache_dir, progress=progress
+        )
     try:
         archive = _try_download_month(spec, year, month, cache_dir, progress=progress)
         return _extract_csvs(archive)
@@ -424,12 +559,27 @@ _TRIP_COLUMNS = (
 
 # Optional timestamp columns, preserved when the source CSVs carry them so
 # downstream tools can replay the *actual* timeline of rides (see
-# ``bike_network_traffic.rides``). All four supported vendors ship
-# ``started_at``/``ended_at``; older Capital Bikeshare files used
-# ``starttime``/``stoptime``. Whichever is present is normalized to
-# ``start_time``/``end_time`` (parsed datetimes).
-_TRIP_START_TIME_CANDIDATES = ("started_at", "starttime", "start time")
-_TRIP_END_TIME_CANDIDATES = ("ended_at", "stoptime", "end time", "stop time")
+# ``bike_network_traffic.rides``). Most vendors ship ``started_at``/
+# ``ended_at``; older files used ``starttime``/``stoptime`` (DC),
+# ``start_time``/``end_time`` (Bay Wheels 2018-2019), or
+# ``Start Time and Date``/``Stop Time and Date`` (CoGo pre-2020).
+# Whichever is present is normalized to ``start_time``/``end_time``
+# (parsed datetimes).
+_TRIP_START_TIME_CANDIDATES = (
+    "started_at",
+    "start_time",
+    "starttime",
+    "start time",
+    "start time and date",
+)
+_TRIP_END_TIME_CANDIDATES = (
+    "ended_at",
+    "end_time",
+    "stoptime",
+    "end time",
+    "stop time",
+    "stop time and date",
+)
 
 # Map legacy column names (pre-2020 NYC/Boston, pre-2018 DC) onto the modern schema.
 # Keys are matched case-insensitively: early Citi Bike CSVs use Title Case
@@ -449,15 +599,220 @@ _LEGACY_RENAME = {
     "from_station_name": "start_station_name",
     "to_station_id": "end_station_id",
     "to_station_name": "end_station_name",
+    # Bay Wheels legacy (2018-2019 Ford GoBike): snake_case lat/lng.
+    "start_station_latitude": "start_lat",
+    "start_station_longitude": "start_lng",
+    "end_station_latitude": "end_lat",
+    "end_station_longitude": "end_lng",
+    # CoGo legacy (pre-2020): Title Case, abbreviated Lat/Long, Stop for end.
+    "start station lat": "start_lat",
+    "start station long": "start_lng",
+    "stop station id": "end_station_id",
+    "stop station name": "end_station_name",
+    "stop station lat": "end_lat",
+    "stop station long": "end_lng",
 }
 _LEGACY_RENAME_LC = {k.lower(): v for k, v in _LEGACY_RENAME.items()}
 
 
-def _read_trip_csv(path: Path) -> pd.DataFrame:
+def _read_biketown_csv(df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize a pre-Lyft BIKETOWN CSV (``StartHub``/``StartDate`` schema).
+
+    BIKETOWN's frozen archive (2016-07 .. 2020-08) predates the Lyft/Motivate
+    schema: hubs are named but have no station IDs, and timestamps are split
+    into separate date + time columns. Station IDs are synthesized from the
+    hub names (sorted, 1-based — stable across months), and date+time are
+    merged into ``start_time``/``end_time``. Trips with a blank hub keep a
+    NaN name/id, so ``build_stations``/``build_transition_prob`` drop them
+    exactly as they drop null-station trips elsewhere. Some months spell
+    the coordinate headers ``Start_Latitude`` instead of ``StartLatitude``
+    (2019-06..08), so columns are resolved by normalized name.
+    """
+    import pandas as pd
+
+    def _col(*names: str) -> str:
+        want = {n.lower().replace("_", "").replace(" ", "") for n in names}
+        for c in df.columns:
+            if str(c).lower().replace("_", "").replace(" ", "") in want:
+                return c
+        raise KeyError(names[0])
+
+    def _combine(date_col: str, time_col: str) -> pd.Series:
+        return pd.to_datetime(
+            df[date_col].astype(str) + " " + df[time_col].astype(str), errors="coerce"
+        )
+
+    out = pd.DataFrame(
+        {
+            "start_station_name": df[_col("StartHub")],
+            "start_lat": pd.to_numeric(df[_col("StartLatitude")], errors="coerce"),
+            "start_lng": pd.to_numeric(df[_col("StartLongitude")], errors="coerce"),
+            "end_station_name": df[_col("EndHub")],
+            "end_lat": pd.to_numeric(df[_col("EndLatitude")], errors="coerce"),
+            "end_lng": pd.to_numeric(df[_col("EndLongitude")], errors="coerce"),
+            "start_time": _combine(_col("StartDate"), _col("StartTime")),
+            "end_time": _combine(_col("EndDate"), _col("EndTime")),
+        }
+    )
+    names = sorted(
+        {
+            str(n)
+            for n in pd.concat([out["start_station_name"], out["end_station_name"]]).dropna()
+            if str(n).strip()
+        }
+    )
+    id_map = {name: i + 1 for i, name in enumerate(names)}
+    out["start_station_id"] = out["start_station_name"].map(id_map)
+    out["end_station_id"] = out["end_station_name"].map(id_map)
+    return out[[*_TRIP_COLUMNS, "start_time", "end_time"]]
+
+
+def _parse_station_table(path: Path) -> dict[int, str]:
+    """``{station_id: station_name}`` from a Revolution BTS station table.
+
+    LA's table is ``Kiosk ID``/``Kiosk Name`` (with a Windows-1252 byte in
+    a region label, so fall back to cp1252); Indego's is
+    ``Station_ID``/``Station_Name`` (no coordinates — trip files embed
+    them). Only ids + names are needed here.
+    """
+    import pandas as pd
+
+    try:
+        table = pd.read_csv(path, encoding="utf-8", low_memory=False)
+    except UnicodeDecodeError:
+        table = pd.read_csv(path, encoding="cp1252", low_memory=False)
+    cols = {str(c).strip().lower(): c for c in table.columns}
+    id_col = cols.get("kiosk id") or cols.get("station_id")
+    name_col = cols.get("kiosk name") or cols.get("station_name")
+    if id_col is None or name_col is None:
+        raise ValueError(f"{path.name}: unrecognized station table columns {list(table.columns)}")
+    out: dict[int, str] = {}
+    for sid, name in zip(table[id_col], table[name_col], strict=True):
+        try:
+            out[int(sid)] = str(name)
+        except (TypeError, ValueError):
+            continue  # NaN id or unparseable row
+    return out
+
+
+def _load_station_names(spec: _CitySpec, cache_dir: Path) -> dict[int, str]:
+    """Station id → name map, downloading the station table once (cached)."""
+    if not spec.station_table_url:
+        return {}
+    dest = cache_dir / spec.key / "station_table.csv"
+    if not dest.exists():
+        _download_with_progress(spec.station_table_url, dest, progress=False)
+    return _parse_station_table(dest)
+
+
+def _read_quarterly_csv(df: pd.DataFrame, station_names: dict[int, str]) -> pd.DataFrame:
+    """Normalize a Revolution BTS quarterly CSV (LA Metro / Indego).
+
+    Verified against real files (LA 2016-Q3 and 2026-Q1, Indego 2015-Q2
+    and 2026-Q1): one schema throughout — ``trip_id, duration,
+    start_time, end_time, start_station[_id], start_lat, start_lon,
+    end_station[_id], end_lat, end_lon, bike_id, plan_duration,
+    trip_route_category, passholder_type[, bike_type]``. Trip files carry
+    station *ids* only; names come from the station table (ids missing
+    from it fall back to ``"Station <id>"``). Timestamps are local
+    (``M/D/YYYY H:MM``, America/Los_Angeles / America/New_York) and are
+    kept as naive wall clock, like every other city here. Trips with a
+    NaN endpoint coordinate are dropped: that is the staff-only
+    ``Virtual Station`` (id 3000), whose remote check-ins have no
+    location and are not station-to-station trips.
+    """
+    import pandas as pd
+
+    sid_col = "start_station" if "start_station" in df.columns else "start_station_id"
+    eid_col = "end_station" if "end_station" in df.columns else "end_station_id"
+
+    def _names(ids: pd.Series) -> pd.Series:
+        return ids.map(
+            lambda v: (
+                station_names.get(int(v), f"Station {int(v)}") if pd.notna(v) else float("nan")
+            )
+        )
+
+    out = pd.DataFrame(
+        {
+            "start_station_id": pd.to_numeric(df[sid_col], errors="coerce"),
+            "start_station_name": _names(pd.to_numeric(df[sid_col], errors="coerce")),
+            "start_lat": pd.to_numeric(df["start_lat"], errors="coerce"),
+            "start_lng": pd.to_numeric(df["start_lon"], errors="coerce"),
+            "end_station_id": pd.to_numeric(df[eid_col], errors="coerce"),
+            "end_station_name": _names(pd.to_numeric(df[eid_col], errors="coerce")),
+            "end_lat": pd.to_numeric(df["end_lat"], errors="coerce"),
+            "end_lng": pd.to_numeric(df["end_lon"], errors="coerce"),
+            # Mixed formats across eras: "1/1/2026 0:00" vs "4/23/15 7:44".
+            "start_time": pd.to_datetime(df["start_time"], errors="coerce", format="mixed"),
+            "end_time": pd.to_datetime(df["end_time"], errors="coerce", format="mixed"),
+        }
+    )
+    out = out.dropna(subset=["start_lat", "start_lng", "end_lat", "end_lng"])
+    return out[[*_TRIP_COLUMNS, "start_time", "end_time"]].reset_index(drop=True)
+
+
+def _restrict_to_months(trips: pd.DataFrame, year: int, months: tuple[int, ...]) -> pd.DataFrame:
+    """Keep only trips whose ``start_time`` falls in ``(year, months)``.
+
+    Quarterly files hold three months; ``get_bike_data`` reads the quarter
+    once and applies this so a month request never leaks its neighbors.
+    """
+    if trips.empty or "start_time" not in trips.columns:
+        return trips
+    mask = (trips["start_time"].dt.year == year) & (trips["start_time"].dt.month.isin(months))
+    return trips[mask].reset_index(drop=True)
+
+
+_POINT_RE = re.compile(r"POINT\s*\(\s*(-?[\d.]+)\s+(-?[\d.]+)\s*\)")
+_PAIR_RE = re.compile(r"^\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*$")
+
+
+def _parse_point_coords(values: pd.Series) -> tuple[pd.Series, pd.Series]:
+    """Split station-location strings into ``(lng, lat)`` Series.
+
+    Two shapes occur in CoGo 2018-03..2020-03: WKT ``POINT (lng lat)``
+    and a bare ``"lat,lng"`` pair (lat first). Unparseable entries become
+    NaN (dropped downstream like any other missing coordinate)."""
+    import pandas as pd
+
+    lng = pd.Series(pd.NA, index=values.index, dtype="Float64")
+    lat = pd.Series(pd.NA, index=values.index, dtype="Float64")
+    for i, v in enumerate(values):
+        m = _POINT_RE.search(str(v))
+        if m:
+            lng.iloc[i] = float(m.group(1))
+            lat.iloc[i] = float(m.group(2))
+            continue
+        m = _PAIR_RE.match(str(v))
+        if m:
+            lat.iloc[i] = float(m.group(1))
+            lng.iloc[i] = float(m.group(2))
+    return lng.astype(float), lat.astype(float)
+
+
+def _read_trip_csv(
+    path: Path, *, spec: _CitySpec | None = None, cache_dir: Path | None = None
+) -> pd.DataFrame:
     import pandas as pd
 
     df = pd.read_csv(path, low_memory=False)
+    if any(str(c).lower() == "starthub" for c in df.columns):
+        return _read_biketown_csv(df)
+    lower_cols = {str(c).lower() for c in df.columns}
+    if (
+        "start_lat" in lower_cols
+        and "start_lon" in lower_cols
+        and ("start_station" in lower_cols or "start_station_id" in lower_cols)
+    ):
+        names = _load_station_names(spec, cache_dir) if spec is not None and cache_dir else {}
+        return _read_quarterly_csv(df, names)
     df = df.rename(columns={c: _LEGACY_RENAME_LC.get(str(c).lower(), c) for c in df.columns})
+    if "start_lat" not in df.columns and "from_station_location" in df.columns:
+        # CoGo 2018-03..2020-03 (and a few neighbors): station coordinates
+        # ride as location strings (bare "lat,lng" pairs), not lat/lng columns.
+        df["start_lng"], df["start_lat"] = _parse_point_coords(df["from_station_location"])
+        df["end_lng"], df["end_lat"] = _parse_point_coords(df["to_station_location"])
     missing = [c for c in _TRIP_COLUMNS if c not in df.columns]
     if missing:
         # Older Divvy/NYC files can be missing lat/lng entirely; in that case the
@@ -586,8 +941,16 @@ def get_bike_data(
     Parameters
     ----------
     city
-        One of ``'nyc'``, ``'boston'``, ``'dc'``, ``'chicago'`` (or common aliases
-        like ``'citibike'``, ``'bluebikes'``, ``'capitalbikeshare'``, ``'divvy'``).
+        One of ``'nyc'``, ``'boston'``, ``'dc'``, ``'chicago'``, ``'baywheels'``,
+        ``'portland'``, ``'columbus'``, ``'losangeles'``, ``'philadelphia'``
+        (or common aliases like ``'citibike'``, ``'bluebikes'``,
+        ``'capitalbikeshare'``, ``'divvy'``, ``'biketown'``, ``'cogo'``,
+        ``'la'``, ``'indego'``). Portland (BIKETOWN, 2016-07..2020-08) and
+        Columbus (CoGo, 2018-02..2025-02) are frozen archives; Bay Wheels
+        runs 2018-01..present (2020-04 was not published). Los Angeles
+        (Metro Bike Share, 2016-07..present) and Philadelphia (Indego,
+        2015-04..present) publish quarterly zips; a month request reads
+        its quarter once and filters by ``start_time``.
     year
         Four-digit year, e.g. ``2026``.
     month
@@ -620,9 +983,17 @@ def get_bike_data(
 
     csv_paths: list[Path] = []
     missing: list[int] = []
+    seen_quarters: set[tuple[int, int]] = set()
     for m in months:
         try:
-            csv_paths.extend(_download_month_csvs(spec, year, m, cache, progress=progress))
+            paths = _download_month_csvs(spec, year, m, cache, progress=progress)
+            if spec.quarterly:
+                # One quarter file serves three months — read it once.
+                q = (year, (m - 1) // 3 + 1)
+                if q in seen_quarters:
+                    continue
+                seen_quarters.add(q)
+            csv_paths.extend(paths)
         except FileNotFoundError as e:
             if month is None:
                 # Auto-mode: silently skip months that don't exist yet.
@@ -639,7 +1010,12 @@ def get_bike_data(
 
     if progress:
         print(f"Reading {len(csv_paths)} CSV file(s)...")
-    trips = pd.concat((_read_trip_csv(p) for p in csv_paths), ignore_index=True)
+    trips = pd.concat(
+        (_read_trip_csv(p, spec=spec, cache_dir=cache) for p in csv_paths), ignore_index=True
+    )
+    if spec.quarterly:
+        # Quarter files hold three months; keep only the requested ones.
+        trips = _restrict_to_months(trips, year, months)
 
     stations = build_stations(trips)
     transition_prob = build_transition_prob(trips)
