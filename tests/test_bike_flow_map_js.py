@@ -124,6 +124,30 @@ def test_road_click_filters_rides_by_street():
     assert "const layers = [...cachedNonRidesLayers, ...extraLayers];" in src
 
 
+def test_focus_neighbors_use_separate_transparent_direction_circles():
+    src = _src()
+    # No red↔blue blend on focus neighbors anymore.
+    assert "flowBlend" not in src
+    assert "flowBlendRgb" not in src
+    # Separate transparent red (out) / blue (in) circles, sized by the
+    # direction's share of rides.
+    assert "const directionCircleLayers = [];" in src
+    assert "dirLayer('bike-flow-out', out, FLOW_OUT_RGB)" in src
+    assert "dirLayer('bike-flow-in', inn, FLOW_IN_RGB)" in src
+    assert "getRadius: (d) => (30 + 110 * Math.sqrt(d.w)) * stationSizeMult" in src
+    assert "getFillColor: () => [...rgb, 115]" in src
+    # Hub/neighbors keep their cluster color under the circles.
+    assert "if (n === focus || out.has(n) || inn.has(n)) {" in src
+    assert "return clusterFillColor(nbhdId(d), palRgb);" in src
+
+
+def test_no_black_outlines_on_focus_neighbors():
+    src = _src()
+    # Focus-station o/d neighbors get no dark-gray outline.
+    assert "focus || !isStationEmphasized(d)" in src
+    assert "getLineWidth: (d) => (focus || !isStationEmphasized(d) ? 0 : 1.5)" in src
+
+
 def test_selection_clear_empties_link_inputs():
     # Regression: clearing only the derived focus/highlights let the
     # next computeStateFromInputs pass re-derive the old selection

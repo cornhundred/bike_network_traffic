@@ -469,30 +469,11 @@ function clusterFillColor(clusterId, paletteRgb) {
   return clusterFillWithAlpha(clusterId, STATION_IDLE_ALPHA, paletteRgb);
 }
 
-/** Red/blue out-vs-in pair used by the hub + neighbor flow emphasis (these
- * were the crow-flies LineLayer's endpoints; the layer itself was removed —
- * station clicks show real street routes instead). */
+/** Red/blue out-vs-in pair for the separate direction circles drawn over
+ * a focused station's neighbors (no blending: each direction gets its
+ * own transparent circle, sized by its share of rides). */
 const FLOW_OUT_RGB = [255, 70, 70];
 const FLOW_IN_RGB = [70, 150, 255];
-
-function flowBlendRgb(outW, inW) {
-  const o = Math.max(0, Number(outW) || 0);
-  const i = Math.max(0, Number(inW) || 0);
-  const sum = o + i;
-  if (sum <= 0) return [145, 150, 170];
-  const t = o / sum;
-  const lerp = (a, b, x) => Math.round(a + (b - a) * x);
-  return [
-    lerp(FLOW_IN_RGB[0], FLOW_OUT_RGB[0], t),
-    lerp(FLOW_IN_RGB[1], FLOW_OUT_RGB[1], t),
-    lerp(FLOW_IN_RGB[2], FLOW_OUT_RGB[2], t),
-  ];
-}
-
-function flowBlendWithAlpha(outW, inW, alpha) {
-  const [r, g, b] = flowBlendRgb(outW, inW);
-  return [r, g, b, alpha];
-}
 
 // ---------------------------------------------------------------------------
 // OD route keys.
@@ -2873,11 +2854,6 @@ function createBikeFlowMap(el, options = {}) {
     for (const v of out.values()) peakLinkWeight = Math.max(peakLinkWeight, v);
     for (const v of inn.values()) peakLinkWeight = Math.max(peakLinkWeight, v);
 
-    let hubSumOut = 0;
-    let hubSumIn = 0;
-    for (const v of out.values()) hubSumOut += Number(v) || 0;
-    for (const v of inn.values()) hubSumIn += Number(v) || 0;
-
     const linkedRadius = (n) => {
       const wo = out.has(n) ? Math.min(1, Math.max(0, out.get(n) || 0)) : 0;
       const wi = inn.has(n) ? Math.min(1, Math.max(0, inn.get(n) || 0)) : 0;
@@ -3207,11 +3183,12 @@ function createBikeFlowMap(el, options = {}) {
 
     const showStations = store.show_stations.get();
     const stationSizeMult = Math.max(0.05, Number(store.station_size_mult.get()) || 1);
-    // Dark-gray outline for emphasized stations (focus hub, focus neighbors,
-    // category-highlighted, hover/pin cluster). The outline sits over the
-    // fill, so it reads cleanly against any cluster color or basemap shade —
-    // the main reason it exists is to make small dots discoverable at low zoom
-    // without having to crank the radius.
+    // Dark-gray outline for emphasized stations (category-highlighted,
+    // hover/pin cluster). Focused-station neighbors get no outline — the
+    // red/blue direction circles carry the emphasis instead. The outline
+    // sits over the fill, so it reads cleanly against any cluster color or
+    // basemap shade — the main reason it exists is to make small dots
+    // discoverable at low zoom without having to crank the radius.
     const STATION_STROKE = [44, 50, 60];
     const isStationEmphasized = (d) => {
       const n = d.name;
@@ -3240,17 +3217,12 @@ function createBikeFlowMap(el, options = {}) {
     const nbhdId = (d) => nbhdClusterMap.get(d.name) ?? d.cluster_id;
     const stationFill = (d) => {
       const n = d.name;
-      // Focus / traffic: hub + neighbors use red↔blue blend from out vs in weight (lines still encode direction/width).
+      // Focus / traffic: hub + neighbors keep their cluster color (the
+      // separate transparent red/blue direction circles carry the
+      // in/out split — no red↔blue blend); unconnected stations dim.
       if (focus) {
-        if (n === focus) {
-          return flowBlendWithAlpha(hubSumOut, hubSumIn, 248);
-        }
-        if (out.has(n) || inn.has(n)) {
-          const wo = out.has(n) ? Math.max(0, out.get(n) || 0) : 0;
-          const wi = inn.has(n) ? Math.max(0, inn.get(n) || 0) : 0;
-          const w = Math.max(wo, wi);
-          const a = Math.round(148 + 102 * Math.sqrt(Math.min(1, w)));
-          return flowBlendWithAlpha(wo, wi, a);
+        if (n === focus || out.has(n) || inn.has(n)) {
+          return clusterFillColor(nbhdId(d), palRgb);
         }
         return TRAFFIC_UNCONNECTED_RGBA;
       }
@@ -3290,11 +3262,14 @@ function createBikeFlowMap(el, options = {}) {
         else r = hasSel ? 34 : 44;
         return r * stationSizeMult;
       },
+      // No black outlines on the focus station's o/d neighbors: the
+      // red/blue direction circles carry the emphasis instead. Other
+      // emphasis kinds (highlights, cluster focus) keep the outline.
       getLineColor: (d) =>
-        isStationEmphasized(d)
-          ? withStationOpacity([...STATION_STROKE, 220])
-          : [0, 0, 0, 0],
-      getLineWidth: (d) => (isStationEmphasized(d) ? 1.5 : 0),
+        focus || !isStationEmphasized(d)
+          ? [0, 0, 0, 0]
+          : withStationOpacity([...STATION_STROKE, 220]),
+      getLineWidth: (d) => (focus || !isStationEmphasized(d) ? 0 : 1.5),
       getFillColor: (d) => withStationOpacity(stationFill(d)),
       transitions: {
         getFillColor: 400,
@@ -3385,6 +3360,44 @@ function createBikeFlowMap(el, options = {}) {
         log(store, 'map click -> row_col request', n, rowIx, colIx);
       },
     });
+
+    // Separate transparent red (outgoing) / blue (incoming) circles over
+    // each focus neighbor, sized by that direction's share of rides
+    // (sqrt-scaled against the strongest link, same normalization as
+    // linkedRadius). Drawn above the station dots; non-pickable so
+    // station picking still falls through. Only when a station is
+    // focused — other selection kinds keep their highlight fills.
+    const directionCircleLayers = [];
+    if (focus && (out.size || inn.size)) {
+      const dirLayer = (id, weights, rgb) => {
+        const data = [];
+        for (const [name, w] of weights) {
+          if (!posLookup[name]) continue;
+          data.push({ name, w: Math.max(0, Math.min(1, Number(w) || 0)) });
+        }
+        if (!data.length) return null;
+        return new ScatterplotLayer({
+          id,
+          data,
+          pickable: false,
+          radiusUnits: 'meters',
+          radiusMinPixels: 0,
+          radiusMaxPixels: 48 * stationSizeMult,
+          stroked: false,
+          getPosition: (d) => posLookup[d.name],
+          getRadius: (d) => (30 + 110 * Math.sqrt(d.w)) * stationSizeMult,
+          getFillColor: () => [...rgb, 115],
+          updateTriggers: {
+            getRadius: [styleKey, stationSizeMult, renderVersion],
+            getPosition: [renderVersion],
+          },
+        });
+      };
+      const outLayer = dirLayer('bike-flow-out', out, FLOW_OUT_RGB);
+      const inLayer = dirLayer('bike-flow-in', inn, FLOW_IN_RGB);
+      if (outLayer) directionCircleLayers.push(outLayer);
+      if (inLayer) directionCircleLayers.push(inLayer);
+    }
 
     const basemapOpacity = Math.max(
       0,
@@ -3486,6 +3499,7 @@ function createBikeFlowMap(el, options = {}) {
       ...(stationGapLayer ? [stationGapLayer] : []),
       ...(highlightLayers || []),
       points,
+      ...directionCircleLayers,
     ];
     cachedNonRidesLayers = nonRides;
     const extraLayers = [];
