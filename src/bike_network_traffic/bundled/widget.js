@@ -54715,7 +54715,9 @@ function initialPlayheadT(p2) {
 function fmtPlayerTime(epochSec) {
   const d2 = new Date(epochSec * 1e3);
   const p2 = (x2) => String(x2).padStart(2, "0");
-  return `${p2(d2.getUTCMonth() + 1)}-${p2(d2.getUTCDate())} ${p2(d2.getUTCHours())}:${p2(d2.getUTCMinutes())}`;
+  const h24 = d2.getUTCHours();
+  const h12 = h24 % 12 || 12;
+  return `${p2(d2.getUTCMonth() + 1)}-${p2(d2.getUTCDate())} ${p2(h12)}:${p2(d2.getUTCMinutes())} ${h24 < 12 ? "AM" : "PM"}`;
 }
 var MULTI_STATION_KINDS = /* @__PURE__ */ new Set(["col_dendro", "row_dendro", "cat_value", "nbhd_cluster"]);
 function isMultiStationSelection(kind) {

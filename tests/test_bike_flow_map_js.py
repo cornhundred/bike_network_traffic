@@ -70,6 +70,14 @@ def test_playback_clock_is_minute_granular():
     assert "t0: valid ? Number(p.t0) || 0 : 0," in src
 
 
+def test_playback_clock_is_12_hour_ampm():
+    src = _src()
+    # 12-hour conversion: midnight/noon wrap to 12, AM before noon.
+    assert "const h12 = h24 % 12 || 12;" in src
+    assert "${h24 < 12 ? 'AM' : 'PM'}" in src
+    assert "p2(d.getUTCHours())" not in src
+
+
 def test_selection_clear_empties_link_inputs():
     # Regression: clearing only the derived focus/highlights let the
     # next computeStateFromInputs pass re-derive the old selection

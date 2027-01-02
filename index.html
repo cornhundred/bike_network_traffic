@@ -94,12 +94,12 @@
   .embed-bar strong { color: var(--fg); font-weight: 600; }
   .embed-bar label { color: var(--fg-muted); margin-right: 8px; }
   /* Playback clock beside the top-bar play button: the simulated
-     time of the month, minute by minute (MM-DD HH:MM, UTC wall clock
+     time of the month, minute by minute (MM-DD H:MM AM/PM, UTC wall clock
      like the widget's in-map label). */
   .play-group { display: inline-flex; align-items: center; gap: 6px; }
   #play-clock {
     font-size: 0.9rem; font-weight: 700; font-variant-numeric: tabular-nums;
-    white-space: nowrap; color: #1f2937; min-width: 76px;
+    white-space: nowrap; color: #1f2937; min-width: 106px;
   }
   /* Day of the week for the simulated time, beside the clock: sized to
      its 3-letter label only (no fixed min-width). */
@@ -822,7 +822,7 @@
     // the month chart: drives the viewer over postMessage; the viewer's
     // polled playback-state messages keep the icon, clock, and day in
     // sync (auto-start, city-switch resume…). The clock reads the
-    // simulated time of the month minute by minute (MM-DD HH:MM, UTC
+    // simulated time of the month minute by minute (MM-DD H:MM AM/PM, UTC
     // wall clock, same as the widget's in-map label), and the day is
     // the weekday of that same instant, from t0 + simT.
     var PLAY_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -832,8 +832,10 @@
     function fmtPlayClock(epochSec) {
       var d = new Date(epochSec * 1000);
       var p2 = function (x) { return String(x).padStart(2, '0'); };
+      var h24 = d.getUTCHours();
+      var h12 = h24 % 12 || 12;
       return p2(d.getUTCMonth() + 1) + '-' + p2(d.getUTCDate()) + ' ' +
-        p2(d.getUTCHours()) + ':' + p2(d.getUTCMinutes());
+        p2(h12) + ':' + p2(d.getUTCMinutes()) + ' ' + (h24 < 12 ? 'AM' : 'PM');
     }
     playBtn.addEventListener('click', function () {
       if (viewerReady && frame.contentWindow) {

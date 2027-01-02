@@ -805,12 +805,14 @@ function initialPlayheadT(p) {
 /**
  * Wall-clock label for a playback epoch-second. Python builds `t0` from
  * naive vendor timestamps, so formatting as UTC reproduces the original
- * local wall clock ("03-08 14:00").
+ * local wall clock, shown in 12-hour AM/PM ("03-08 02:00 PM").
  */
 function fmtPlayerTime(epochSec) {
   const d = new Date(epochSec * 1000);
   const p2 = (x) => String(x).padStart(2, '0');
-  return `${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
+  const h24 = d.getUTCHours();
+  const h12 = h24 % 12 || 12;
+  return `${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(h12)}:${p2(d.getUTCMinutes())} ${h24 < 12 ? 'AM' : 'PM'}`;
 }
 
 /**

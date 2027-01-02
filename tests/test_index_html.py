@@ -180,6 +180,16 @@ def test_month_click_starts_animation():
     assert "function requestRestartPlayback()" in script
 
 
+def test_play_clock_is_12_hour_ampm():
+    script = _script()
+    # 12-hour conversion: midnight/noon wrap to 12, AM before noon.
+    assert "var h12 = h24 % 12 || 12;" in script
+    assert "(h24 < 12 ? 'AM' : 'PM')" in script
+    assert "p2(d.getUTCHours())" not in script
+    # Room for the longer "MM-DD H:MM AM/PM" string.
+    assert "min-width: 106px" in INDEX.read_text(encoding="utf-8")
+
+
 def test_day_of_week_indicator_beside_play_clock():
     text = INDEX.read_text(encoding="utf-8")
     # Day-of-week element sits in the play group, above the month chart.
