@@ -63,10 +63,11 @@ def test_external_playback_handle_and_hidden_in_map_button():
 
 def test_playback_clock_is_minute_granular():
     src = _src()
-    assert "let lastUiMinute = -1;" in src
-    assert "const minute = Math.floor(realPlayer.simT / 60);" in src
-    assert "fmtPlayerTime((Number(p.t0) || 0) + minute * 60)" in src
-    # getPlaybackState carries t0 for the parent's minute clock.
+    # Clock updates on 5-minute ticks (see test_playback_clock_ticks_every_5_minutes).
+    assert "let lastUiTick = -1;" in src
+    assert "const tick = Math.floor(realPlayer.simT / 300);" in src
+    assert "fmtPlayerTime((Number(p.t0) || 0) + tick * 300)" in src
+    # getPlaybackState carries t0 for the parent's clock.
     assert "t0: valid ? Number(p.t0) || 0 : 0," in src
 
 
@@ -76,6 +77,51 @@ def test_playback_clock_is_12_hour_ampm():
     assert "const h12 = h24 % 12 || 12;" in src
     assert "${h24 < 12 ? 'AM' : 'PM'}" in src
     assert "p2(d.getUTCHours())" not in src
+
+
+def test_playback_clock_ticks_every_5_minutes():
+    src = _src()
+    # Clock updates on 5-minute boundaries, not every minute.
+    assert "let lastUiTick = -1;" in src
+    assert "const tick = Math.floor(realPlayer.simT / 300);" in src
+    assert "fmtPlayerTime((Number(p.t0) || 0) + tick * 300)" in src
+    assert "lastUiMinute" not in src
+
+
+def test_road_segments_pickable_with_street_tooltip_and_click():
+    src = _src()
+    # Roads are pickable (hover tooltip + click), with a wide pick radius.
+    assert "pickable: true," in src
+    assert "pickableRadius: 10" in src
+    # Tooltip: street name + estimated rides/month.
+    assert "layer.id === 'bike-route-streets'" in src
+    assert "rides/month" in src
+    # Click selects the street (kind 'street'), toggling off on re-click.
+    assert "road click -> street selection" in src
+    assert "road click -> clear street selection" in src
+
+
+def test_station_tooltip_merged_with_cluster_name():
+    src = _src()
+    # One combined tooltip: station name + cluster *name* (no number).
+    assert "Cluster ${cid}" not in src
+    assert "stationClusterMapForNbhd(nbhdPayload).get(object.name)" in src
+    # The floating nbhd-name tooltip is no longer shown from station hover.
+    station_hover = src[src.index("id: 'bike-stations'"):]
+    assert "showNbhdTip(cid, info.x, info.y)" not in station_hover.split("onClick")[0]
+
+
+def test_road_click_filters_rides_by_street():
+    src = _src()
+    # Street selections filter the ride player to ODs using that street.
+    assert "function odKeysUsingStreet(routeGeom, edges, streetName)" in src
+    assert "f.streetODs.has(`${from}${OD_KEY_SEP}${to}`)" in src
+    assert "return streetODs.size ? { street, streetODs } : null;" in src
+    assert "function realRideFilterForSelection(store, routeGeom, edges)" in src
+    # Rides ride on top of stations (nbhd < roads < stations < riders),
+    # non-pickable so picking falls through.
+    assert "return [...nonRides, ...extraLayers];" in src
+    assert "const layers = [...cachedNonRidesLayers, ...extraLayers];" in src
 
 
 def test_selection_clear_empties_link_inputs():

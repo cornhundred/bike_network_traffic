@@ -699,6 +699,89 @@ function routeForOd(routeGeom, from, to) {
   return routeGeom.pathFor(`${from}${OD_KEY_SEP}${to}`) || null;
 }
 
+// ---------------------------------------------------------------------------
+// Street-segment ride filtering (road click -> only rides using that street)
+// ---------------------------------------------------------------------------
+
+/** Point-to-segment distance in meters (local equirectangular approx). */
+function pointSegDistM(px, py, ax, ay, bx, by, cosLat) {
+  const vx = (bx - ax) * cosLat;
+  const vy = by - ay;
+  const wx = (px - ax) * cosLat;
+  const wy = py - ay;
+  const len2 = vx * vx + vy * vy;
+  let t = len2 > 0 ? (wx * vx + wy * vy) / len2 : 0;
+  t = Math.max(0, Math.min(1, t));
+  const dx = wx - t * vx;
+  const dy = wy - t * vy;
+  return Math.hypot(dx, dy) * 111320;
+}
+
+// Cache of street -> OD-key sets, keyed by routeGeom identity (the
+// sidecar loader grows route_paths in place; the geom object itself is
+// stable per payload, and its indexedCount guards the key map).
+const streetODCache = new WeakMap();
+
+/**
+ * OD keys whose estimated street route passes through any segment
+ * named `streetName` (within STREET_MATCH_TOL_M of a segment edge).
+ * This is what a road-segment click filters the ride player by: only
+ * trips whose street route actually uses that street animate.
+ */
+const STREET_MATCH_TOL_M = 30;
+function odKeysUsingStreet(routeGeom, edges, streetName) {
+  if (!routeGeom || !Array.isArray(edges) || !streetName) return new Set();
+  let byStreet = streetODCache.get(routeGeom);
+  if (!byStreet) {
+    byStreet = new Map();
+    streetODCache.set(routeGeom, byStreet);
+  }
+  if (byStreet.has(streetName)) return byStreet.get(streetName);
+  const segPaths = edges.filter(
+    (e) => String((e && e.street) || '').trim() === streetName && Array.isArray(e.path) && e.path.length > 1,
+  );
+  const result = new Set();
+  if (segPaths.length) {
+    // Grid-hash segment edges by midpoint so each OD vertex only tests
+    // nearby edges (cell ~33 m, covering the tolerance with 3x3 lookup).
+    const CELL = 0.0003;
+    const grid = new Map();
+    for (const sp of segPaths) {
+      for (let j = 1; j < sp.length; j += 1) {
+        const mx = (sp[j - 1][0] + sp[j][0]) / 2;
+        const my = (sp[j - 1][1] + sp[j][1]) / 2;
+        const key = `${Math.floor(mx / CELL)},${Math.floor(my / CELL)}`;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push([sp[j - 1], sp[j]]);
+      }
+    }
+    for (const [key, idx] of routeGeom.keyToIdx) {
+      const coords = routeGeom.pathsRaw[idx];
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      let hit = false;
+      for (let vi = 0; vi < coords.length && !hit; vi += 1) {
+        const [px, py] = coords[vi];
+        const cx = Math.floor(px / CELL);
+        const cy = Math.floor(py / CELL);
+        const cosLat = Math.cos((py * Math.PI) / 180) || 1;
+        for (let gx = cx - 1; gx <= cx + 1 && !hit; gx += 1) {
+          for (let gy = cy - 1; gy <= cy + 1 && !hit; gy += 1) {
+            for (const [a, b] of grid.get(`${gx},${gy}`) || []) {
+              if (pointSegDistM(px, py, a[0], a[1], b[0], b[1], cosLat) <= STREET_MATCH_TOL_M) {
+                hit = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (hit) result.add(key);
+    }
+  }
+  byStreet.set(streetName, result);
+  return result;
+}
+
 /** Position at normalized progress t ∈ [0, 1] along an arc-length path. */
 function positionAlongPath(path, t) {
   const { coords, cum, total } = path;
@@ -838,7 +921,7 @@ function isMultiStationSelection(kind) {
  * rides leaving and the rides arriving at that neighborhood. Returns `null`
  * for ambient mode (no selection).
  */
-function realRideFilterForSelection(store) {
+function realRideFilterForSelection(store, routeGeom, edges) {
   const kind = store.selection_kind.get();
   if (!kind) return null;
   const hl = (store.highlights.get() || []).filter(Boolean).map((n) => String(n).trim());
@@ -847,9 +930,13 @@ function realRideFilterForSelection(store) {
     return focus ? { origins: new Set([focus]), dests: null } : null;
   }
   if (kind === 'street') {
-    // Street selection: no station set to filter trips by; all real rides
-    // keep animating while the street polyline glows.
-    return null;
+    // Street selection (Clustergram row or road-segment click): only
+    // trips whose estimated street route uses this street animate.
+    // Falls back to ambient playback when the OD set can't be built.
+    const street = hl[0] || '';
+    if (!street || !routeGeom || !Array.isArray(edges)) return null;
+    const streetODs = odKeysUsingStreet(routeGeom, edges, street);
+    return streetODs.size ? { street, streetODs } : null;
   }
   if (isMultiStationSelection(kind)) {
     // Neighborhood / dendrogram / category: filter to trips touching the set
@@ -868,6 +955,7 @@ function realRideFilterForSelection(store) {
 /** Stable string signature of a real-ride filter, for change detection. */
 function realFilterSig(f) {
   if (!f) return '';
+  if (f.streetODs) return `street:${f.street}:${f.streetODs.size}`;
   if (f.touch) return `touch:${Array.from(f.touch).sort().join(',')}`;
   const o = f.origins ? Array.from(f.origins).sort().join(',') : '*';
   const d = f.dests ? Array.from(f.dests).sort().join(',') : '*';
@@ -895,8 +983,11 @@ function isValidRidesPayload(p) {
 
 const ROUTE_RED_RGB = [211, 47, 47];
 
-/** Aggregated per-street bike volume as red polylines; opacity = volume. */
-function makeRouteTrafficLayer(payload, geoAlpha) {
+/** Aggregated per-street bike volume as red polylines; opacity = volume.
+ * Pickable so road segments can be hovered (street name + monthly ride
+ * count via the Deck getTooltip) and clicked (filters the ride player
+ * to trips using that street). */
+function makeRouteTrafficLayer(payload, geoAlpha, onClick) {
   const edges = payload && payload.route_edges;
   if (!Array.isArray(edges) || !edges.length) return null;
   const fade = Math.max(0, Math.min(1, geoAlpha));
@@ -908,7 +999,13 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
   return new PathLayer({
     id: 'bike-route-streets',
     data: edges,
-    pickable: false,
+    pickable: true,
+    // Thin strokes are hard to hit: widen the pick tolerance so a
+    // road segment is a comfortable hover/click target.
+    pickableRadius: 10,
+    onClick: (info) => {
+      if (info.object && typeof onClick === 'function') onClick(info.object);
+    },
     widthUnits: 'pixels',
     widthMinPixels: 1,
     widthMaxPixels: 5,
@@ -2478,7 +2575,10 @@ function createBikeFlowMap(el, options = {}) {
     // origins/dests form is the AND-style single-station / exact-OD filter.
     const f = ctx.filter;
     if (f) {
-      if (f.touch) {
+      if (f.streetODs) {
+        // Road-segment selection: only trips whose route uses the street.
+        if (!f.streetODs.has(`${from}${OD_KEY_SEP}${to}`)) return null;
+      } else if (f.touch) {
         if (!f.touch.has(from) && !f.touch.has(to)) return null;
       } else {
         if (f.origins && !f.origins.has(from)) return null;
@@ -2830,7 +2930,11 @@ function createBikeFlowMap(el, options = {}) {
       // Selection-derived origin/destination filter: while a station /
       // neighborhood / dendrogram branch is selected, only real trips
       // touching the selection render.
-      const selFilter = realRideFilterForSelection(store);
+      const selFilter = realRideFilterForSelection(
+        store,
+        odRouteGeom,
+        routesPayload && routesPayload.route_edges,
+      );
       realRidesCtx = {
         active: true,
         payload: ridesP,
@@ -3206,13 +3310,13 @@ function createBikeFlowMap(el, options = {}) {
         getPosition: [renderVersion],
       },
       onHover: (info) => {
+        // Hover only updates the cluster highlight; the single station
+        // tooltip (name + cluster name) comes from the Deck getTooltip.
         const cid = info.object ? info.object.cluster_id : null;
         if (store.hovered_cluster.get() !== cid) {
           store.hovered_cluster.set(cid);
           scheduleRender();
         }
-        if (cid != null) showNbhdTip(cid, info.x, info.y);
-        else hideNbhdTip();
       },
       onClick: (info) => {
         if (!info.object) return;
@@ -3302,7 +3406,26 @@ function createBikeFlowMap(el, options = {}) {
         !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size)) ||
       (selectionKind === 'station' && Boolean(String(focus || '').trim()));
     const routeStreetLayer = routesActive && !selHidesTraffic
-      ? makeRouteTrafficLayer(routesPayload, store.routes_opacity_mult.get())
+      ? makeRouteTrafficLayer(routesPayload, store.routes_opacity_mult.get(), (edge) => {
+          // Road-segment click: select the street (its polyline glows and
+          // the ride player filters to trips using it). Clicking the
+          // selected street again clears the selection.
+          const street = String((edge && edge.street) || '').trim();
+          if (!street) return;
+          if (
+            store.selection_kind.get() === 'street' &&
+            (store.highlights.get() || [])[0] === street
+          ) {
+            clearMapSelection();
+            scheduleRender();
+            log(store, 'road click -> clear street selection', street);
+            return;
+          }
+          clearLinkInputs();
+          setDerivedState(store, { focus: '', highlights: [street], edges: [], kind: 'street' });
+          scheduleRender();
+          log(store, 'road click -> street selection', street);
+        })
       : null;
     // Bike infrastructure: independent of the Routes toggle and of selections
     // (it stays visible while a selection hides the red network — it *is* the
@@ -3382,13 +3505,10 @@ function createBikeFlowMap(el, options = {}) {
     // when a tick is already pending or nothing is enabled.)
     ensureRidesAnimating();
     if (extraLayers.length) {
-      // Insert just below the station points so dots overlay cluster
-      // colors but don't shadow station picking.
-      return [
-        ...nonRides.slice(0, -1),
-        ...extraLayers,
-        nonRides[nonRides.length - 1],
-      ];
+      // Rides ride on top of everything (nbhd < roads < stations <
+      // riders); they are non-pickable, so station/road picking still
+      // falls through to the layers beneath.
+      return [...nonRides, ...extraLayers];
     }
     return nonRides;
   };
@@ -3470,24 +3590,37 @@ function createBikeFlowMap(el, options = {}) {
         log(store, 'map empty click -> clear selection');
       },
       getTooltip: ({ object, layer }) => {
-        if (!object || layer.id !== 'bike-stations') return null;
-        const nm = object.name != null ? String(object.name) : '';
-        const cid = object.cluster_id != null ? String(object.cluster_id) : '';
-        const clusterLine =
-          cid && cid !== '0'
-            ? `<br/><span style="color:#666;">Cluster ${cid}</span>`
-            : '';
-        const html = `<div style="font:12px system-ui,sans-serif;"><b>${nm}</b>${clusterLine}</div>`;
-        return {
-          html,
-          style: {
-            backgroundColor: 'rgba(255,255,255,0.94)',
-            color: '#1a1d24',
-            padding: '6px 10px',
-            borderRadius: '4px',
-            boxShadow: '0 1px 4px rgba(0,0,0,0.18)',
-          },
+        if (!object) return null;
+        const tipStyle = {
+          backgroundColor: 'rgba(255,255,255,0.94)',
+          color: '#1a1d24',
+          padding: '6px 10px',
+          borderRadius: '4px',
+          boxShadow: '0 1px 4px rgba(0,0,0,0.18)',
         };
+        if (layer.id === 'bike-route-streets') {
+          // Road segment: street name + estimated monthly rides on it.
+          const street = String(object.street || '').trim();
+          const vol = Math.round(Number(object.volume) || 0);
+          const html =
+            `<div style="font:12px system-ui,sans-serif;"><b>${street || 'Unnamed street'}</b>` +
+            `<br/><span style="color:#666;">≈ ${vol.toLocaleString('en-US')} rides/month</span></div>`;
+          return { html, style: tipStyle };
+        }
+        if (layer.id !== 'bike-stations') return null;
+        // One combined tooltip: station (intersection) name + the name
+        // of its neighborhood cluster (the floating nbhd-name tooltip
+        // that used to overlap this one is gone from station hover).
+        const nm = object.name != null ? String(object.name) : '';
+        const nbhdPayload = activeNbhdPayload(store);
+        const clusterId =
+          stationClusterMapForNbhd(nbhdPayload).get(object.name) ?? object.cluster_id;
+        const names = (nbhdPayload && nbhdPayload.names) || {};
+        const clusterName = names[clusterId] != null ? names[clusterId] : names[String(clusterId)];
+        const clusterLine =
+          clusterName ? `<br/><span style="color:#666;">${clusterName}</span>` : '';
+        const html = `<div style="font:12px system-ui,sans-serif;"><b>${nm}</b>${clusterLine}</div>`;
+        return { html, style: tipStyle };
       },
     };
 
@@ -3732,24 +3865,23 @@ function createBikeFlowMap(el, options = {}) {
   // were on (the main pipeline was being re-run 60×/sec).
   let ridesRaf = 0;
   let lastRidesFrameMs = 0;
-  let lastUiMinute = -1;
+  let lastUiTick = -1;
   const updatePlayerUi = () => {
     // Fall back to the store payload: the scrub handler can call this
     // before a render pass has populated realRidesCtx.
     const p = realRidesCtx.payload || store.rides_payload.get();
     if (!isValidRidesPayload(p)) return;
-    // Minute progression: the clock advances every simulated minute
-    // (the scrubber still steps by hour). Skip DOM writes on the
-    // ~30 frames in between minutes.
-    const minute = Math.floor(realPlayer.simT / 60);
-    if (minute === lastUiMinute) return;
-    lastUiMinute = minute;
+    // The clock ticks every simulated 5 minutes (the scrubber still
+    // steps by hour). Skip DOM writes on the frames in between ticks.
+    const tick = Math.floor(realPlayer.simT / 300);
+    if (tick === lastUiTick) return;
+    lastUiTick = tick;
     const hour = Math.max(
       0,
       Math.min((Number(p.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600)),
     );
     if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
-    playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + minute * 60);
+    playerTimeEl.textContent = fmtPlayerTime((Number(p.t0) || 0) + tick * 300);
   };
   const stylePlayerPlayBtn = () => {
     playerPlayBtn.textContent = realPlayer.playing ? '\u23f8' : '\u25b6';
@@ -3780,13 +3912,9 @@ function createBikeFlowMap(el, options = {}) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
       if (extraLayers.length && cachedNonRidesLayers.length) {
-        // Splice the animated layer just below the station points (last cached
-        // layer) so dots overlay cluster colors but don't shadow station picking.
-        const layers = [
-          ...cachedNonRidesLayers.slice(0, -1),
-          ...extraLayers,
-          cachedNonRidesLayers[cachedNonRidesLayers.length - 1],
-        ];
+        // Rides on top of everything (nbhd < roads < stations < riders);
+        // non-pickable, so station/road picking falls through.
+        const layers = [...cachedNonRidesLayers, ...extraLayers];
         deck.setProps({ layers });
         // deck.gl's setProps only queues `_nextLayers` — nothing else is
         // guaranteed to flush it to the canvas. Without this forced paint the

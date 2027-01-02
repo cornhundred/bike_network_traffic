@@ -110,7 +110,8 @@ def test_play_clock_minute_progression():
     # Play button + clock are grouped, above the month chart.
     assert text.index('id="play-clock"') < text.index('<div class="timeline">')
     script = _script()
-    assert "fmtPlayClock(msg.t0 + msg.simT)" in script
+    # Clock ticks every 5 minutes (see test_play_clock_ticks_every_5_minutes).
+    assert "fmtPlayClock(msg.t0 + ticked)" in script
     assert "playClock.textContent" in script
 
 
@@ -190,6 +191,13 @@ def test_play_clock_is_12_hour_ampm():
     assert "min-width: 106px" in INDEX.read_text(encoding="utf-8")
 
 
+def test_play_clock_ticks_every_5_minutes():
+    script = _script()
+    # Parent clock rounds the playhead to 5-minute boundaries.
+    assert "var ticked = Math.floor(msg.simT / 300) * 300;" in script
+    assert "playClock.textContent = fmtPlayClock(msg.t0 + ticked);" in script
+
+
 def test_day_of_week_indicator_beside_play_clock():
     text = INDEX.read_text(encoding="utf-8")
     # Day-of-week element sits in the play group, above the month chart.
@@ -199,7 +207,7 @@ def test_day_of_week_indicator_beside_play_clock():
     script = _script()
     assert "var PLAY_DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];" in script
     assert "function fmtPlayDow(epochSec)" in script
-    assert "playDow.textContent = fmtPlayDow(msg.t0 + msg.simT);" in script
+    assert "playDow.textContent = fmtPlayDow(msg.t0 + ticked);" in script
 
 
 def test_no_pills_and_what_is_this_is_current():

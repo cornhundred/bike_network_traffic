@@ -903,8 +903,10 @@
         playBtn.setAttribute('aria-label',
           msg.playing ? 'Pause the ride animation' : 'Play the ride animation');
         if (typeof msg.t0 === 'number' && typeof msg.simT === 'number') {
-          playDow.textContent = fmtPlayDow(msg.t0 + msg.simT);
-          playClock.textContent = fmtPlayClock(msg.t0 + msg.simT);
+          // Clock ticks every 5 minutes (matches the in-map clock).
+          var ticked = Math.floor(msg.simT / 300) * 300;
+          playDow.textContent = fmtPlayDow(msg.t0 + ticked);
+          playClock.textContent = fmtPlayClock(msg.t0 + ticked);
         }
         if (typeof msg.hours === 'number' && msg.hours > 0) {
           playScrub.max = String(msg.hours - 1);

@@ -54646,6 +54646,70 @@ function routeForOd(routeGeom, from, to) {
   if (!routeGeom || !from || !to) return null;
   return routeGeom.pathFor(`${from}${OD_KEY_SEP}${to}`) || null;
 }
+function pointSegDistM(px, py, ax, ay, bx, by, cosLat) {
+  const vx = (bx - ax) * cosLat;
+  const vy = by - ay;
+  const wx = (px - ax) * cosLat;
+  const wy = py - ay;
+  const len22 = vx * vx + vy * vy;
+  let t2 = len22 > 0 ? (wx * vx + wy * vy) / len22 : 0;
+  t2 = Math.max(0, Math.min(1, t2));
+  const dx = wx - t2 * vx;
+  const dy = wy - t2 * vy;
+  return Math.hypot(dx, dy) * 111320;
+}
+var streetODCache = /* @__PURE__ */ new WeakMap();
+var STREET_MATCH_TOL_M = 30;
+function odKeysUsingStreet(routeGeom, edges, streetName) {
+  if (!routeGeom || !Array.isArray(edges) || !streetName) return /* @__PURE__ */ new Set();
+  let byStreet = streetODCache.get(routeGeom);
+  if (!byStreet) {
+    byStreet = /* @__PURE__ */ new Map();
+    streetODCache.set(routeGeom, byStreet);
+  }
+  if (byStreet.has(streetName)) return byStreet.get(streetName);
+  const segPaths = edges.filter(
+    (e2) => String(e2 && e2.street || "").trim() === streetName && Array.isArray(e2.path) && e2.path.length > 1
+  );
+  const result = /* @__PURE__ */ new Set();
+  if (segPaths.length) {
+    const CELL = 3e-4;
+    const grid = /* @__PURE__ */ new Map();
+    for (const sp of segPaths) {
+      for (let j2 = 1; j2 < sp.length; j2 += 1) {
+        const mx = (sp[j2 - 1][0] + sp[j2][0]) / 2;
+        const my = (sp[j2 - 1][1] + sp[j2][1]) / 2;
+        const key = `${Math.floor(mx / CELL)},${Math.floor(my / CELL)}`;
+        if (!grid.has(key)) grid.set(key, []);
+        grid.get(key).push([sp[j2 - 1], sp[j2]]);
+      }
+    }
+    for (const [key, idx] of routeGeom.keyToIdx) {
+      const coords = routeGeom.pathsRaw[idx];
+      if (!Array.isArray(coords) || coords.length < 2) continue;
+      let hit = false;
+      for (let vi = 0; vi < coords.length && !hit; vi += 1) {
+        const [px, py] = coords[vi];
+        const cx = Math.floor(px / CELL);
+        const cy = Math.floor(py / CELL);
+        const cosLat = Math.cos(py * Math.PI / 180) || 1;
+        for (let gx = cx - 1; gx <= cx + 1 && !hit; gx += 1) {
+          for (let gy = cy - 1; gy <= cy + 1 && !hit; gy += 1) {
+            for (const [a2, b2] of grid.get(`${gx},${gy}`) || []) {
+              if (pointSegDistM(px, py, a2[0], a2[1], b2[0], b2[1], cosLat) <= STREET_MATCH_TOL_M) {
+                hit = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (hit) result.add(key);
+    }
+  }
+  byStreet.set(streetName, result);
+  return result;
+}
 function positionAlongPath(path, t2) {
   const { coords, cum, total } = path;
   const target = Math.max(0, Math.min(1, t2)) * total;
@@ -54723,7 +54787,7 @@ var MULTI_STATION_KINDS = /* @__PURE__ */ new Set(["col_dendro", "row_dendro", "
 function isMultiStationSelection(kind) {
   return MULTI_STATION_KINDS.has(kind);
 }
-function realRideFilterForSelection(store) {
+function realRideFilterForSelection(store, routeGeom, edges) {
   const kind = store.selection_kind.get();
   if (!kind) return null;
   const hl = (store.highlights.get() || []).filter(Boolean).map((n2) => String(n2).trim());
@@ -54732,7 +54796,10 @@ function realRideFilterForSelection(store) {
     return focus ? { origins: /* @__PURE__ */ new Set([focus]), dests: null } : null;
   }
   if (kind === "street") {
-    return null;
+    const street = hl[0] || "";
+    if (!street || !routeGeom || !Array.isArray(edges)) return null;
+    const streetODs = odKeysUsingStreet(routeGeom, edges, street);
+    return streetODs.size ? { street, streetODs } : null;
   }
   if (isMultiStationSelection(kind)) {
     return hl.length ? { touch: new Set(hl) } : null;
@@ -54745,6 +54812,7 @@ function realRideFilterForSelection(store) {
 }
 function realFilterSig(f2) {
   if (!f2) return "";
+  if (f2.streetODs) return `street:${f2.street}:${f2.streetODs.size}`;
   if (f2.touch) return `touch:${Array.from(f2.touch).sort().join(",")}`;
   const o2 = f2.origins ? Array.from(f2.origins).sort().join(",") : "*";
   const d2 = f2.dests ? Array.from(f2.dests).sort().join(",") : "*";
@@ -54754,7 +54822,7 @@ function isValidRidesPayload(p2) {
   return Boolean(p2) && Array.isArray(p2.t) && p2.t.length > 0 && Array.isArray(p2.o) && p2.o.length === p2.t.length && Array.isArray(p2.d) && p2.d.length === p2.t.length && Number(p2.hours) > 0;
 }
 var ROUTE_RED_RGB = [211, 47, 47];
-function makeRouteTrafficLayer(payload, geoAlpha) {
+function makeRouteTrafficLayer(payload, geoAlpha, onClick) {
   const edges = payload && payload.route_edges;
   if (!Array.isArray(edges) || !edges.length) return null;
   const fade = Math.max(0, Math.min(1, geoAlpha));
@@ -54766,7 +54834,13 @@ function makeRouteTrafficLayer(payload, geoAlpha) {
   return new path_layer_default({
     id: "bike-route-streets",
     data: edges,
-    pickable: false,
+    pickable: true,
+    // Thin strokes are hard to hit: widen the pick tolerance so a
+    // road segment is a comfortable hover/click target.
+    pickableRadius: 10,
+    onClick: (info) => {
+      if (info.object && typeof onClick === "function") onClick(info.object);
+    },
     widthUnits: "pixels",
     widthMinPixels: 1,
     widthMaxPixels: 5,
@@ -55833,7 +55907,9 @@ function createBikeFlowMap(el, options = {}) {
     const to = p2.stations[p2.d[idx]];
     const f2 = ctx2.filter;
     if (f2) {
-      if (f2.touch) {
+      if (f2.streetODs) {
+        if (!f2.streetODs.has(`${from}${OD_KEY_SEP}${to}`)) return null;
+      } else if (f2.touch) {
         if (!f2.touch.has(from) && !f2.touch.has(to)) return null;
       } else {
         if (f2.origins && !f2.origins.has(from)) return null;
@@ -56075,7 +56151,11 @@ function createBikeFlowMap(el, options = {}) {
       const nbhdPayload = activeNbhdPayload(store);
       const resCluster = stationClusterMapForNbhd(nbhdPayload);
       const resKey2 = `${resCluster.size}:${nbhdPayload && nbhdPayload.n_clusters}|${nbhdPayload && nbhdPayload.polygons && nbhdPayload.polygons.length}`;
-      const selFilter = realRideFilterForSelection(store);
+      const selFilter = realRideFilterForSelection(
+        store,
+        odRouteGeom,
+        routesPayload && routesPayload.route_edges
+      );
       realRidesCtx = {
         active: true,
         payload: ridesP,
@@ -56364,8 +56444,6 @@ function createBikeFlowMap(el, options = {}) {
           store.hovered_cluster.set(cid);
           scheduleRender();
         }
-        if (cid != null) showNbhdTip(cid, info.x, info.y);
-        else hideNbhdTip();
       },
       onClick: (info) => {
         if (!info.object) return;
@@ -56422,7 +56500,20 @@ function createBikeFlowMap(el, options = {}) {
     );
     const basemapAlpha = store.basemap_on.get() ? Math.round(255 * basemapOpacity) : 0;
     const selHidesTraffic = selectionKind === "street" && !!(routeHighlight && routeHighlight.streets && routeHighlight.streets.size) || selectionKind === "station" && Boolean(String(focus || "").trim());
-    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, store.routes_opacity_mult.get()) : null;
+    const routeStreetLayer = routesActive && !selHidesTraffic ? makeRouteTrafficLayer(routesPayload, store.routes_opacity_mult.get(), (edge) => {
+      const street = String(edge && edge.street || "").trim();
+      if (!street) return;
+      if (store.selection_kind.get() === "street" && (store.highlights.get() || [])[0] === street) {
+        clearMapSelection();
+        scheduleRender();
+        log3(store, "road click -> clear street selection", street);
+        return;
+      }
+      clearLinkInputs();
+      setDerivedState(store, { focus: "", highlights: [street], edges: [], kind: "street" });
+      scheduleRender();
+      log3(store, "road click -> street selection", street);
+    }) : null;
     const infraLayer = store.lanes_on.get() ? makeInfraLayer(routesPayload, store.infra_opacity_mult.get(), {
       protected: store.infra_show_protected.get(),
       painted: store.infra_show_painted.get()
@@ -56458,11 +56549,7 @@ function createBikeFlowMap(el, options = {}) {
     }
     ensureRidesAnimating();
     if (extraLayers.length) {
-      return [
-        ...nonRides.slice(0, -1),
-        ...extraLayers,
-        nonRides[nonRides.length - 1]
-      ];
+      return [...nonRides, ...extraLayers];
     }
     return nonRides;
   };
@@ -56524,21 +56611,29 @@ function createBikeFlowMap(el, options = {}) {
         log3(store, "map empty click -> clear selection");
       },
       getTooltip: ({ object, layer }) => {
-        if (!object || layer.id !== "bike-stations") return null;
-        const nm = object.name != null ? String(object.name) : "";
-        const cid = object.cluster_id != null ? String(object.cluster_id) : "";
-        const clusterLine = cid && cid !== "0" ? `<br/><span style="color:#666;">Cluster ${cid}</span>` : "";
-        const html = `<div style="font:12px system-ui,sans-serif;"><b>${nm}</b>${clusterLine}</div>`;
-        return {
-          html,
-          style: {
-            backgroundColor: "rgba(255,255,255,0.94)",
-            color: "#1a1d24",
-            padding: "6px 10px",
-            borderRadius: "4px",
-            boxShadow: "0 1px 4px rgba(0,0,0,0.18)"
-          }
+        if (!object) return null;
+        const tipStyle = {
+          backgroundColor: "rgba(255,255,255,0.94)",
+          color: "#1a1d24",
+          padding: "6px 10px",
+          borderRadius: "4px",
+          boxShadow: "0 1px 4px rgba(0,0,0,0.18)"
         };
+        if (layer.id === "bike-route-streets") {
+          const street = String(object.street || "").trim();
+          const vol = Math.round(Number(object.volume) || 0);
+          const html2 = `<div style="font:12px system-ui,sans-serif;"><b>${street || "Unnamed street"}</b><br/><span style="color:#666;">\u2248 ${vol.toLocaleString("en-US")} rides/month</span></div>`;
+          return { html: html2, style: tipStyle };
+        }
+        if (layer.id !== "bike-stations") return null;
+        const nm = object.name != null ? String(object.name) : "";
+        const nbhdPayload = activeNbhdPayload(store);
+        const clusterId = stationClusterMapForNbhd(nbhdPayload).get(object.name) ?? object.cluster_id;
+        const names = nbhdPayload && nbhdPayload.names || {};
+        const clusterName = names[clusterId] != null ? names[clusterId] : names[String(clusterId)];
+        const clusterLine = clusterName ? `<br/><span style="color:#666;">${clusterName}</span>` : "";
+        const html = `<div style="font:12px system-ui,sans-serif;"><b>${nm}</b>${clusterLine}</div>`;
+        return { html, style: tipStyle };
       }
     };
     if (!deck) {
@@ -56721,19 +56816,19 @@ function createBikeFlowMap(el, options = {}) {
   ].forEach((obs) => obs.subscribe(() => scheduleRender(), { immediate: false }));
   let ridesRaf = 0;
   let lastRidesFrameMs = 0;
-  let lastUiMinute = -1;
+  let lastUiTick = -1;
   const updatePlayerUi = () => {
     const p2 = realRidesCtx.payload || store.rides_payload.get();
     if (!isValidRidesPayload(p2)) return;
-    const minute = Math.floor(realPlayer.simT / 60);
-    if (minute === lastUiMinute) return;
-    lastUiMinute = minute;
+    const tick = Math.floor(realPlayer.simT / 300);
+    if (tick === lastUiTick) return;
+    lastUiTick = tick;
     const hour = Math.max(
       0,
       Math.min((Number(p2.hours) | 0) - 1, Math.floor(realPlayer.simT / 3600))
     );
     if (playerScrub.value !== String(hour)) playerScrub.value = String(hour);
-    playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + minute * 60);
+    playerTimeEl.textContent = fmtPlayerTime((Number(p2.t0) || 0) + tick * 300);
   };
   const stylePlayerPlayBtn = () => {
     playerPlayBtn.textContent = realPlayer.playing ? "\u23F8" : "\u25B6";
@@ -56757,11 +56852,7 @@ function createBikeFlowMap(el, options = {}) {
       const realLayer = makeRealRidesLayer();
       if (realLayer) extraLayers.push(realLayer);
       if (extraLayers.length && cachedNonRidesLayers.length) {
-        const layers = [
-          ...cachedNonRidesLayers.slice(0, -1),
-          ...extraLayers,
-          cachedNonRidesLayers[cachedNonRidesLayers.length - 1]
-        ];
+        const layers = [...cachedNonRidesLayers, ...extraLayers];
         deck.setProps({ layers });
         if (typeof deck.redraw === "function") deck.redraw(true);
         __dbg.lastTick = {
