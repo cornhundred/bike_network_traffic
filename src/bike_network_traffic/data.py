@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from bike_network_traffic.bixi_urls import BIXI_ANNUAL_URLS
 from bike_network_traffic.quarter_urls import (
     INDEGO_QUARTER_URLS,
     INDEGO_STATION_TABLE_URL,
@@ -77,6 +78,20 @@ class _CitySpec:
     quarterly: bool = False
     quarter_urls: dict[tuple[int, int], str] = field(default_factory=dict)
     station_table_url: str = ""
+    # Socrata (City of Austin) cities query one dataset by month via SoQL
+    # CSV export; station coordinates come from a kiosk-locations dataset.
+    socrata: str = ""
+    # CKAN (WPRDC / POGOH) cities resolve monthly/quarterly resources by
+    # name through the CKAN API; station coordinates come from a separate
+    # station-locations dataset. ``ckan_archive`` / ``ckan_station_archive``
+    # hold the predecessor system's datasets (Healthy Ride, 2015-2022).
+    ckan_trip: str = ""
+    ckan_station: str = ""
+    ckan_archive: str = ""
+    ckan_station_archive: str = ""
+    # Annual-zip cities (BIXI) publish one zip per year; exact URLs live
+    # in ``bixi_urls.py`` (the upload path changes each era).
+    annual_zip_urls: dict[int, str] = field(default_factory=dict)
 
 
 CITIES: dict[str, _CitySpec] = {
@@ -115,6 +130,19 @@ CITIES: dict[str, _CitySpec] = {
     # someone else's data!"); no formal license or attribution requirement
     # is stated. Raw quarter files stay in the local trip cache only —
     # the HF dataset receives derived aggregates (OD counts, routes).
+    "montreal": _CitySpec(
+        key="montreal",
+        label="BIXI (Montréal)",
+        bucket_url="",
+        # One zip per year (see bixi_urls.py). 2014-2021: per-month
+        # OD_YYYY-MM.csv files joined to a Stations_YYYY.csv lookup;
+        # 2022+: a single annual CSV with embedded names/coords and
+        # epoch-millisecond timestamps. Monthly requests extract the
+        # year's zip once (cached) and filter by start_time.
+        monthly_patterns=(),
+        aliases=("bixi", "mtl", "bixi_montreal"),
+        annual_zip_urls=BIXI_ANNUAL_URLS,
+    ),
     "philadelphia": _CitySpec(
         key="philadelphia",
         label="Indego (Philadelphia)",
@@ -124,7 +152,8 @@ CITIES: dict[str, _CitySpec] = {
         quarterly=True,
         quarter_urls=INDEGO_QUARTER_URLS,
         station_table_url=INDEGO_STATION_TABLE_URL,
-    ),    "dc": _CitySpec(
+    ),
+    "dc": _CitySpec(
         key="dc",
         label="Capital Bikeshare (DC)",
         bucket_url="https://s3.amazonaws.com/capitalbikeshare-data/",
@@ -133,6 +162,22 @@ CITIES: dict[str, _CitySpec] = {
             "{year}{month:02d}-capitalbikeshare-tripdata.csv",
         ),
         aliases=("washington", "capitalbikeshare", "capital_bikeshare"),
+    ),
+    "pittsburgh": _CitySpec(
+        key="pittsburgh",
+        label="POGOH (Pittsburgh)",
+        bucket_url="",
+        # WPRDC (CKAN) datasets: monthly POGOH trip XLSX (May 2022+) and
+        # quarterly Healthy Ride trip CSVs (2015 Q2 - 2022 Q2), plus
+        # station-locations files for coordinates. Resources are resolved
+        # by name through the CKAN API; monthly requests download the
+        # month/quarter file once (cached) and filter by start_time.
+        monthly_patterns=(),
+        aliases=("pogoh", "pgh", "healthyride"),
+        ckan_trip="pogoh-trip-data",
+        ckan_station="station-locations",
+        ckan_archive="healthyride-trip-data",
+        ckan_station_archive="healthyride-stations",
     ),
     "columbus": _CitySpec(
         key="columbus",
@@ -161,6 +206,20 @@ CITIES: dict[str, _CitySpec] = {
             "{year}{month:02d}-divvy-tripdata.csv",
         ),
         aliases=("divvy",),
+    ),
+    "austin": _CitySpec(
+        key="austin",
+        label="MetroBike (Austin)",
+        bucket_url="",
+        # Socrata dataset tyfh-5r8s (Austin MetroBike Trips): one CSV
+        # export per month via SoQL, queried by checkout_datetime.
+        # Station coordinates come from the MetroBike Kiosk Locations
+        # dataset (qd73-bsdg). Trips < 2 min and staff trips are already
+        # excluded upstream; the service gap May 24 - Aug 11, 2026
+        # simply has no months.
+        monthly_patterns=(),
+        aliases=("metrobike", "atx", "capmetro"),
+        socrata="tyfh-5r8s",
     ),
     "portland": _CitySpec(
         key="portland",
@@ -207,7 +266,6 @@ CITIES: dict[str, _CitySpec] = {
         quarter_urls=LA_QUARTER_URLS,
         station_table_url=LA_STATION_TABLE_URL,
     ),
-
 }
 
 
@@ -330,6 +388,12 @@ def list_available_months(city: str) -> list[tuple[int, int]]:
     Indego) expand each quarter key into its three months.
     """
     spec = _resolve_city(city)
+    if spec.socrata:
+        return _socrata_months(spec)
+    if spec.ckan_trip:
+        return _ckan_months(spec)
+    if spec.annual_zip_urls:
+        return _bixi_months(spec)
     if spec.quarterly:
         months: list[tuple[int, int]] = []
         for y, q in sorted(spec.quarter_urls):
@@ -478,6 +542,206 @@ def _extract_csvs(archive_path: Path) -> list[Path]:
     return sorted(out_dir.glob("*.csv"))
 
 
+def _requests_get(url: str, timeout: float = 120.0, *, stream: bool = False):
+    """GET via ``requests`` (certifi bundle; urllib fails Socrata TLS locally)."""
+    import requests
+
+    resp = requests.get(url, timeout=timeout, headers={"User-Agent": _USER_AGENT}, stream=stream)
+    resp.raise_for_status()
+    return resp
+
+
+def _download_url_to(url: str, dest: Path, *, progress: bool) -> None:
+    """Stream ``url`` to ``dest`` (skips if present), atomically via .part."""
+    if dest.exists():
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with _requests_get(url, timeout=300, stream=True) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        read = 0
+        with open(tmp, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=1 << 20):
+                if not chunk:
+                    continue
+                f.write(chunk)
+                read += len(chunk)
+                if progress and total:
+                    print(
+                        f"  {dest.name}: {read / 1e6:6.1f} / {total / 1e6:6.1f} MB",
+                        end="\r",
+                        flush=True,
+                    )
+        if progress:
+            print()
+    tmp.replace(dest)
+
+
+def _month_bounds(year: int, month: int) -> tuple[str, str]:
+    """ISO bounds for a calendar month (for SoQL ``between`` queries)."""
+    import calendar
+
+    return (
+        f"{year:04d}-{month:02d}-01T00:00:00",
+        f"{year:04d}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}T23:59:59",
+    )
+
+
+def _download_socrata_csvs(
+    spec: _CitySpec, year: int, month: int, cache_dir: Path, *, progress: bool
+) -> list[Path]:
+    """One month's CSV from a Socrata dataset (Austin MetroBike Trips).
+
+    The SoQL ``$where`` on ``checkout_datetime`` returns exactly the
+    month's rows (the dataset's ``month``/``year`` columns agree), so no
+    post-filter is needed; ``get_bike_data`` still applies
+    ``_restrict_to_months`` as a belt-and-braces check.
+    """
+    import urllib.parse
+
+    lo, hi = _month_bounds(year, month)
+    # Socrata defaults to 1000 rows; months run to tens of thousands.
+    query = (
+        f"$where=checkout_datetime between '{lo}' and '{hi}'&$order=checkout_datetime&$limit=50000"
+    )
+    encoded = urllib.parse.quote(query, safe="$=&'")
+    url = f"https://data.austintexas.gov/resource/{spec.socrata}.csv?{encoded}"
+    dest = cache_dir / spec.key / f"{year:04d}-{month:02d}.csv"
+    if progress:
+        print(f"Downloading {url}")
+    _download_url_to(url, dest, progress=progress)
+    return [dest]
+
+
+def _socrata_months(spec: _CitySpec) -> list[tuple[int, int]]:
+    """Published months via SoQL distinct (year, month) — gaps surface."""
+    url = (
+        f"https://data.austintexas.gov/resource/{spec.socrata}.json"
+        "?$select=year,month&$group=year,month&$order=year,month&$limit=1000"
+    )
+    rows = _requests_get(url, timeout=60).json()
+    months = []
+    for row in rows:
+        try:
+            months.append((int(row["year"]), int(row["month"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(months)
+
+
+_CKAN_BASE = "https://data.wprdc.org/api/3/action"
+
+
+def _ckan_package(dataset_id: str) -> dict:
+    """CKAN ``package_show`` for ``dataset_id`` (resources with URLs)."""
+    data = _requests_get(f"{_CKAN_BASE}/package_show?id={dataset_id}", timeout=60).json()
+    if not data.get("success"):
+        raise FileNotFoundError(f"CKAN package {dataset_id!r} not found")
+    return data["result"]
+
+
+def _ckan_resource_by_name(dataset_id: str, wanted: str) -> dict:
+    """The resource of ``dataset_id`` whose name contains ``wanted``."""
+    for res in _ckan_package(dataset_id)["resources"]:
+        if wanted.lower() in res.get("name", "").lower():
+            return res
+    raise FileNotFoundError(f"no resource named *{wanted}* in CKAN dataset {dataset_id!r}")
+
+
+def _download_ckan_csvs(
+    spec: _CitySpec, year: int, month: int, cache_dir: Path, *, progress: bool
+) -> list[Path]:
+    """One month's trip file from WPRDC (POGOH monthly XLSX / Healthy Ride CSV).
+
+    Monthly POGOH files are named "POGOH Trip Data - {Month} {Year}";
+    Healthy Ride files are quarterly "Healthy Ride Rentals - {Year} Q{n}"
+    and cover three months (``get_bike_data`` filters by start_time).
+    """
+    import calendar
+
+    if year >= 2022 and month >= 5:
+        res = _ckan_resource_by_name(spec.ckan_trip, f"{calendar.month_name[month]} {year}")
+    else:
+        res = _ckan_resource_by_name(spec.ckan_archive, f"{year} Q{(month - 1) // 3 + 1}")
+    dest = cache_dir / spec.key / Path(res["url"]).name
+    if progress:
+        print(f"Downloading {res['url']}")
+    _download_url_to(res["url"], dest, progress=progress)
+    return [dest]
+
+
+def _ckan_months(spec: _CitySpec) -> list[tuple[int, int]]:
+    """Published months from CKAN resource names (quarters expand to 3)."""
+    import calendar
+
+    found: set[tuple[int, int]] = set()
+    for pkg_id in (spec.ckan_trip, spec.ckan_archive):
+        if not pkg_id:
+            continue
+        for res in _ckan_package(pkg_id)["resources"]:
+            name = res.get("name", "")
+            for mon_name in calendar.month_name[1:]:
+                if mon_name.lower() in name.lower():
+                    y = next((int(t) for t in name.split() if t.isdigit() and len(t) == 4), None)
+                    if y:
+                        found.add((y, list(calendar.month_name).index(mon_name)))
+                    break
+            else:
+                m = re.search(r"(\d{4})\s+Q([1-4])", name)
+                if m:
+                    y, q = int(m.group(1)), int(m.group(2))
+                    found.update((y, 3 * q - 2 + d) for d in range(3))
+    return sorted(found)
+
+
+def _download_bixi_csvs(
+    spec: _CitySpec, year: int, month: int, cache_dir: Path, *, progress: bool
+) -> list[Path]:
+    """Trip CSV(s) for (year, month) from the year's BIXI zip (cached).
+
+    2014-2021 zips hold per-month ``OD_YYYY-MM.csv`` files; 2022+ hold a
+    single annual CSV (``get_bike_data`` filters it by start_time).
+    """
+    url = spec.annual_zip_urls.get(year)
+    if url is None:
+        raise FileNotFoundError(
+            f"No BIXI annual archive for {year} (published: {sorted(spec.annual_zip_urls)})."
+        )
+    dest = cache_dir / spec.key / f"{year}.zip"
+    if progress:
+        print(f"Downloading {url}")
+    _download_url_to(url, dest, progress=progress)
+    csvs = _extract_csvs(dest)
+    if year <= 2021:
+        hits = [p for p in csvs if p.name == f"OD_{year:04d}-{month:02d}.csv"]
+        if not hits:
+            raise FileNotFoundError(f"BIXI {year} zip has no OD_{year:04d}-{month:02d}.csv")
+        return hits
+    return [p for p in csvs if "Stations" not in p.name] or csvs
+
+
+def _bixi_months(spec: _CitySpec) -> list[tuple[int, int]]:
+    """Published months: legacy years probed via zip namelists; modern
+    years from the month list encoded in the filename (else 1-12)."""
+    found: set[tuple[int, int]] = set()
+    for year, url in sorted(spec.annual_zip_urls.items()):
+        if year <= 2021:
+            try:
+                for name in _zip_namelist_via_range(url):
+                    m = re.search(r"OD_(\d{4})-(\d{2})\.csv$", name)
+                    if m:
+                        found.add((int(m.group(1)), int(m.group(2))))
+            except (ValueError, urllib.error.URLError, urllib.error.HTTPError):
+                continue
+        else:
+            tail = url.rsplit("_", 1)[-1].removesuffix(".zip")
+            if tail.isdigit() and len(tail) % 2 == 0:
+                found.update((year, int(tail[i : i + 2])) for i in range(0, len(tail), 2))
+            else:
+                found.update((year, m) for m in range(1, 13))
+    return sorted(found)
+
+
 def _download_quarter_csvs(
     spec: _CitySpec, year: int, quarter: int, cache_dir: Path, *, progress: bool
 ) -> list[Path]:
@@ -525,6 +789,12 @@ def _download_month_csvs(
     Quarterly cities return the whole quarter's CSV(s); callers filter to
     the requested month by ``start_time`` (see :func:`get_bike_data`).
     """
+    if spec.socrata:
+        return _download_socrata_csvs(spec, year, month, cache_dir, progress=progress)
+    if spec.ckan_trip:
+        return _download_ckan_csvs(spec, year, month, cache_dir, progress=progress)
+    if spec.annual_zip_urls:
+        return _download_bixi_csvs(spec, year, month, cache_dir, progress=progress)
     if spec.quarterly:
         return _download_quarter_csvs(
             spec, year, (month - 1) // 3 + 1, cache_dir, progress=progress
@@ -814,10 +1084,413 @@ def _parse_point_coords(values: pd.Series) -> tuple[pd.Series, pd.Series]:
     return lng.astype(float), lat.astype(float)
 
 
+# --- Phase 2 adapters: Austin (Socrata), POGOH (CKAN), BIXI (annual zips) ---
+
+
+def _load_kiosk_coords(spec: _CitySpec, cache_dir: Path) -> dict[str, tuple[float, float]]:
+    """``{kiosk_name_lower: (lat, lng)}`` from CapMetro's station layer.
+
+    The trip CSV's ``checkout_kiosk_id`` values (10001-style) match no
+    published station table, and the Socrata kiosk-locations dataset is
+    a stale 2021 snapshot with legacy ids/names. CapMetro's current
+    ``MetroBikeshare_Stations`` FeatureServer uses the same station
+    names as the trip files (76/80 exact matches in 2026-01), so the
+    join is by name. Downloaded once (cached as JSON); stations closed
+    since the snapshot simply miss the join and drop from the stations
+    table (their OD flows still count, like any missing-coord trip).
+    """
+    import json
+
+    dest = cache_dir / spec.key / "kiosk_locations.json"
+    if dest.exists():
+        return {str(k): tuple(v) for k, v in json.loads(dest.read_text(encoding="utf-8")).items()}
+    base = (
+        "https://services6.arcgis.com/RXwE6Rr6OxsElADd/arcgis/rest/services/"
+        "MetroBikeshare_Stations_11242025/FeatureServer/0/query"
+    )
+    out: dict[str, tuple[float, float]] = {}
+    offset = 0
+    while True:
+        url = (
+            base + f"?where=1%3D1&outFields=Name,Latitude,Longitude"
+            f"&returnGeometry=false&f=json&resultRecordCount=2000&resultOffset={offset}"
+        )
+        feats = _requests_get(url, timeout=60).json().get("features", [])
+        if not feats:
+            break
+        for feat in feats:
+            a = feat["attributes"]
+            try:
+                out[str(a["Name"]).strip().lower()] = (float(a["Latitude"]), float(a["Longitude"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+        if len(feats) < 2000:
+            break
+        offset += len(feats)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(out), encoding="utf-8")
+    return out
+
+
+def _read_austin_csv(df: pd.DataFrame, kiosks: dict[str, tuple[float, float]]) -> pd.DataFrame:
+    """Normalize an Austin MetroBike Trips CSV (Socrata ``tyfh-5r8s``).
+
+    Verified against real rows (2026-01): ``checkout_datetime`` (ISO,
+    naive local America/Chicago), ``checkout_kiosk_id`` / ``return_kiosk_id``
+    with embedded names, and ``trip_duration_minutes`` (float) — there is
+    no end timestamp, so ``end_time = start + duration``. Coordinates are
+    joined by station *name* against CapMetro's station layer (the trip
+    ids match no published table). Upstream already drops trips < 2 min
+    and staff trips, so no duration filter is applied here.
+    """
+    import pandas as pd
+
+    def _coords(names: pd.Series) -> tuple[pd.Series, pd.Series]:
+        lat = (
+            names.astype(str)
+            .str.strip()
+            .str.lower()
+            .map(lambda k: kiosks.get(k, (float("nan"), float("nan")))[0])
+        )
+        lng = (
+            names.astype(str)
+            .str.strip()
+            .str.lower()
+            .map(lambda k: kiosks.get(k, (float("nan"), float("nan")))[1])
+        )
+        return lat, lng
+
+    start = pd.to_datetime(df["checkout_datetime"], errors="coerce", format="mixed")
+    end = start + pd.to_timedelta(
+        pd.to_numeric(df["trip_duration_minutes"], errors="coerce"), unit="m"
+    )
+    start_lat, start_lng = _coords(df["checkout_kiosk"])
+    end_lat, end_lng = _coords(df["return_kiosk"])
+    out = pd.DataFrame(
+        {
+            "start_station_id": pd.to_numeric(df["checkout_kiosk_id"], errors="coerce"),
+            "start_station_name": df["checkout_kiosk"].astype(str).str.strip(),
+            "start_lat": start_lat,
+            "start_lng": start_lng,
+            "end_station_id": pd.to_numeric(df["return_kiosk_id"], errors="coerce"),
+            "end_station_name": df["return_kiosk"].astype(str).str.strip(),
+            "end_lat": end_lat,
+            "end_lng": end_lng,
+            "start_time": start,
+            "end_time": end,
+        }
+    )
+    return out[[*_TRIP_COLUMNS, "start_time", "end_time"]]
+
+
+def _load_pittsburgh_station_coords(
+    spec: _CitySpec, cache_dir: Path, era: str
+) -> dict[int, tuple[float, float]]:
+    """``{station_id: (lat, lng)}`` merged from all station snapshots of an era.
+
+    POGOH era: ``station-locations`` XLSX snapshots (``Id, Name, Total
+    Docks, Latitude, Longitude``). Healthy Ride era: quarterly CSVs
+    (``Station #, Station Name, # of Racks, Latitude, Longitude``).
+    Snapshots are merged newest-first; ids are era-specific (POGOH ids
+    restart at 1), so the two eras never share a table. Cached as JSON.
+    """
+    import json
+
+    import pandas as pd
+
+    dest = cache_dir / spec.key / f"station_coords_{era}.json"
+    if dest.exists():
+        return {int(k): tuple(v) for k, v in json.loads(dest.read_text(encoding="utf-8")).items()}
+    dataset_id = spec.ckan_station if era == "pogoh" else spec.ckan_station_archive
+    out: dict[int, tuple[float, float]] = {}
+    for res in _ckan_package(dataset_id)["resources"]:
+        local = cache_dir / spec.key / "stations" / Path(res["url"]).name
+        _download_url_to(res["url"], local, progress=False)
+        # Dispatch by content, not filename: some CKAN URLs have no
+        # extension even though the file is an XLSX (zip magic "PK").
+        is_xlsx = local.read_bytes()[:2] == b"PK"
+        if is_xlsx:
+            table = pd.read_excel(local)
+            id_col, lat_col, lng_col = "Id", "Latitude", "Longitude"
+        else:
+            table = pd.read_csv(local, low_memory=False)
+            id_col, lat_col, lng_col = "Station #", "Latitude", "Longitude"
+        for sid, lat, lng in zip(table[id_col], table[lat_col], table[lng_col], strict=True):
+            try:
+                key = int(sid)
+            except (TypeError, ValueError):
+                continue
+            if key not in out and pd.notna(lat) and pd.notna(lng):
+                out[key] = (float(lat), float(lng))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps({str(k): list(v) for k, v in out.items()}), encoding="utf-8")
+    return out
+
+
+def _with_station_coords(
+    df: pd.DataFrame,
+    *,
+    start_ids: pd.Series,
+    end_ids: pd.Series,
+    start_names: pd.Series,
+    end_names: pd.Series,
+    start_times: pd.Series,
+    end_times: pd.Series,
+    coords: dict[int, tuple[float, float]],
+) -> pd.DataFrame:
+    """Assemble a normalized trip frame, joining coordinates by station id."""
+    import pandas as pd
+
+    def _lat_lng(ids: pd.Series) -> tuple[pd.Series, pd.Series]:
+        lat = ids.map(
+            lambda v: (
+                coords.get(int(v), (float("nan"), float("nan")))[0] if pd.notna(v) else float("nan")
+            )
+        )
+        lng = ids.map(
+            lambda v: (
+                coords.get(int(v), (float("nan"), float("nan")))[1] if pd.notna(v) else float("nan")
+            )
+        )
+        return lat, lng
+
+    start_lat, start_lng = _lat_lng(start_ids)
+    end_lat, end_lng = _lat_lng(end_ids)
+    out = pd.DataFrame(
+        {
+            "start_station_id": pd.to_numeric(start_ids, errors="coerce"),
+            "start_station_name": start_names,
+            "start_lat": start_lat,
+            "start_lng": start_lng,
+            "end_station_id": pd.to_numeric(end_ids, errors="coerce"),
+            "end_station_name": end_names,
+            "end_lat": end_lat,
+            "end_lng": end_lng,
+            "start_time": start_times,
+            "end_time": end_times,
+        }
+    )
+    return out[[*_TRIP_COLUMNS, "start_time", "end_time"]]
+
+
+def _read_pogoh_trip(df: pd.DataFrame, coords: dict[int, tuple[float, float]]) -> pd.DataFrame:
+    """Normalize a POGOH monthly XLSX (``Closed Status, Duration, Start
+    Station Id, Start Date, Start Station Name, End Date, End Station Id,
+    End Station Name, Rider Type``). Dates are ``"YYYY-MM-DD HH:MM:SS"``
+    strings; coordinates come from the station-locations join. Duration
+    is not used — ``End Date`` is the end timestamp."""
+    import pandas as pd
+
+    return _with_station_coords(
+        df,
+        start_ids=pd.to_numeric(df["Start Station Id"], errors="coerce"),
+        end_ids=pd.to_numeric(df["End Station Id"], errors="coerce"),
+        start_names=df["Start Station Name"],
+        end_names=df["End Station Name"],
+        start_times=pd.to_datetime(df["Start Date"], errors="coerce", format="mixed"),
+        end_times=pd.to_datetime(df["End Date"], errors="coerce", format="mixed"),
+        coords=coords,
+    )
+
+
+def _read_healthy_ride_csv(
+    df: pd.DataFrame, coords: dict[int, tuple[float, float]]
+) -> pd.DataFrame:
+    """Normalize a Healthy Ride quarterly CSV (``trip_id, starttime,
+    stoptime, bikeid, tripduration, from_station_id, from_station_name,
+    to_station_id, to_station_name, usertype``). Times are
+    ``"M/D/YYYY H:MM"``; blank station ids (bike not docked) stay NaN
+    and drop downstream, like any other missing endpoint."""
+    import pandas as pd
+
+    return _with_station_coords(
+        df,
+        start_ids=pd.to_numeric(df["from_station_id"], errors="coerce"),
+        end_ids=pd.to_numeric(df["to_station_id"], errors="coerce"),
+        start_names=df["from_station_name"],
+        end_names=df["to_station_name"],
+        start_times=pd.to_datetime(df["starttime"], errors="coerce", format="mixed"),
+        end_times=pd.to_datetime(df["stoptime"], errors="coerce", format="mixed"),
+        coords=coords,
+    )
+
+
+def _read_bixi_legacy_csv(path: Path) -> pd.DataFrame:
+    """Normalize a 2014-2021 BIXI ``OD_YYYY-MM.csv`` joined to ``Stations_YYYY.csv``.
+
+    ``start_date, start_station_code, end_date, end_station_code,
+    duration_sec, is_member`` — codes resolve to names + coordinates
+    from the sibling ``Stations_YYYY.csv`` in the same extracted dir.
+    """
+    import pandas as pd
+
+    df = pd.read_csv(path, low_memory=False)
+    stations_path = path.parent / f"Stations_{path.name[3:7]}.csv"
+    stations = pd.read_csv(stations_path, low_memory=False)
+    by_code = {
+        int(code): (str(name), float(lat), float(lng))
+        for code, name, lat, lng in zip(
+            stations["code"],
+            stations["name"],
+            stations["latitude"],
+            stations["longitude"],
+            strict=True,
+        )
+    }
+
+    def _resolve(codes: pd.Series) -> tuple[pd.Series, pd.Series, pd.Series]:
+        names = codes.map(
+            lambda v: (
+                by_code.get(int(v), ("", float("nan"), float("nan")))[0] if pd.notna(v) else ""
+            )
+        )
+        lat = codes.map(
+            lambda v: (
+                by_code.get(int(v), ("", float("nan"), float("nan")))[1]
+                if pd.notna(v)
+                else float("nan")
+            )
+        )
+        lng = codes.map(
+            lambda v: (
+                by_code.get(int(v), ("", float("nan"), float("nan")))[2]
+                if pd.notna(v)
+                else float("nan")
+            )
+        )
+        return names, lat, lng
+
+    start_names, start_lat, start_lng = _resolve(
+        pd.to_numeric(df["start_station_code"], errors="coerce")
+    )
+    end_names, end_lat, end_lng = _resolve(pd.to_numeric(df["end_station_code"], errors="coerce"))
+    out = pd.DataFrame(
+        {
+            "start_station_id": pd.to_numeric(df["start_station_code"], errors="coerce"),
+            "start_station_name": start_names,
+            "start_lat": start_lat,
+            "start_lng": start_lng,
+            "end_station_id": pd.to_numeric(df["end_station_code"], errors="coerce"),
+            "end_station_name": end_names,
+            "end_lat": end_lat,
+            "end_lng": end_lng,
+            "start_time": pd.to_datetime(df["start_date"], errors="coerce", format="mixed"),
+            "end_time": pd.to_datetime(df["end_date"], errors="coerce", format="mixed"),
+        }
+    )
+    return out[[*_TRIP_COLUMNS, "start_time", "end_time"]]
+
+
+def _read_bixi_modern_csv(
+    path: Path, year: int | None = None, month: int | None = None
+) -> pd.DataFrame:
+    """Normalize a 2022+ BIXI annual CSV (embedded names/coords, epoch ms).
+
+    ``STARTSTATIONNAME, STARTSTATIONARRONDISSEMENT, STARTSTATIONLATITUDE,
+    STARTSTATIONLONGITUDE, END..., STARTTIMEMS, ENDTIMEMS``. Epoch
+    milliseconds are UTC; kept as naive UTC wall clock, like every other
+    city's timestamps. Rows with a blank end station stay NaN-ended and
+    drop downstream. Only the eight columns used are read (annual files
+    reach ~1.5 GB); when ``year``/``month`` are given, chunks outside the
+    month are skipped during the read (``get_bike_data`` passes them)."""
+    import datetime
+
+    import pandas as pd
+
+    usecols = [
+        "STARTSTATIONNAME",
+        "STARTSTATIONLATITUDE",
+        "STARTSTATIONLONGITUDE",
+        "ENDSTATIONNAME",
+        "ENDSTATIONLATITUDE",
+        "ENDSTATIONLONGITUDE",
+        "STARTTIMEMS",
+        "ENDTIMEMS",
+    ]
+    if year is not None and month is not None:
+        lo = int(datetime.datetime(year, month, 1, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        # Exclusive upper bound: first instant of the next month.
+        hi = int(
+            datetime.datetime(
+                year + (1 if month == 12 else 0),
+                1 if month == 12 else month + 1,
+                1,
+                tzinfo=datetime.timezone.utc,
+            ).timestamp()
+            * 1000
+        )
+        frames = []
+        for chunk in pd.read_csv(path, usecols=usecols, chunksize=250_000, low_memory=False):
+            keep = (chunk["STARTTIMEMS"] >= lo) & (chunk["STARTTIMEMS"] < hi)
+            if keep.any():
+                frames.append(chunk.loc[keep])
+        df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=usecols)
+    else:
+        df = pd.read_csv(path, low_memory=False, usecols=usecols)
+    # Station ids: synthesize stable ids from station names (sorted,
+    # 1-based), mirroring the BIKETOWN pattern — modern files carry
+    # names + coordinates but no codes.
+    names = sorted(
+        {
+            str(n)
+            for n in pd.concat([df["STARTSTATIONNAME"], df["ENDSTATIONNAME"]]).dropna()
+            if str(n).strip()
+        }
+    )
+    id_map = {name: i + 1 for i, name in enumerate(names)}
+    out = pd.DataFrame(
+        {
+            "start_station_id": df["STARTSTATIONNAME"].map(id_map),
+            "start_station_name": df["STARTSTATIONNAME"],
+            "start_lat": pd.to_numeric(df["STARTSTATIONLATITUDE"], errors="coerce"),
+            "start_lng": pd.to_numeric(df["STARTSTATIONLONGITUDE"], errors="coerce"),
+            "end_station_id": df["ENDSTATIONNAME"].map(id_map),
+            "end_station_name": df["ENDSTATIONNAME"],
+            "end_lat": pd.to_numeric(df["ENDSTATIONLATITUDE"], errors="coerce"),
+            "end_lng": pd.to_numeric(df["ENDSTATIONLONGITUDE"], errors="coerce"),
+            "start_time": pd.to_datetime(df["STARTTIMEMS"], unit="ms", errors="coerce"),
+            "end_time": pd.to_datetime(df["ENDTIMEMS"], unit="ms", errors="coerce"),
+        }
+    )
+    return out[[*_TRIP_COLUMNS, "start_time", "end_time"]]
+
+
+def _read_bixi_csv(path: Path, year: int | None = None, month: int | None = None) -> pd.DataFrame:
+    """Dispatch on header: modern (``STARTSTATIONNAME``) vs legacy ``OD_*``."""
+    with open(path, "rb") as f:
+        first = f.readline().decode("utf-8", "replace")
+    if first.upper().startswith("STARTSTATIONNAME"):
+        return _read_bixi_modern_csv(path, year=year, month=month)
+    return _read_bixi_legacy_csv(path)
+
+
 def _read_trip_csv(
-    path: Path, *, spec: _CitySpec | None = None, cache_dir: Path | None = None
+    path: Path,
+    *,
+    spec: _CitySpec | None = None,
+    cache_dir: Path | None = None,
+    year: int | None = None,
+    month: int | None = None,
 ) -> pd.DataFrame:
     import pandas as pd
+
+    if spec is not None and spec.key == "austin":
+        return _read_austin_csv(
+            pd.read_csv(path, low_memory=False),
+            _load_kiosk_coords(spec, cache_dir) if cache_dir else {},
+        )
+    if spec is not None and spec.key == "pittsburgh":
+        if path.suffix.lower() == ".xlsx":
+            return _read_pogoh_trip(
+                pd.read_excel(path),
+                _load_pittsburgh_station_coords(spec, cache_dir, "pogoh") if cache_dir else {},
+            )
+        return _read_healthy_ride_csv(
+            pd.read_csv(path, low_memory=False),
+            _load_pittsburgh_station_coords(spec, cache_dir, "healthyride") if cache_dir else {},
+        )
+    if spec is not None and spec.key == "montreal":
+        return _read_bixi_csv(path, year=year, month=month)
 
     df = pd.read_csv(path, low_memory=False)
     if any(str(c).lower() == "starthub" for c in df.columns):
@@ -1034,7 +1707,17 @@ def get_bike_data(
     if progress:
         print(f"Reading {len(csv_paths)} CSV file(s)...")
     trips = pd.concat(
-        (_read_trip_csv(p, spec=spec, cache_dir=cache) for p in csv_paths), ignore_index=True
+        (
+            _read_trip_csv(
+                p,
+                spec=spec,
+                cache_dir=cache,
+                year=year,
+                month=months[0] if len(months) == 1 else None,
+            )
+            for p in csv_paths
+        ),
+        ignore_index=True,
     )
     # Keep only the requested (year, months). Quarterly files hold three
     # months, and some monthly files are cumulative dumps — CoGo's

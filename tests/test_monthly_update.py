@@ -53,7 +53,7 @@ def test_monthly_update_stages_in_order() -> None:
     assert "--dry-run" in full_text and "report_missing_months.py" in full_text
     # Never auto-commit a dirty tree.
     assert "git status --porcelain" in text
-    # All nine cities by default.
+    # All twelve cities by default (Phase 2 included).
     for city in (
         "boston",
         "nyc",
@@ -64,6 +64,9 @@ def test_monthly_update_stages_in_order() -> None:
         "columbus",
         "losangeles",
         "philadelphia",
+        "montreal",
+        "pittsburgh",
+        "austin",
     ):
         assert city in full_text.split("ALL_CITIES=")[1].splitlines()[0]
 

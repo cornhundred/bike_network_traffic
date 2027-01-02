@@ -17,6 +17,9 @@ source's terms are unclear, do not ingest it until they are confirmed.
 | `columbus` | CoGo | Public S3 bucket (`cogo-sys-data`) | 2018-02 → 2025-02 (system shut down) | CoGo / operator | Publicly published trip CSVs; no license statement on the bucket listing. Credit: CoGo. |
 | `losangeles` | Metro Bike Share | Quarterly zips, WordPress uploads (`bikeshare.metro.net/about/data/`) | 2016-07 → present | Metro / BCycle (Revolution BTS) | Data page shares anonymized data "with the public" and invites re-use/combining; no formal license or attribution requirement stated. Credit: LA Metro Bike Share. |
 | `philadelphia` | Indego | Quarterly zips, WordPress uploads (`rideindego.com/about/data/`) | 2015-04 → present | Indego / BCycle (Revolution BTS) | Same as Los Angeles: shared "with the public", re-use invited, no formal license or attribution requirement stated. Credit: Indego. |
+| `montreal` | BIXI | Annual zips, `bixi.com/en/open-data/` (`cdn.bixi.com`, see `bixi_urls.py`) | 2014-04 → present | BIXI Montréal | Published as open data; no license statement found on the page. Credit: BIXI Montréal. |
+| `pittsburgh` | POGOH / Healthy Ride | CKAN datasets on `data.wprdc.org` (monthly XLSX + quarterly CSVs, station-locations joins) | 2015-04 → present | PBSC (POGOH, ex-Healthy Ride) | WPRDC: "free to use, modify, and share". Credit: Western Pennsylvania Regional Data Center / POGOH. |
+| `austin` | MetroBike | Socrata dataset `tyfh-5r8s` (monthly CSV export by `checkout_datetime`), station coords from CapMetro's ArcGIS station layer | 2013-12 → present (no 2026-06/07: service gap) | CapMetro / City of Austin | Dataset attribution: "City of Austin, Texas - data.austintexas.gov". Credit: City of Austin / CapMetro. |
 
 ## Portland (BIKETOWN) — how the sharing changed
 

@@ -14,10 +14,13 @@ GROWTH = Path(__file__).resolve().parents[1] / "growth.html"
 EXPECTED_ORDER = [
     "boston",
     "nyc",
+    "montreal",
     "philadelphia",
     "dc",
+    "pittsburgh",
     "columbus",
     "chicago",
+    "austin",
     "portland",
     "baywheels",
     "losangeles",

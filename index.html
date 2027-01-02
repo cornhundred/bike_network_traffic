@@ -360,7 +360,7 @@
     Bikeshare DC, Divvy Chicago) publishes monthly trip CSVs to a public S3 bucket. This
     project turns one month of trips into a <em>destination-probability matrix</em> — for
     every origin station, the probability distribution over its destinations — and visualizes
-    it as a Celldega clustergram linked to a deck.gl map of the stations. Across all nine
+    it as a Celldega clustergram linked to a deck.gl map of the stations. Across all twelve
     systems and every published month, the processed dataset currently holds
     <strong data-total-rides-count>&hellip;</strong> rides in total. The processed ride
     data is stored on
@@ -438,10 +438,13 @@
         <span class="btn-group" role="group" aria-label="Choose a city to display">
           <button type="button" class="text-btn city-btn sel" data-city="boston" aria-pressed="true" aria-label="Boston">Bos</button>
           <button type="button" class="text-btn city-btn" data-city="nyc" aria-pressed="false" aria-label="New York">NYC</button>
+          <button type="button" class="text-btn city-btn" data-city="montreal" aria-pressed="false" aria-label="Montréal">Mtl</button>
           <button type="button" class="text-btn city-btn" data-city="philadelphia" aria-pressed="false" aria-label="Philadelphia">Philly</button>
           <button type="button" class="text-btn city-btn" data-city="dc" aria-pressed="false" aria-label="Washington, DC">DC</button>
+          <button type="button" class="text-btn city-btn" data-city="pittsburgh" aria-pressed="false" aria-label="Pittsburgh">Pgh</button>
           <button type="button" class="text-btn city-btn" data-city="columbus" aria-pressed="false" aria-label="Columbus">Col</button>
           <button type="button" class="text-btn city-btn" data-city="chicago" aria-pressed="false" aria-label="Chicago">Chi</button>
+          <button type="button" class="text-btn city-btn" data-city="austin" aria-pressed="false" aria-label="Austin">Aus</button>
           <button type="button" class="text-btn city-btn" data-city="portland" aria-pressed="false" aria-label="Portland">Pdx</button>
           <button type="button" class="text-btn city-btn" data-city="baywheels" aria-pressed="false" aria-label="Bay Area">Bay</button>
           <button type="button" class="text-btn city-btn" data-city="losangeles" aria-pressed="false" aria-label="Los Angeles">LA</button>
@@ -930,10 +933,13 @@
     var CITIES = [
       { id: 'boston', name: 'Boston', color: '#0072B2', pop: 675647 },
       { id: 'nyc', name: 'New York', color: '#009E73', pop: 8804190 },
+      { id: 'montreal', name: 'Montréal', color: '#8C564B', pop: 1839591 },
       { id: 'philadelphia', name: 'Philadelphia', color: '#1F77B4', pop: 1603079 },
       { id: 'dc', name: 'Washington, DC', color: '#D55E00', pop: 689545 },
+      { id: 'pittsburgh', name: 'Pittsburgh', color: '#9467BD', pop: 302600 },
       { id: 'columbus', name: 'Columbus', color: '#999999', pop: 898456 },
       { id: 'chicago', name: 'Chicago', color: '#E69F00', pop: 2746382 },
+      { id: 'austin', name: 'Austin', color: '#17BECF', pop: 961709 },
       { id: 'portland', name: 'Portland', color: '#CC79A7', pop: 635410 },
       { id: 'baywheels', name: 'Bay Area', color: '#56B4E9', pop: 873965 },
       { id: 'losangeles', name: 'Los Angeles', color: '#E377C2', pop: 3898747 },
@@ -1151,7 +1157,7 @@
 </script>
 
 <section>
-  <h2>All nine cities</h2>
+  <h2>All twelve cities</h2>
   <div class="city-grid">
     <button type="button" class="city-card sel" data-city="boston" aria-pressed="true">
       <div><span class="swatch" style="background:#0072B2"></span><span class="name">Boston</span></div>
@@ -1163,6 +1169,11 @@
       <div class="system">Citi Bike</div>
       <div class="meta">2,269 stations · March 2026 · full ride month</div>
     </button>
+    <button type="button" class="city-card" data-city="montreal" aria-pressed="false">
+      <div><span class="swatch" style="background:#8C564B"></span><span class="name">Montréal</span></div>
+      <div class="system">BIXI</div>
+      <div class="meta">2014–2026 · annual archives</div>
+    </button>
     <button type="button" class="city-card" data-city="philadelphia" aria-pressed="false">
       <div><span class="swatch" style="background:#1F77B4"></span><span class="name">Philadelphia</span></div>
       <div class="system">Indego</div>
@@ -1173,6 +1184,11 @@
       <div class="system">Capital Bikeshare</div>
       <div class="meta">~700 stations · March 2026 · full ride month</div>
     </button>
+    <button type="button" class="city-card" data-city="pittsburgh" aria-pressed="false">
+      <div><span class="swatch" style="background:#9467BD"></span><span class="name">Pittsburgh</span></div>
+      <div class="system">POGOH</div>
+      <div class="meta">2015–2026 · monthly + quarterly archives</div>
+    </button>
     <button type="button" class="city-card" data-city="columbus" aria-pressed="false">
       <div><span class="swatch" style="background:#999999"></span><span class="name">Columbus</span></div>
       <div class="system">CoGo</div>
@@ -1182,6 +1198,11 @@
       <div><span class="swatch" style="background:#E69F00"></span><span class="name">Chicago</span></div>
       <div class="system">Divvy</div>
       <div class="meta">~1,000 stations · March 2026 · full ride month</div>
+    </button>
+    <button type="button" class="city-card" data-city="austin" aria-pressed="false">
+      <div><span class="swatch" style="background:#17BECF"></span><span class="name">Austin</span></div>
+      <div class="system">MetroBike</div>
+      <div class="meta">2013–2026 · monthly Socrata exports</div>
     </button>
     <button type="button" class="city-card" data-city="portland" aria-pressed="false">
       <div><span class="swatch" style="background:#CC79A7"></span><span class="name">Portland</span></div>
@@ -1213,17 +1234,17 @@
     through its
     <a href="https://public.ridereport.com/pdx">Ride Report dashboard</a>,
     which is not ingested here. Portland therefore covers 2016–2020 only.
-    Full source and licensing notes for all nine cities:
+    Full source and licensing notes for all twelve cities:
     <a href="DATA_SOURCES.md"><strong>DATA_SOURCES.md &rarr;</strong></a>.
   </p>
 </section>
 
 <section>
-  <h2>Network growth across the nine cities</h2>
+  <h2>Network growth across the twelve cities</h2>
   <p>
-    Station counts and monthly rides for Boston, New York, Philadelphia,
-    Washington DC, Columbus, Chicago, Portland, the Bay Area, and
-    Los Angeles, 2015&ndash;present,
+    Station counts and monthly rides for Boston, New York, Montréal,
+    Philadelphia, Washington DC, Pittsburgh, Columbus, Chicago, Austin,
+    Portland, the Bay Area, and Los Angeles, 2014&ndash;present,
     from the processed
     registries (<code>rides.json</code>). Per-capita
     uses each city's resident population (2020 U.S. census). Hover for exact values;

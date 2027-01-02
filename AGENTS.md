@@ -821,8 +821,11 @@ archives: one pass, then done). Tier 2 Phase 1 (Indego, LA Metro) is
 implemented: `quarterly` `_CitySpec`s with exact WordPress upload URLs
 in `quarter_urls.py`, station names joined from each city's station
 table (`_read_quarterly_csv`), months filtered out of quarter files by
-`start_time`. Phase 2 (Austin, POGOH, BIXI) is planned but not
-implemented — see `TIER2_EXPANSION_PLAN.md`.
+`start_time`. Phase 2 (Austin, POGOH, BIXI) is implemented (Jan 2027):
+Socrata SoQL (`austin`), CKAN resource resolution (`pittsburgh`, incl.
+the Healthy Ride archive era), and annual zips (`montreal`, URL table
+in `bixi_urls.py`) — see `TIER2_EXPANSION_PLAN.md` "Phase 2: done".
+All twelve cities are in `npm run update`.
 
 ## Deployment
 

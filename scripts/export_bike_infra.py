@@ -59,6 +59,10 @@ _CITY_BBOX: dict[str, str] = {
     # Metro Bike Share spans DTLA / Pasadena / Venice / Port of LA.
     "losangeles": "-118.60,33.70,-118.00,34.35",
     "philadelphia": "-75.30,39.85,-74.95,40.10",
+    # Phase 2: Montréal island, Pittsburgh, Austin.
+    "montreal": "-73.75,45.45,-73.45,45.70",
+    "pittsburgh": "-80.05,40.35,-79.85,40.50",
+    "austin": "-98.05,30.15,-97.65,30.45",
 }
 
 _OVERPASS_URL = "https://overpass-api.de/api/interpreter"

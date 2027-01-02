@@ -30,6 +30,9 @@ def test_data_sources_doc_covers_all_cities() -> None:
         "columbus",
         "losangeles",
         "philadelphia",
+        "austin",
+        "pittsburgh",
+        "montreal",
     ):
         assert f"`{city}`" in text
 

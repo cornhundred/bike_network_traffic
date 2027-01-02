@@ -51,7 +51,20 @@ def test_capital_city_and_view_text_buttons():
         assert f'data-view="{view}"' in text
     # Compact city labels so all nine fit inline next to the player
     # (full names live in aria-labels).
-    for label in ("Bos", "NYC", "DC", "Chi", "Bay", "Pdx", "Col", "LA", "Philly"):
+    for label in (
+        "Bos",
+        "NYC",
+        "Mtl",
+        "Philly",
+        "DC",
+        "Pgh",
+        "Col",
+        "Chi",
+        "Aus",
+        "Pdx",
+        "Bay",
+        "LA",
+    ):
         assert f">{label}</button>" in text
     assert ">New York</button>" not in text
     assert ">Washington, DC</button>" not in text
@@ -310,10 +323,13 @@ def test_cities_ordered_east_to_west():
     expected = [
         "boston",
         "nyc",
+        "montreal",
         "philadelphia",
         "dc",
+        "pittsburgh",
         "columbus",
         "chicago",
+        "austin",
         "portland",
         "baywheels",
         "losangeles",

@@ -1,10 +1,12 @@
 # Tier 2 Expansion Plan — Adaptable Historical Trip CSVs
 
-Status: **Phase 1 implemented** (Dec 2026). Tier 1 is implemented in
-`data.py` (see "Tier 1 reality check" below); Phase 1 (Los Angeles +
-Philadelphia) is implemented the same way — see "Phase 1: done" below.
-Phase 2 (Austin, POGOH, BIXI) is still plan-only. Do not wire a Phase 2
-city in until its Step 0 verification is done against a real sample file.
+Status: **Phase 1 + Phase 2 implemented** (Jan 2027). Tier 1 is
+implemented in `data.py` (see "Tier 1 reality check" below); Phase 1
+(Los Angeles + Philadelphia) is implemented the same way — see
+"Phase 1: done" below. Phase 2 (Austin, POGOH, BIXI) was verified
+against live sample files and implemented the same way — see
+"Phase 2: done" below. Do not wire a future city in until its Step 0
+verification is done against a real sample file.
 
 ### Phase 1: done (Dec 2026)
 
@@ -107,7 +109,36 @@ with a non-empty station table, column-complete transition matrix, and
 0% null `start_time`; a network-free test pins the rename map from the
 real header.
 
-### Phase 2 — Station-join cities (Austin, POGOH, BIXI)
+### Phase 2: done (Jan 2027)
+
+All three verified against live sample files and implemented as
+`_CitySpec`s with dedicated download/reader adapters in `data.py`:
+
+- **Austin** (`austin`): Socrata dataset `tyfh-5r8s` queried per month
+  by `checkout_datetime` (CSV export, `$limit=50000`). No end timestamp
+  (`end_time = checkout + trip_duration_minutes`); station coordinates
+  joined by *name* against CapMetro's `MetroBikeshare_Stations`
+  ArcGIS layer (76/80 exact name matches in 2026-01; the trip
+  `checkout_kiosk_id` values match no published table, and the Socrata
+  kiosk-locations dataset is a stale 2021 snapshot). 151 months,
+  2013-12..2026-08; the 2026-06/07 service gap surfaces naturally.
+- **POGOH** (`pittsburgh`): CKAN on `data.wprdc.org` — monthly trip
+  XLSX (May 2022+) and quarterly Healthy Ride CSVs (2015 Q2-2022 Q2),
+  resolved by resource name through `package_show`; coordinates from
+  the `station-locations` / `healthyride-stations` datasets (ids are
+  era-specific). 140 months, 2015-04..2026-11.
+- **BIXI** (`montreal`): annual zips from `bixi.com/en/open-data/`
+  (URL table in `bixi_urls.py`). 2014-2021: per-month `OD_YYYY-MM.csv`
+  joined to `Stations_YYYY.csv`; 2022+: single annual CSV with embedded
+  names/coords and epoch-millisecond timestamps. 94 months,
+  2014-04..2026-10.
+
+Smoke-tested live: Austin 2026-01 (76 stations, 22,582 trips),
+Pittsburgh 2026-11 (63 stations, 53,249 trips), Montréal 2014-05
+(452 stations, 455,261 trips) and 2022-05 (737 stations, 1,278,593
+trips — verified against a raw row count of the annual CSV).
+
+### Phase 2 — Station-join cities (Austin, POGOH, BIXI) — original plan
 
 - **Austin MetroBike (BCycle / CapMetro)** — City of Austin Open Data
   Portal (`data.austintexas.gov`) and/or BigQuery

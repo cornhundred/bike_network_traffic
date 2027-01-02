@@ -62,15 +62,18 @@ log = logging.getLogger(__name__)
 # the system) and East Bay / San José stations simply fail to snap and
 # drop out of routing, as with any out-of-area station.
 _CITY_PLACES: dict[str, str] = {
-    "nyc": "New York City, New York, USA",
     "boston": "Boston, Massachusetts, USA",
-    "dc": "Washington, District of Columbia, USA",
-    "chicago": "Chicago, Illinois, USA",
-    "baywheels": "San Francisco, California, USA",
-    "portland": "Portland, Oregon, USA",
-    "columbus": "Columbus, Ohio, USA",
-    "losangeles": "Los Angeles, California, USA",
+    "nyc": "New York City, New York, USA",
+    "montreal": "Montréal, Québec, Canada",
     "philadelphia": "Philadelphia, Pennsylvania, USA",
+    "dc": "Washington, District of Columbia, USA",
+    "pittsburgh": "Pittsburgh, Pennsylvania, USA",
+    "columbus": "Columbus, Ohio, USA",
+    "chicago": "Chicago, Illinois, USA",
+    "austin": "Austin, Texas, USA",
+    "portland": "Portland, Oregon, USA",
+    "baywheels": "San Francisco, California, USA",
+    "losangeles": "Los Angeles, California, USA",
 }
 
 # Bump when the cached-graph pickle format changes; stale caches are rebuilt.

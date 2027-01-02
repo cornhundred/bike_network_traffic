@@ -31,10 +31,13 @@ _DEFAULT_HF_BASE = (
 _ALL_CITIES = (
     "boston",
     "nyc",
+    "montreal",
     "philadelphia",
     "dc",
+    "pittsburgh",
     "columbus",
     "chicago",
+    "austin",
     "portland",
     "baywheels",
     "losangeles",

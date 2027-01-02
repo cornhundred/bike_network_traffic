@@ -24,6 +24,8 @@ dependencies = [
   "traitlets>=5.0",
   "jupyterlab>=4.0",
   "pandas>=2.0",
+  "requests>=2.32",
+  "openpyxl>=3.1",
   "celldega==0.30.0",
   # Third-party runtime deps (numpy's vendored _pep440, pytz, ...) import
   # the deprecated `pkg_resources`, which was REMOVED from setuptools 81+.
